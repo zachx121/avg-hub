@@ -1364,12 +1364,12 @@ class AgyHubTUI:
             if self.status_msg and time.time() < self.status_until:
                 self.safe_addstr(bar_y, 2, self.status_msg, curses.color_pair(2))
             else:
-                self.safe_addstr(bar_y, 1, "> describe a task for a new session (press n)", curses.A_DIM)
+                self.safe_addstr(bar_y, 1, "> describe a task for a new session", curses.A_DIM)
 
         # Footer shortcuts
         help_y = h - 1
         if self.mode == "browse":
-            footer = " Enter/→:open  n:new  Ctrl-F:find  Ctrl-T:pin  r/F2:rename  w:cwd  a:all  x:close  q:quit "
+            footer = " Enter/→:open  ↑↓:select  Ctrl-F:find  Ctrl-T:pin  F2:rename  Ctrl-C:detach "
             if self.tmux_session:
                 footer += " │ ←(空)/F12:hub"
         elif self.mode == "search":
@@ -1637,18 +1637,10 @@ class AgyHubTUI:
                 continue
 
             vis = self.visible_convs()
-            if ch in ("q",):
-                if self.tmux_session:
-                    # Detach only this terminal tab so other tabs and background agy windows stay alive
-                    detach_hub_client(self.tmux_session)
-                else:
-                    break
-            elif ch == "Q":
-                break
-            elif ch in (curses.KEY_UP, "k"):
+            if ch == curses.KEY_UP:
                 if vis:
                     self.selected_idx = max(0, self.selected_idx - 1)
-            elif ch in (curses.KEY_DOWN, "j"):
+            elif ch == curses.KEY_DOWN:
                 if vis:
                     self.selected_idx = min(len(vis) - 1, self.selected_idx + 1)
             elif ch == curses.KEY_PPAGE:
@@ -1657,12 +1649,12 @@ class AgyHubTUI:
             elif ch == curses.KEY_NPAGE:
                 if vis:
                     self.selected_idx = min(len(vis) - 1, self.selected_idx + 10)
-            elif ch in ("g", curses.KEY_HOME):
+            elif ch == curses.KEY_HOME:
                 self.selected_idx = 0
-            elif ch in ("G", curses.KEY_END):
+            elif ch == curses.KEY_END:
                 if vis:
                     self.selected_idx = len(vis) - 1
-            elif ch in ("\n", "\r", curses.KEY_ENTER, curses.KEY_RIGHT, "l"):
+            elif ch in ("\n", "\r", curses.KEY_ENTER, curses.KEY_RIGHT):
                 c = self.current_conv()
                 if c:
                     if self.tmux_session:
@@ -1674,12 +1666,12 @@ class AgyHubTUI:
                     else:
                         cwd = c.workspace if c.workspace and os.path.isdir(c.workspace) else self.cwd
                         self.run_foreground(["agy", "--dangerously-skip-permissions", "-r", c.conv_id], cwd)
-            elif ch in ("n", "\t"):
+            elif ch == "\t":
                 self.mode = "new"
                 self.input_buf = ""
                 self.input_pos = 0
                 self.history_idx = None
-            elif ch in ("/", "\x06"):  # / or Ctrl-F
+            elif ch == "\x06":  # Ctrl-F: find
                 self.mode = "search"
                 self.input_buf = self.search_query
                 self.input_pos = len(self.input_buf)
@@ -1692,34 +1684,21 @@ class AgyHubTUI:
                         self.set_status(f'Pinned "{c.title}"' if new_pinned else f'Unpinned "{c.title}"')
                     else:
                         self.set_status("Failed to update pin state")
-            elif ch in ("r", curses.KEY_F2):
+            elif ch == curses.KEY_F2:
                 c = self.current_conv()
                 if c:
                     self.mode = "rename"
                     self.input_buf = "" if c.title == "(untitled)" else c.title
                     self.input_pos = len(self.input_buf)
-            elif ch == "w":
-                self.workspace_only = not self.workspace_only
-                self.selected_idx = 0
-                self.set_status("Filter: current workspace only" if self.workspace_only else "Filter: all workspaces")
-            elif ch == "a":
-                self.show_archived = not self.show_archived
-                self.selected_idx = 0
-                self.set_status("Showing archived" if self.show_archived else "Hiding archived")
-            elif ch == "x":
-                c = self.current_conv()
-                if c and c.tmux_window_id:
-                    kill_tmux_window(c.tmux_window_id)
-                    self.refresh()
-                    self.set_status(f'Closed tmux window for "{c.title}"')
-                else:
-                    self.set_status("Conversation has no open tmux window")
-            elif ch == "R":
-                self.refresh()
-                self.set_status("Refreshed")
             elif ch == "\x1b" and self.search_query:
                 self.search_query = ""
                 self.selected_idx = 0
+            elif isinstance(ch, str) and ch.isprintable():
+                # Typing any printable character directly starts a new session prompt
+                self.mode = "new"
+                self.input_buf = ch
+                self.input_pos = len(ch)
+                self.history_idx = None
 
 
 # ---------------------------------------------------------------------------

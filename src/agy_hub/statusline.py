@@ -21,7 +21,39 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
+
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _char_width(ch: str) -> int:
+    if not ch or ord(ch) < 32 or ord(ch) == 127 or unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _visible_width(text: str) -> int:
+    plain = _ANSI_STRIP_RE.sub("", text)
+    return sum(_char_width(c) for c in plain)
+
+
+def _truncate_display(text: str, max_cols: int) -> str:
+    if max_cols <= 0:
+        return ""
+    if _visible_width(text) <= max_cols:
+        return text
+    if max_cols <= 1:
+        return "…"[:max_cols]
+    out: List[str] = []
+    cur = 0
+    for ch in text:
+        w = _char_width(ch)
+        if cur + w > max_cols - 1:
+            break
+        out.append(ch)
+        cur += w
+    return "".join(out) + "…"
 
 # ANSI color helpers
 RESET = "\033[0m"
@@ -357,7 +389,26 @@ def main() -> None:
 
     if segments:
         sep = f" {DIM}│{RESET} "
-        sys.stdout.write(sep.join(segments) + "\n")
+        left = sep.join(segments)
+
+        title = str(payload.get("conversation_title") or "").strip()
+        if title:
+            term_w = int(payload.get("terminal_width") or 0)
+            left_w = _visible_width(left)
+            if term_w > 0:
+                avail = term_w - left_w - 4
+                if avail >= 6:
+                    shown_title = _truncate_display(title, min(36, avail))
+                    right = f"{DIM}{shown_title}{RESET}"
+                    gap = max(2, term_w - left_w - _visible_width(right) - 2)
+                    sys.stdout.write(left + (" " * gap) + right + "\n")
+                    return
+            # Fallback if terminal_width unknown or narrow
+            shown_title = _truncate_display(title, 28)
+            sys.stdout.write(left + sep + f"{DIM}{shown_title}{RESET}\n")
+            return
+
+        sys.stdout.write(left + "\n")
 
 
 if __name__ == "__main__":

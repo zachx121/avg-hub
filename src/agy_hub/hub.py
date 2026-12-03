@@ -223,6 +223,36 @@ def write_annotation_title(conv_id: str, new_title: str) -> bool:
         return False
 
 
+def write_annotation_pinned(conv_id: str, pinned: bool) -> bool:
+    """Toggle `pinned:true/false` in annotations/<conv_id>.pbtxt while preserving all other fields."""
+    try:
+        ANNOTATIONS_DIR.mkdir(parents=True, exist_ok=True)
+        path = ANNOTATIONS_DIR / f"{conv_id}.pbtxt"
+        val_str = "true" if pinned else "false"
+        encoded = f"pinned:{val_str}"
+        if path.is_file():
+            content = path.read_text(encoding="utf-8", errors="replace")
+            if _PBTXT_BOOL_RE["pinned"].search(content):
+                new_content = re.sub(
+                    r"(^|\s)pinned\s*:\s*(?:true|false)",
+                    lambda m: m.group(1) + encoded,
+                    content,
+                    count=1,
+                )
+            else:
+                sep = "\n" if content and not content.endswith("\n") else ""
+                new_content = content + sep + encoded + "\n"
+        else:
+            new_content = encoded + "\n"
+        tmp = path.with_suffix(".pbtxt.tmp")
+        tmp.write_text(new_content, encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+        return True
+    except OSError:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Conversation data model & loader
 # ---------------------------------------------------------------------------
@@ -580,13 +610,13 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
                     )
                 )
 
-    # Sort: Working first (resident & pinned at the very top, then running > tmux > lock), then last_modified desc
+    # Sort: Pinned first (resident > pinned), then Working (running > tmux > lock), then Completed, each by last_modified desc
     min_dt = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
     convs.sort(
         key=lambda c: (
+            1 if c.pinned else 0,
             1 if c.is_working else 0,
             1 if c.resident_info else 0,
-            1 if c.pinned else 0,
             1 if c.is_running else 0,
             1 if c.tmux_window_id else 0,
             c.last_modified or min_dt,
@@ -1163,8 +1193,9 @@ class AgyHubTUI:
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
         vis = self.visible_convs()
-        working = [c for c in vis if c.is_working]
-        completed = [c for c in vis if not c.is_working]
+        pinned_list = [c for c in vis if c.pinned]
+        working = [c for c in vis if (not c.pinned) and c.is_working]
+        completed = [c for c in vis if (not c.pinned) and (not c.is_working)]
 
         # Header
         ws_label = self.cwd.replace(str(pathlib.Path.home()), "~")
@@ -1172,7 +1203,12 @@ class AgyHubTUI:
         self.safe_addstr(0, 2, "AGY Hub", curses.color_pair(1) | curses.A_BOLD)
         self.safe_addstr(0, 11, f"· {ws_label}  [{mode_tag}]", curses.A_DIM)
 
-        stats = f"{len(working)} working · {len(completed)} completed"
+        stats_parts: List[str] = []
+        if pinned_list:
+            stats_parts.append(f"{len(pinned_list)} pinned")
+        stats_parts.append(f"{len(working)} working")
+        stats_parts.append(f"{len(completed)} completed")
+        stats = " · ".join(stats_parts)
         filters: List[str] = []
         if not self.workspace_only:
             filters.append("all-ws")
@@ -1187,6 +1223,12 @@ class AgyHubTUI:
         # Build renderable rows: ("header", label) or ("item", flat_index, conv)
         rows: List[Tuple] = []
         idx = 0
+        if pinned_list:
+            rows.append(("header", "Pinned"))
+            for c in pinned_list:
+                rows.append(("item", idx, c))
+                idx += 1
+            rows.append(("spacer", ""))
         if working:
             rows.append(("header", "Working"))
             for c in working:
@@ -1327,7 +1369,7 @@ class AgyHubTUI:
         # Footer shortcuts
         help_y = h - 1
         if self.mode == "browse":
-            footer = " Enter/→:open  n:new  Ctrl-F:find  r/F2:rename  w:cwd  a:archived  x:close-win  q:quit "
+            footer = " Enter/→:open  n:new  Ctrl-F:find  Ctrl-T:pin  r/F2:rename  w:cwd  a:all  x:close  q:quit "
             if self.tmux_session:
                 footer += " │ ←(空)/F12:hub"
         elif self.mode == "search":
@@ -1641,6 +1683,15 @@ class AgyHubTUI:
                 self.mode = "search"
                 self.input_buf = self.search_query
                 self.input_pos = len(self.input_buf)
+            elif ch == "\x14":  # Ctrl-T: toggle pin
+                c = self.current_conv()
+                if c and not c.conv_id.startswith("pending-"):
+                    new_pinned = not c.pinned
+                    if write_annotation_pinned(c.conv_id, new_pinned):
+                        self.refresh()
+                        self.set_status(f'Pinned "{c.title}"' if new_pinned else f'Unpinned "{c.title}"')
+                    else:
+                        self.set_status("Failed to update pin state")
             elif ch in ("r", curses.KEY_F2):
                 c = self.current_conv()
                 if c:
@@ -1701,6 +1752,23 @@ def view_resident_readonly(conv_id: str, inst_dir: str) -> None:
             lines.append(f"(error reading log: {e})")
         lines.append("")
 
+    if inst_path and (inst_path / "timeline.log.jsonl").is_file():
+        lines.append("--- timeline.log.jsonl (last 20 events) ---")
+        try:
+            tl_lines = (inst_path / "timeline.log.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
+            for raw_ln in tl_lines:
+                try:
+                    ev = json.loads(raw_ln)
+                    ts = str(ev.get("ts") or ev.get("timestamp") or ev.get("time") or "")[:19]
+                    kind = str(ev.get("type") or ev.get("event") or ev.get("kind") or "")
+                    text = sanitize_one_line(str(ev.get("text") or ev.get("body") or ev.get("summary") or ev.get("message") or raw_ln))[:220]
+                    lines.append(f"[{ts}] {kind}: {text}")
+                except json.JSONDecodeError:
+                    lines.append(raw_ln[:220])
+        except OSError as e:
+            lines.append(f"(error reading timeline: {e})")
+        lines.append("")
+
     transcript = APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
     if transcript.is_file():
         lines.append(f"--- transcript.jsonl (last 15 entries) ---")
@@ -1728,6 +1796,7 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
     session = current_tmux_session() or TMUX_SESSION_DEFAULT
     convs = load_conversations(session)
     cwd = os.path.realpath(os.getcwd())
+    pinned_list = []
     working = []
     completed = []
     for c in convs:
@@ -1738,28 +1807,39 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
                 continue
             if cwd_only and c.workspace and os.path.realpath(c.workspace) != cwd:
                 continue
-        (working if c.is_working else completed).append(c)
+        if c.pinned:
+            pinned_list.append(c)
+        elif c.is_working:
+            working.append(c)
+        else:
+            completed.append(c)
 
-    print(f"AGY Hub · {len(working)} working · {len(completed)} completed")
-    if working:
-        print("\nWorking")
-        for c in working:
+    header_parts = []
+    if pinned_list:
+        header_parts.append(f"{len(pinned_list)} pinned")
+    header_parts.append(f"{len(working)} working")
+    header_parts.append(f"{len(completed)} completed")
+    print("AGY Hub · " + " · ".join(header_parts))
+
+    def _print_section(name: str, items: List[Conversation]) -> None:
+        if not items:
+            return
+        print(f"\n{name}")
+        for c in items:
             if c.resident_info:
                 icon = "★"
                 label = f"{c.resident_info.get('badge', '[Resident]')} {c.title}"
                 snip = f"[{c.resident_info.get('state', 'resident')} · 只读] {c.summary}"
             else:
-                icon = "✦" if c.is_running else ("●" if c.tmux_window_id else "*")
+                icon = "★" if c.pinned else ("✦" if c.is_running else ("●" if c.tmux_window_id else "•"))
                 label = c.title
-                snip = c.summary or "active"
+                snip = c.summary or ("active" if c.is_working else "idle")
             rel = format_rel_time(c.last_modified)
             print(f"  {icon} {pad_display(label, 34)}  {pad_display(snip, 46)}  {rel:>5}  {c.conv_id[:8]}")
-    if completed:
-        print("\nCompleted")
-        for c in completed:
-            icon = "★" if (c.pinned or c.starred) else "•"
-            rel = format_rel_time(c.last_modified)
-            print(f"  {icon} {pad_display(c.title, 34)}  {pad_display(c.summary or 'idle', 46)}  {rel:>5}  {c.conv_id[:8]}")
+
+    _print_section("Pinned", pinned_list)
+    _print_section("Working", working)
+    _print_section("Completed", completed)
 
 
 # ---------------------------------------------------------------------------

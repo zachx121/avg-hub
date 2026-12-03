@@ -79,3 +79,26 @@ To revert to the built-in statusline:
 ```text
 /statusline reset
 ```
+
+### 3. Cross-Session Messaging (`agy-hub list` / `agy-hub send`)
+Let any `agy` conversation discover and message other live `agy` sessions managed by `agy-hub`:
+
+```bash
+# List online communicable sessions (tmux + resident headless)
+agy-hub list --json
+
+# Send a multi-line message (auto-tags sender title & short_id from ANTIGRAVITY_CONVERSATION_ID)
+agy-hub send <id_or_title> --stdin <<'EOF'
+请同步一下最新进度
+EOF
+
+# Dry-run: resolve target + verify agy process & screen prompt safety without sending
+agy-hub send <id_or_title> "test" --dry-run
+```
+
+Safety guardrails built in:
+- Whitelist + `pane_current_command == agy` verification (never sends to plain bash/zsh)
+- Bottom-20-line screen check rejecting approval dialogs / selection menus (`target_blocked_on_prompt`)
+- Self-send protection (`self_send_blocked`) & headless resident protection (`target_is_headless`)
+- Per-target `fcntl.flock` concurrency lock + JSONL audit log at `~/.gemini/antigravity-cli/agy-hub-messages.jsonl`
+

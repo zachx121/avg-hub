@@ -29,8 +29,9 @@ import subprocess
 import sys
 import time
 import unicodedata
+import uuid
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
 APP_DATA_DIR = pathlib.Path(
@@ -39,6 +40,7 @@ APP_DATA_DIR = pathlib.Path(
 DB_PATH = APP_DATA_DIR / "conversation_summaries.db"
 ANNOTATIONS_DIR = APP_DATA_DIR / "annotations"
 PRESENCE_DIR = APP_DATA_DIR / "presence"
+AUDIT_LOG_PATH = APP_DATA_DIR / "agy-hub-messages.jsonl"
 TMUX_SESSION_DEFAULT = "agy-hub"
 
 
@@ -1760,6 +1762,391 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
             print(f"  {icon} {pad_display(c.title, 34)}  {pad_display(c.summary or 'idle', 46)}  {rel:>5}  {c.conv_id[:8]}")
 
 
+# ---------------------------------------------------------------------------
+# Cross-session messaging: `agy-hub list --json` & `agy-hub send`
+# ---------------------------------------------------------------------------
+
+_BLOCKED_PROMPT_PATTERNS = [
+    re.compile(r"\bAllow\s+once\b", re.I),
+    re.compile(r"\bAlways\s+allow\b", re.I),
+    re.compile(r"\bDo\s+you\s+want\s+to\b", re.I),
+    re.compile(r"\bPermission\s+(required|request)\b", re.I),
+    re.compile(r"\bPress\s+Enter\s+to\s+confirm\b", re.I),
+    re.compile(r"\bApprove\b.*\bDeny\b", re.I),
+    re.compile(r"\bAccept\b.*\bReject\b", re.I),
+    re.compile(r"\bEnter\s+to\s+select\b", re.I),
+    re.compile(r"\bSelect\s+an\s+option\b", re.I),
+    re.compile(r"\(y/n\)|\[y/N\]|\[Y/n\]"),
+]
+
+
+def _normalize_status(c: Conversation) -> str:
+    if c.resident_info:
+        st = (c.resident_info.get("status") or c.resident_info.get("state") or "IDLE").upper()
+        return st
+    if c.is_running:
+        return "RUNNING"
+    if c.status.startswith("CASCADE_RUN_STATUS_"):
+        return c.status.replace("CASCADE_RUN_STATUS_", "")
+    return c.status or "IDLE"
+
+
+def list_communicable_sessions(session: str) -> List[Dict[str, Any]]:
+    """Return all currently online communicable sessions (tmux-managed agy panes + resident headless)."""
+    convs = load_conversations(session)
+    records: List[Dict[str, Any]] = []
+    for c in convs:
+        if c.archived:
+            continue
+        updated_iso = c.last_modified.isoformat() if c.last_modified else ""
+        if c.resident_info:
+            records.append({
+                "conversation_id": c.conv_id,
+                "short_id": c.conv_id[:8],
+                "title": c.title,
+                "mode": "headless",
+                "instance": c.resident_info.get("instance", ""),
+                "health": c.resident_info.get("state", ""),
+                "status": _normalize_status(c),
+                "workspace": c.workspace,
+                "updated_at": updated_iso,
+            })
+        elif c.tmux_window_index is not None and not c.conv_id.startswith("pending-"):
+            records.append({
+                "conversation_id": c.conv_id,
+                "short_id": c.conv_id[:8],
+                "title": c.title,
+                "mode": "tmux",
+                "tmux_target": f"{session}:{c.tmux_window_index}.0",
+                "tmux_window_id": c.tmux_window_id,
+                "status": _normalize_status(c),
+                "workspace": c.workspace,
+                "updated_at": updated_iso,
+            })
+    return records
+
+
+def _resolve_send_target(query: str, sessions: List[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], Optional[str], List[Dict[str, Any]]]:
+    """Resolve target by: 1) exact conv_id, 2) >=6-char id prefix, 3) exact title, 4) unique title substring."""
+    q = query.strip()
+    if not q:
+        return None, "empty_target", []
+    ql = q.lower()
+
+    # 1. Exact conversation_id
+    for s in sessions:
+        if s["conversation_id"].lower() == ql:
+            return s, None, []
+
+    # 2. Prefix of conversation_id (>=6 chars)
+    if len(ql) >= 6:
+        pref = [s for s in sessions if s["conversation_id"].lower().startswith(ql)]
+        if len(pref) == 1:
+            return pref[0], None, []
+        if len(pref) > 1:
+            return None, "ambiguous_target", pref
+
+    # 3. Exact title (case-insensitive)
+    exact_t = [s for s in sessions if s["title"].strip().lower() == ql]
+    if len(exact_t) == 1:
+        return exact_t[0], None, []
+    if len(exact_t) > 1:
+        return None, "ambiguous_target", exact_t
+
+    # 4. Unique substring match on title (case-insensitive)
+    sub_t = [s for s in sessions if ql in s["title"].lower()]
+    if len(sub_t) == 1:
+        return sub_t[0], None, []
+    if len(sub_t) > 1:
+        return None, "ambiguous_target", sub_t
+
+    return None, "target_not_found", []
+
+
+def _check_pane_is_agy(tmux_target: str) -> Tuple[bool, str]:
+    """Guardrail 1: verify target pane is actually running `agy` (never send to plain bash/zsh)."""
+    try:
+        out = subprocess.check_output(
+            ["tmux", "display-message", "-t", tmux_target, "-p", "#{pane_current_command}\t#{pane_pid}\t#{pane_dead}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        ).strip()
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        return False, f"tmux_pane_unreachable: {e}"
+
+    parts = out.split("\t")
+    if len(parts) < 3:
+        return False, f"unexpected_tmux_output: {out!r}"
+    cmd, pid_s, dead = parts[0].strip(), parts[1].strip(), parts[2].strip()
+    if dead == "1":
+        return False, "target_pane_dead"
+    if cmd == "agy" or "agy" in cmd.lower():
+        return True, f"pane_current_command={cmd}"
+
+    # Fallback: check descendant processes of pane_pid for agy
+    if pid_s.isdigit():
+        try:
+            ps_out = subprocess.check_output(
+                ["ps", "-o", "comm=", "--ppid", pid_s],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=1.5,
+            )
+            for line in ps_out.splitlines():
+                if "agy" in line.strip().lower():
+                    return True, f"child_process={line.strip()}"
+        except (subprocess.SubprocessError, FileNotFoundError):
+            pass
+
+    return False, f"target_not_agy (pane_current_command={cmd!r})"
+
+
+def _check_pane_ready_for_input(tmux_target: str) -> Tuple[bool, str]:
+    """Guardrail 2: capture bottom 20 lines to reject approval popups, menus, or crashed/shell states."""
+    try:
+        captured = subprocess.check_output(
+            ["tmux", "capture-pane", "-p", "-t", tmux_target, "-S", "-20"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        return False, f"capture_pane_failed: {e}"
+
+    lines = [ln.rstrip() for ln in captured.splitlines()]
+    non_empty = [ln for ln in lines if ln.strip()]
+    tail = non_empty[-15:]
+    tail_text = "\n".join(tail)
+
+    # Reject if bottom screen looks like an approval modal / interactive confirmation menu
+    for pat in _BLOCKED_PROMPT_PATTERNS:
+        m = pat.search(tail_text)
+        if m:
+            return False, f"target_blocked_on_prompt (matched {m.group(0)!r})"
+
+    # Require an active agy prompt line (> or ❯) in the bottom 12 non-empty lines
+    has_prompt = False
+    for ln in non_empty[-12:]:
+        stripped = ln.lstrip(" │┃║▏▎▍▌")
+        if stripped.startswith(">") or stripped.startswith("❯"):
+            has_prompt = True
+            break
+    if not has_prompt:
+        return False, "target_blocked_on_prompt (no active agy input prompt found)"
+
+    return True, "prompt_ready"
+
+
+def _append_audit_log(record: Dict[str, Any]) -> None:
+    """Guardrail 4: append delivery audit record as JSONL."""
+    try:
+        AUDIT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def cmd_list(argv: List[str]) -> None:
+    p = argparse.ArgumentParser(prog="agy-hub list", description="List online communicable agy sessions.")
+    p.add_argument("--json", action="store_true", dest="as_json", help="Output JSON array of communicable sessions")
+    p.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux base session (default: {TMUX_SESSION_DEFAULT})")
+    p.add_argument("--all-workspaces", action="store_true", help="Include all workspaces in human-readable mode")
+    p.add_argument("--all", action="store_true", help="Include archived/empty conversations in human-readable mode")
+    args = p.parse_args(argv)
+
+    if args.as_json:
+        records = list_communicable_sessions(args.session)
+        print(json.dumps(records, ensure_ascii=False, indent=2))
+    else:
+        print_list(cwd_only=(not args.all_workspaces), show_archived=args.all)
+
+
+def cmd_send(argv: List[str]) -> None:
+    p = argparse.ArgumentParser(prog="agy-hub send", description="Send a structured message to another live agy conversation via tmux.")
+    p.add_argument("target", help="Target conversation_id, >=6-char prefix, or title")
+    p.add_argument("message", nargs="?", default=None, help="Message body (or use --stdin)")
+    p.add_argument("--stdin", action="store_true", dest="use_stdin", help="Read multi-line message from stdin")
+    p.add_argument("--from", dest="sender_override", default=None, help="Override sender label")
+    p.add_argument("--dry-run", action="store_true", help="Resolve target and run all guardrails without delivering")
+    p.add_argument("--allow-self", action="store_true", help="Allow sending to the calling conversation itself")
+    p.add_argument("--raw", action="store_true", help="Send raw message without 【来自 ...】 header/footer")
+    p.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux base session (default: {TMUX_SESSION_DEFAULT})")
+    args = p.parse_args(argv)
+
+    if args.use_stdin:
+        body = sys.stdin.read()
+    elif args.message is not None:
+        body = args.message
+    else:
+        sys.stderr.write("error: message required (pass positional message or --stdin)\n")
+        sys.exit(2)
+
+    body = body.strip()
+    if not body:
+        sys.stderr.write("error: empty message\n")
+        sys.exit(2)
+
+    sessions = list_communicable_sessions(args.session)
+    target, err, candidates = _resolve_send_target(args.target, sessions)
+
+    # Resolve sender info from ANTIGRAVITY_CONVERSATION_ID or --from
+    sender_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    sender_short = sender_id[:8] if sender_id else ""
+    sender_title = args.sender_override or ""
+    if not sender_title and sender_id:
+        ann = read_annotation(sender_id)
+        sender_title = str(ann.get("title") or "").strip()
+        if not sender_title:
+            for s in sessions:
+                if s["conversation_id"] == sender_id:
+                    sender_title = s["title"]
+                    break
+    if not sender_title:
+        sender_title = sender_short or "external"
+
+    now_iso = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+    def fail(code: str, detail: str, extra: Optional[Dict[str, Any]] = None) -> None:
+        audit = {
+            "timestamp": now_iso,
+            "from_id": sender_id,
+            "from_title": sender_title,
+            "to_query": args.target,
+            "to_id": target["conversation_id"] if target else "",
+            "to_title": target["title"] if target else "",
+            "tmux_target": target.get("tmux_target", "") if target else "",
+            "dry_run": args.dry_run,
+            "ok": False,
+            "error": f"{code}: {detail}",
+            "preview": sanitize_one_line(body)[:120],
+        }
+        _append_audit_log(audit)
+        payload: Dict[str, Any] = {"ok": False, "error": code, "detail": detail}
+        if extra:
+            payload.update(extra)
+        sys.stderr.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.exit(1)
+
+    if err == "ambiguous_target":
+        cands = [{"short_id": c["short_id"], "title": c["title"], "mode": c["mode"]} for c in candidates]
+        fail("ambiguous_target", f"Matched {len(cands)} sessions for {args.target!r}; use a more specific ID or title.", {"candidates": cands})
+    if err or target is None:
+        fail(err or "target_not_found", f"No online session matched {args.target!r}. Run 'agy-hub list --json' to see online targets.")
+
+    # Guardrail 3: self-send protection
+    if sender_id and target["conversation_id"] == sender_id and not args.allow_self:
+        fail("self_send_blocked", "Refusing to send a message to the calling conversation itself (pass --allow-self to override).")
+
+    # Headless resident sessions cannot receive tmux paste
+    if target["mode"] != "tmux" or not target.get("tmux_target"):
+        fail("target_is_headless", f"Target {target['title']!r} ({target['short_id']}) is a headless resident session (mode={target['mode']}); tmux delivery is not applicable.")
+
+    tmux_target = str(target["tmux_target"])
+
+    # Guardrail 1: whitelist + process check
+    ok_proc, proc_detail = _check_pane_is_agy(tmux_target)
+    if not ok_proc:
+        fail("target_not_agy", proc_detail)
+
+    # Guardrail 2: screen input-state check
+    ok_screen, screen_detail = _check_pane_ready_for_input(tmux_target)
+    if not ok_screen:
+        fail("target_blocked_on_prompt", screen_detail)
+
+    # Assemble structured payload
+    if args.raw:
+        final_text = body
+    else:
+        sender_tag = f"{sender_title} ({sender_short})" if sender_short else sender_title
+        reply_hint = f'\n（如需回复，请运行: agy-hub send {sender_short} "<回复内容>"）' if sender_short else ""
+        final_text = f"【来自 {sender_tag}】\n{body}{reply_hint}"
+
+    if args.dry_run:
+        res = {
+            "ok": True,
+            "dry_run": True,
+            "from": {"id": sender_id, "title": sender_title},
+            "to": {"conversation_id": target["conversation_id"], "short_id": target["short_id"], "title": target["title"], "tmux_target": tmux_target},
+            "checks": {"process": proc_detail, "screen": screen_detail},
+            "payload_preview": final_text[:200],
+        }
+        _append_audit_log({
+            "timestamp": now_iso,
+            "from_id": sender_id,
+            "from_title": sender_title,
+            "to_id": target["conversation_id"],
+            "to_title": target["title"],
+            "tmux_target": tmux_target,
+            "dry_run": True,
+            "ok": True,
+            "error": "",
+            "preview": sanitize_one_line(body)[:120],
+        })
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+
+    # Guardrail 4 (concurrency): per-target flock + bracketed paste + Enter
+    lock_path = pathlib.Path(f"/tmp/agy-hub-send-{target['conversation_id']}.lock")
+    buf_name = f"agy_msg_{uuid.uuid4().hex[:12]}"
+    try:
+        with open(lock_path, "a+") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                # Re-verify screen state right after acquiring lock
+                ok_screen2, screen_detail2 = _check_pane_ready_for_input(tmux_target)
+                if not ok_screen2:
+                    fail("target_blocked_on_prompt", screen_detail2)
+
+                subprocess.run(
+                    ["tmux", "load-buffer", "-b", buf_name, "-"],
+                    input=final_text.encode("utf-8"),
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=3.0,
+                )
+                subprocess.run(
+                    ["tmux", "paste-buffer", "-p", "-d", "-b", buf_name, "-t", tmux_target],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=3.0,
+                )
+                time.sleep(0.15)
+                subprocess.run(
+                    ["tmux", "send-keys", "-t", tmux_target, "Enter"],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=3.0,
+                )
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    except subprocess.SubprocessError as e:
+        subprocess.run(["tmux", "delete-buffer", "-b", buf_name], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        fail("tmux_delivery_failed", str(e))
+
+    _append_audit_log({
+        "timestamp": now_iso,
+        "from_id": sender_id,
+        "from_title": sender_title,
+        "to_id": target["conversation_id"],
+        "to_title": target["title"],
+        "tmux_target": tmux_target,
+        "dry_run": False,
+        "ok": True,
+        "error": "",
+        "preview": sanitize_one_line(body)[:120],
+    })
+    print(json.dumps({
+        "ok": True,
+        "to": {"conversation_id": target["conversation_id"], "short_id": target["short_id"], "title": target["title"], "tmux_target": tmux_target},
+        "bytes": len(final_text.encode("utf-8")),
+    }, ensure_ascii=False))
+
+
 def bootstrap_tmux(base_session: str, extra_args: List[str]) -> None:
     """Create/join a tmux session group so each terminal tab has an independent view while sharing live agy windows."""
     script_path = os.path.abspath(__file__)
@@ -1834,6 +2221,14 @@ def bootstrap_tmux(base_session: str, extra_args: List[str]) -> None:
 def main() -> None:
     os.environ.setdefault("ESCDELAY", "25")
     locale.setlocale(locale.LC_ALL, "")
+
+    if len(sys.argv) > 1 and sys.argv[1] == "list":
+        cmd_list(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "send":
+        cmd_send(sys.argv[2:])
+        return
+
     parser = argparse.ArgumentParser(description="Lightweight multi-conversation TUI switcher for Antigravity CLI (agy).")
     parser.add_argument("--list", action="store_true", help="Print conversations once and exit")
     parser.add_argument("--no-tmux", action="store_true", help="Run directly without tmux (foreground agy mode)")

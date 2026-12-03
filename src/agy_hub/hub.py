@@ -846,6 +846,7 @@ def configure_tmux_session(session: str, hub_window_id: str, set_owner: bool = T
 
     cmds = [
         ["tmux", "set-option", "-s", "escape-time", "10"],
+        ["tmux", "set-option", "-s", "set-clipboard", "on"],
         ["tmux", "set-window-option", "-g", "aggressive-resize", "on"],
         ["tmux", "set-option", "-t", session, "@agy_hub_group", "1"],
         ["tmux", "set-window-option", "-t", hub_window_id, "@agy_hub", "1"],
@@ -853,7 +854,7 @@ def configure_tmux_session(session: str, hub_window_id: str, set_owner: bool = T
     if set_owner:
         cmds.append(["tmux", "set-window-option", "-t", hub_window_id, "@agy_hub_owner", session])
     cmds.extend([
-        ["tmux", "set-option", "-t", session, "mouse", "on"],
+        ["tmux", "set-option", "-t", session, "mouse", "off"],
         ["tmux", "set-option", "-t", session, "status", "off"],
         ["tmux", "bind-key", "-n", "F12", "run-shell", focus_cmd],
         ["tmux", "bind-key", "h", "run-shell", focus_cmd],
@@ -1663,7 +1664,7 @@ def bootstrap_tmux(base_session: str, extra_args: List[str]) -> None:
         stdout=subprocess.DEVNULL,
     )
     subprocess.run(
-        ["tmux", "set-option", "-t", client_session, "mouse", "on"],
+        ["tmux", "set-option", "-t", client_session, "mouse", "off"],
         stderr=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
     )

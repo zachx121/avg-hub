@@ -242,10 +242,60 @@ class Conversation:
     pinned: bool = False
     starred: bool = False
     archived: bool = False
+    resident_info: Optional[Dict[str, str]] = None
 
     @property
     def is_working(self) -> bool:
-        return self.is_running or self.is_open_lock or (self.tmux_window_id is not None)
+        return self.is_running or self.is_open_lock or (self.tmux_window_id is not None) or (self.resident_info is not None)
+
+
+def discover_resident_sessions() -> Dict[str, Dict[str, str]]:
+    """Discover headless resident agy sessions (e.g. TaroCub / Lark Bot) from ~/.cctb/*/session.json."""
+    out: Dict[str, Dict[str, str]] = {}
+    cctb_dir = pathlib.Path.home() / ".cctb"
+    if not cctb_dir.is_dir():
+        return out
+    try:
+        entries = list(cctb_dir.iterdir())
+    except OSError:
+        return out
+    for inst_dir in entries:
+        if not inst_dir.is_dir():
+            continue
+        sess_file = inst_dir / "session.json"
+        if not sess_file.is_file():
+            continue
+        try:
+            data = json.loads(sess_file.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        health_state = ""
+        health_file = inst_dir / "lark-health.json"
+        if health_file.is_file():
+            try:
+                hdata = json.loads(health_file.read_text(encoding="utf-8", errors="replace"))
+                health_state = str(hdata.get("state") or "")
+            except (OSError, json.JSONDecodeError):
+                pass
+        chats = data.get("chats") if isinstance(data, dict) else None
+        if not isinstance(chats, list):
+            continue
+        for ch in chats:
+            if not isinstance(ch, dict):
+                continue
+            cid = str(ch.get("codexSessionId") or ch.get("conversationId") or "").strip()
+            if not cid:
+                continue
+            conv_key = str(ch.get("conversationKey") or "")
+            is_lark = conv_key.startswith("lark:") or health_file.is_file()
+            out[cid] = {
+                "instance": inst_dir.name,
+                "dir": str(inst_dir),
+                "badge": "[Lark Bot]" if is_lark else "[Resident]",
+                "state": health_state or str(ch.get("status") or "resident"),
+                "status": str(ch.get("status") or ""),
+            }
+    return out
 
 
 def parse_timestamp(ts: str) -> Optional[datetime.datetime]:
@@ -370,6 +420,7 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
     if not DB_PATH.is_file():
         return []
     tmux_map, pending_wins = get_tmux_windows(tmux_session)
+    resident_map = discover_resident_sessions()
     convs: List[Conversation] = []
     try:
         conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=0.5)
@@ -449,6 +500,7 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
         if summary == title:
             summary = ""
 
+        res_info = resident_map.get(cid)
         c = Conversation(
             conv_id=cid,
             title=title,
@@ -465,6 +517,7 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
             pinned=bool(ann.get("pinned", False)),
             starred=bool(ann.get("starred", False)),
             archived=bool(ann.get("archived", False)) or fts_archived,
+            resident_info=res_info,
         )
         # Keep tmux window name synced with latest renamed title
         if c.tmux_window_id and title != "(untitled)":
@@ -525,14 +578,15 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
                     )
                 )
 
-    # Sort: Working first (running > tmux > lock), then pinned, then last_modified desc
+    # Sort: Working first (resident & pinned at the very top, then running > tmux > lock), then last_modified desc
     min_dt = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
     convs.sort(
         key=lambda c: (
             1 if c.is_working else 0,
+            1 if c.resident_info else 0,
+            1 if c.pinned else 0,
             1 if c.is_running else 0,
             1 if c.tmux_window_id else 0,
-            1 if c.pinned else 0,
             c.last_modified or min_dt,
         ),
         reverse=True,
@@ -880,6 +934,19 @@ def configure_tmux_session(session: str, hub_window_id: str, set_owner: bool = T
 
 
 def open_or_switch_tmux(session: str, conv: Conversation) -> None:
+    if conv.resident_info:
+        # Headless resident session (e.g. Lark Bot): NEVER run `agy -r` (would steal lock).
+        # Open a safe read-only log/transcript viewer window instead.
+        script_path = os.path.abspath(__file__)
+        inst_dir = conv.resident_info.get("dir", "")
+        win_name = truncate_display(sanitize_one_line(conv.title) or "resident", 24, ellipsis="…")
+        cmd_str = f"{shlex.quote(sys.executable)} {shlex.quote(script_path)} --view-resident {shlex.quote(conv.conv_id)} {shlex.quote(inst_dir)}"
+        subprocess.run(
+            ["tmux", "new-window", "-t", session, "-n", f"ro:{win_name}", cmd_str],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+        return
     if conv.tmux_window_index is not None:
         subprocess.run(
             ["tmux", "select-window", "-t", f"{session}:{conv.tmux_window_index}"],
@@ -1052,11 +1119,13 @@ class AgyHubTUI:
         for c in self.convs:
             if c.archived and not self.show_archived:
                 continue
-            # Hide completely empty (0-step) idle untitled sessions unless show_archived/all is on or open in tmux
-            if not self.show_archived and c.step_count == 0 and not c.tmux_window_id and c.title == "(untitled)":
-                continue
-            if self.workspace_only and c.workspace and os.path.realpath(c.workspace) != os.path.realpath(self.cwd):
-                continue
+            # Always keep resident headless sessions visible regardless of workspace filter
+            if c.resident_info is None:
+                # Hide completely empty (0-step) idle untitled sessions unless show_archived/all is on or open in tmux
+                if not self.show_archived and c.step_count == 0 and not c.tmux_window_id and c.title == "(untitled)":
+                    continue
+                if self.workspace_only and c.workspace and os.path.realpath(c.workspace) != os.path.realpath(self.cwd):
+                    continue
             if terms:
                 hay = (
                     f"{c.title} {c.summary} {c.workspace_short} {c.conv_id}".lower()
@@ -1178,7 +1247,9 @@ class AgyHubTUI:
                     is_sel = (item_idx == self.selected_idx) and (self.mode in ("browse", "search"))
                     pointer = ">" if is_sel else " "
 
-                    if c.is_running:
+                    if c.resident_info:
+                        icon, icon_attr = "★", curses.color_pair(5) | curses.A_BOLD
+                    elif c.is_running:
                         icon, icon_attr = "✦", curses.color_pair(1) | curses.A_BOLD
                     elif c.tmux_window_id:
                         icon, icon_attr = "●", curses.color_pair(2) | curses.A_BOLD
@@ -1196,11 +1267,20 @@ class AgyHubTUI:
                     self.safe_addstr(y, 1, pointer, curses.color_pair(3) | curses.A_BOLD)
                     self.safe_addstr(y, 3, icon, icon_attr)
 
-                    win_badge = f"[{c.tmux_window_index}] " if c.tmux_window_index else ""
-                    title_text = pad_display(win_badge + c.title, title_cols)
+                    if c.resident_info:
+                        badge = c.resident_info.get("badge", "[Resident]") + " "
+                    elif c.tmux_window_index:
+                        badge = f"[{c.tmux_window_index}] "
+                    else:
+                        badge = ""
+                    title_text = pad_display(badge + c.title, title_cols)
                     self.safe_addstr(y, 5, title_text, title_attr)
 
-                    if c.is_running:
+                    if c.resident_info:
+                        rstate = c.resident_info.get("state") or "resident"
+                        sum_text = f"[{rstate} · 只读] " + (c.summary or "")
+                        sum_attr = curses.color_pair(5) if not is_sel else curses.color_pair(4)
+                    elif c.is_running:
                         sum_text = "[running] " + (c.summary or "")
                         sum_attr = curses.color_pair(1)
                     elif c.summary:
@@ -1544,6 +1624,9 @@ class AgyHubTUI:
                     if self.tmux_session:
                         sess = active_hub_session(self.tmux_session) or self.tmux_session
                         open_or_switch_tmux(sess, c)
+                    elif c.resident_info:
+                        inst_dir = c.resident_info.get("dir", "")
+                        self.run_foreground([sys.executable, os.path.abspath(__file__), "--view-resident", c.conv_id, inst_dir], self.cwd)
                     else:
                         cwd = c.workspace if c.workspace and os.path.isdir(c.workspace) else self.cwd
                         self.run_foreground(["agy", "-r", c.conv_id], cwd)
@@ -1590,6 +1673,55 @@ class AgyHubTUI:
 # Non-interactive --list output & entrypoint
 # ---------------------------------------------------------------------------
 
+def view_resident_readonly(conv_id: str, inst_dir: str) -> None:
+    """Safe read-only status & log viewer for a headless resident session (never attaches `agy -r`)."""
+    lines: List[str] = []
+    lines.append(f"=== Resident Session (Read-Only): {conv_id} ===")
+    lines.append(f"Instance dir: {inst_dir}")
+    lines.append("Note: Headless resident process holds the session lock; interactive `agy -r` is disabled.")
+    lines.append("")
+
+    inst_path = pathlib.Path(inst_dir) if inst_dir else None
+    if inst_path and (inst_path / "lark-health.json").is_file():
+        lines.append("--- lark-health.json ---")
+        try:
+            lines.append((inst_path / "lark-health.json").read_text(encoding="utf-8", errors="replace").strip())
+        except OSError as e:
+            lines.append(f"(error reading health: {e})")
+        lines.append("")
+
+    if inst_path and (inst_path / "lark-service.log").is_file():
+        lines.append("--- lark-service.log (last 30 lines) ---")
+        try:
+            log_lines = (inst_path / "lark-service.log").read_text(encoding="utf-8", errors="replace").splitlines()
+            lines.extend(log_lines[-30:])
+        except OSError as e:
+            lines.append(f"(error reading log: {e})")
+        lines.append("")
+
+    transcript = APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    if transcript.is_file():
+        lines.append(f"--- transcript.jsonl (last 15 entries) ---")
+        try:
+            t_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
+            for tl in t_lines:
+                lines.append(tl[:300])
+        except OSError as e:
+            lines.append(f"(error reading transcript: {e})")
+
+    content = "\n".join(lines) + "\n"
+    pager = shutil.which("less")
+    if pager:
+        proc = subprocess.Popen([pager, "-R", "+G"], stdin=subprocess.PIPE, text=True)
+        try:
+            proc.communicate(content)
+        except KeyboardInterrupt:
+            pass
+    else:
+        print(content)
+        input("Press Enter to close...")
+
+
 def print_list(cwd_only: bool, show_archived: bool) -> None:
     session = current_tmux_session() or TMUX_SESSION_DEFAULT
     convs = load_conversations(session)
@@ -1599,19 +1731,27 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
     for c in convs:
         if c.archived and not show_archived:
             continue
-        if not show_archived and c.step_count == 0 and not c.tmux_window_id and c.title == "(untitled)":
-            continue
-        if cwd_only and c.workspace and os.path.realpath(c.workspace) != cwd:
-            continue
+        if c.resident_info is None:
+            if not show_archived and c.step_count == 0 and not c.tmux_window_id and c.title == "(untitled)":
+                continue
+            if cwd_only and c.workspace and os.path.realpath(c.workspace) != cwd:
+                continue
         (working if c.is_working else completed).append(c)
 
     print(f"AGY Hub · {len(working)} working · {len(completed)} completed")
     if working:
         print("\nWorking")
         for c in working:
-            icon = "✦" if c.is_running else ("●" if c.tmux_window_id else "*")
+            if c.resident_info:
+                icon = "★"
+                label = f"{c.resident_info.get('badge', '[Resident]')} {c.title}"
+                snip = f"[{c.resident_info.get('state', 'resident')} · 只读] {c.summary}"
+            else:
+                icon = "✦" if c.is_running else ("●" if c.tmux_window_id else "*")
+                label = c.title
+                snip = c.summary or "active"
             rel = format_rel_time(c.last_modified)
-            print(f"  {icon} {pad_display(c.title, 34)}  {pad_display(c.summary or 'active', 46)}  {rel:>5}  {c.conv_id[:8]}")
+            print(f"  {icon} {pad_display(label, 34)}  {pad_display(snip, 46)}  {rel:>5}  {c.conv_id[:8]}")
     if completed:
         print("\nCompleted")
         for c in completed:
@@ -1704,7 +1844,12 @@ def main() -> None:
     parser.add_argument("--inside-tmux", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--focus-hub", metavar="SESSION", help=argparse.SUPPRESS)
     parser.add_argument("--check-empty-pane", nargs=3, metavar=("PANE", "CX", "CY"), help=argparse.SUPPRESS)
+    parser.add_argument("--view-resident", nargs=2, metavar=("CONV_ID", "INST_DIR"), help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.view_resident:
+        view_resident_readonly(args.view_resident[0], args.view_resident[1])
+        return
 
     if args.check_empty_pane:
         pane_id, cx_s, cy_s = args.check_empty_pane

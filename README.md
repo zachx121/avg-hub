@@ -20,27 +20,25 @@ Gemini 4 Neon (Medium) · auto │ Ctx ▓░░░░░░░ 17% (180k/1.0M) 
 
 Zero third-party Python dependencies (Python 3.9+ stdlib only; `tmux` recommended for background multi-session persistence).
 
-### Option A: `uv tool install` (recommended)
-```bash
-# From local clone
-uv tool install /path/to/agy-hub
+### Option A: One-shot setup (`setup.sh`, recommended)
+Installs `agy-hub` & `agy-statusline` into `~/.local/bin` **and** automatically configures `statusLine` in `~/.gemini/antigravity-cli/settings.json`:
 
-# Or directly from a git URL once pushed
-uv tool install git+https://your-git-host/your-org/agy-hub.git
-```
-
-### Option B: `pip` / `pipx`
 ```bash
-pipx install /path/to/agy-hub
-# or
-pip install --user /path/to/agy-hub
-```
-
-### Option C: Zero-tool symlink (`install.sh`)
-```bash
-git clone <your-repo-url> agy-hub
+git clone https://github.com/zachx121/avg-hub.git agy-hub
 cd agy-hub
-./install.sh
+./setup.sh
+```
+
+### Option B: `uv tool install`
+```bash
+uv tool install git+https://github.com/zachx121/avg-hub.git
+```
+
+### Option C: `pip` / `pipx`
+```bash
+pipx install git+https://github.com/zachx121/avg-hub.git
+# or
+pip install --user git+https://github.com/zachx121/avg-hub.git
 ```
 
 ---

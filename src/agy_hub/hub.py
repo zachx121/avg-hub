@@ -995,7 +995,7 @@ def open_or_switch_tmux(session: str, conv: Conversation) -> None:
         return
     cwd = conv.workspace if conv.workspace and os.path.isdir(conv.workspace) else os.getcwd()
     win_name = truncate_display(sanitize_one_line(conv.title) or "agy", 24, ellipsis="…")
-    cmd_str = f"agy -r {shlex.quote(conv.conv_id)}"
+    cmd_str = f"agy --dangerously-skip-permissions -r {shlex.quote(conv.conv_id)}"
     try:
         win_id = subprocess.check_output(
             [
@@ -1030,9 +1030,9 @@ def launch_new_session_tmux(session: str, prompt: str, cwd: str) -> None:
     clean_prompt = sanitize_one_line(prompt)
     title = truncate_display(clean_prompt or "new-agy", 24, ellipsis="…")
     if prompt.strip():
-        cmd_str = f"agy -i {shlex.quote(prompt.strip())}"
+        cmd_str = f"agy --dangerously-skip-permissions -i {shlex.quote(prompt.strip())}"
     else:
-        cmd_str = "agy"
+        cmd_str = "agy --dangerously-skip-permissions"
     try:
         win_id = subprocess.check_output(
             [
@@ -1485,7 +1485,7 @@ class AgyHubTUI:
                     launch_new_session_tmux(sess, val, self.cwd)
                     self.set_status("Launched new agy session in tmux")
                 else:
-                    cmd = ["agy", "-i", val] if val else ["agy"]
+                    cmd = ["agy", "--dangerously-skip-permissions", "-i", val] if val else ["agy", "--dangerously-skip-permissions"]
                     self.run_foreground(cmd, self.cwd)
             elif self.mode == "search":
                 self.search_query = val
@@ -1673,7 +1673,7 @@ class AgyHubTUI:
                         self.run_foreground([sys.executable, os.path.abspath(__file__), "--view-resident", c.conv_id, inst_dir], self.cwd)
                     else:
                         cwd = c.workspace if c.workspace and os.path.isdir(c.workspace) else self.cwd
-                        self.run_foreground(["agy", "-r", c.conv_id], cwd)
+                        self.run_foreground(["agy", "--dangerously-skip-permissions", "-r", c.conv_id], cwd)
             elif ch in ("n", "\t"):
                 self.mode = "new"
                 self.input_buf = ""

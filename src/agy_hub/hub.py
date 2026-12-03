@@ -1,0 +1,1747 @@
+#!/usr/bin/env python3
+"""
+agy-hub: Lightweight terminal multi-conversation manager for Antigravity CLI (agy).
+
+Features:
+- Live Working / Completed conversation list (inspired by Claude Code's agents TUI)
+- Reads latest renamed titles from ~/.gemini/antigravity-cli/annotations/*.pbtxt
+  (with protobuf octal/UTF-8 unescaping) + conversation_summaries.db
+- Instant switching between parallel agy sessions via tmux (keeps sessions alive)
+- Inline rename (r / F2), search (/), new session prompt (n / Tab), archive toggle (a)
+- Zero external dependencies (Python 3 stdlib only)
+"""
+
+from __future__ import annotations
+
+import argparse
+import curses
+import datetime
+import fcntl
+import json
+import locale
+import os
+import pathlib
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlparse
+
+APP_DATA_DIR = pathlib.Path(
+    os.environ.get("ANTIGRAVITY_APP_DATA_DIR", str(pathlib.Path.home() / ".gemini" / "antigravity-cli"))
+)
+DB_PATH = APP_DATA_DIR / "conversation_summaries.db"
+ANNOTATIONS_DIR = APP_DATA_DIR / "annotations"
+PRESENCE_DIR = APP_DATA_DIR / "presence"
+TMUX_SESSION_DEFAULT = "agy-hub"
+
+
+# ---------------------------------------------------------------------------
+# Display width helpers (proper CJK wide-character handling for curses)
+# ---------------------------------------------------------------------------
+
+def char_width(ch: str) -> int:
+    if not ch or ord(ch) < 32 or ord(ch) == 127:
+        return 0
+    if unicodedata.combining(ch):
+        return 0
+    ea = unicodedata.east_asian_width(ch)
+    return 2 if ea in ("W", "F") else 1
+
+
+def display_width(text: str) -> int:
+    return sum(char_width(c) for c in text)
+
+
+def truncate_display(text: str, max_cols: int, ellipsis: str = "…") -> str:
+    if max_cols <= 0:
+        return ""
+    if display_width(text) <= max_cols:
+        return text
+    ell_w = display_width(ellipsis)
+    if max_cols <= ell_w:
+        return ellipsis[:max_cols]
+    target = max_cols - ell_w
+    out: List[str] = []
+    cur = 0
+    for ch in text:
+        w = char_width(ch)
+        if cur + w > target:
+            break
+        out.append(ch)
+        cur += w
+    return "".join(out) + ellipsis
+
+
+def pad_display(text: str, cols: int) -> str:
+    t = truncate_display(text, cols)
+    w = display_width(t)
+    if w < cols:
+        return t + (" " * (cols - w))
+    return t
+
+
+def sanitize_one_line(text: str) -> str:
+    if not text:
+        return ""
+    text = re.sub(r"[\r\n\t]+", " ", text)
+    text = re.sub(r"\s{2,}", " ", text).strip()
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Protobuf text-format (.pbtxt) annotation reader / writer
+# ---------------------------------------------------------------------------
+
+_PBTXT_STR_RE = re.compile(r'(?:^|\s)title\s*:\s*"((?:[^"\\]|\\.)*)"')
+_PBTXT_BOOL_RE = {
+    "archived": re.compile(r'(?:^|\s)archived\s*:\s*(true|false)'),
+    "pinned": re.compile(r'(?:^|\s)pinned\s*:\s*(true|false)'),
+    "starred": re.compile(r'(?:^|\s)starred\s*:\s*(true|false)'),
+}
+
+
+def decode_pbtxt_string(raw: str) -> str:
+    """Decode protobuf text-format string literal (handles octal UTF-8 \\346\\213\\233, \\xhh, \\n, \\\")."""
+    buf = bytearray()
+    i = 0
+    n = len(raw)
+    simple = {
+        "a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11,
+        "\\": ord("\\"), '"': ord('"'), "'": ord("'"),
+    }
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in simple:
+                buf.append(simple[nxt])
+                i += 2
+            elif nxt in "01234567":
+                end = min(i + 4, n)
+                j = i + 1
+                while j < end and raw[j] in "01234567":
+                    j += 1
+                buf.append(int(raw[i + 1 : j], 8) & 0xFF)
+                i = j
+            elif nxt == "x" and i + 3 < n:
+                try:
+                    buf.append(int(raw[i + 2 : i + 4], 16) & 0xFF)
+                    i += 4
+                except ValueError:
+                    buf.extend(ch.encode("utf-8"))
+                    i += 1
+            elif nxt == "u" and i + 5 < n:
+                try:
+                    buf.extend(chr(int(raw[i + 2 : i + 6], 16)).encode("utf-8"))
+                    i += 6
+                except ValueError:
+                    buf.extend(ch.encode("utf-8"))
+                    i += 1
+            else:
+                buf.extend(nxt.encode("utf-8"))
+                i += 2
+        else:
+            buf.extend(ch.encode("utf-8"))
+            i += 1
+    return buf.decode("utf-8", errors="replace")
+
+
+def encode_pbtxt_string(text: str) -> str:
+    """Encode a Python string into protobuf text-format quoted string."""
+    out: List[str] = []
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
+def read_annotation(conv_id: str) -> Dict[str, object]:
+    result: Dict[str, object] = {"title": "", "archived": False, "pinned": False, "starred": False}
+    path = ANNOTATIONS_DIR / f"{conv_id}.pbtxt"
+    if not path.is_file():
+        return result
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return result
+    m = _PBTXT_STR_RE.search(content)
+    if m:
+        result["title"] = decode_pbtxt_string(m.group(1))
+    for k, pat in _PBTXT_BOOL_RE.items():
+        bm = pat.search(content)
+        if bm:
+            result[k] = bm.group(1) == "true"
+    return result
+
+
+def write_annotation_title(conv_id: str, new_title: str) -> bool:
+    """Update title in annotations/<conv_id>.pbtxt while preserving all other fields."""
+    try:
+        ANNOTATIONS_DIR.mkdir(parents=True, exist_ok=True)
+        path = ANNOTATIONS_DIR / f"{conv_id}.pbtxt"
+        encoded = f"title:{encode_pbtxt_string(new_title)}"
+        if path.is_file():
+            content = path.read_text(encoding="utf-8", errors="replace")
+            if _PBTXT_STR_RE.search(content):
+                # Replace only the title:"..." token, keeping leading whitespace intact
+                new_content = re.sub(
+                    r'(^|\s)title\s*:\s*"(?:[^"\\]|\\.)*"',
+                    lambda m: m.group(1) + encoded,
+                    content,
+                    count=1,
+                )
+            else:
+                sep = "\n" if content and not content.endswith("\n") else ""
+                new_content = content + sep + encoded + "\n"
+        else:
+            new_content = encoded + "\n"
+        tmp = path.with_suffix(".pbtxt.tmp")
+        tmp.write_text(new_content, encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+        return True
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Conversation data model & loader
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Conversation:
+    conv_id: str
+    title: str
+    summary: str
+    workspace: str
+    workspace_short: str
+    status: str
+    step_count: int
+    last_modified: Optional[datetime.datetime]
+    is_open_lock: bool = False
+    is_running: bool = False
+    tmux_window_id: Optional[str] = None
+    tmux_window_index: Optional[str] = None
+    pinned: bool = False
+    starred: bool = False
+    archived: bool = False
+
+    @property
+    def is_working(self) -> bool:
+        return self.is_running or self.is_open_lock or (self.tmux_window_id is not None)
+
+
+def parse_timestamp(ts: str) -> Optional[datetime.datetime]:
+    if not ts or ts.startswith("0001-01-01"):
+        return None
+    # Examples: '2026-12-02 05:25:40.816140549+00:00'
+    cleaned = re.sub(r"(\.\d{6})\d+", r"\1", ts.strip())
+    try:
+        dt = datetime.datetime.fromisoformat(cleaned)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone()
+    except ValueError:
+        return None
+
+
+def format_rel_time(dt: Optional[datetime.datetime]) -> str:
+    if dt is None:
+        return "--"
+    now = datetime.datetime.now(dt.tzinfo)
+    diff = int((now - dt).total_seconds())
+    if diff < 0:
+        return "now"
+    if diff < 60:
+        return f"{diff}s"
+    if diff < 3600:
+        return f"{diff // 60}m"
+    if diff < 86400:
+        return f"{diff // 3600}h"
+    if diff < 86400 * 7:
+        return f"{diff // 86400}d"
+    return dt.strftime("%m-%d")
+
+
+def parse_workspace(uris_json: str) -> Tuple[str, str]:
+    try:
+        arr = json.loads(uris_json) if uris_json else []
+    except json.JSONDecodeError:
+        arr = []
+    if not arr:
+        return "", ""
+    first = arr[0]
+    if first.startswith("file://"):
+        path = unquote(urlparse(first).path)
+    else:
+        path = first
+    short = pathlib.Path(path).name or path
+    return path, short
+
+
+def is_presence_locked(conv_id: str) -> bool:
+    lock_path = PRESENCE_DIR / f"{conv_id}.lock"
+    if not lock_path.is_file():
+        return False
+    try:
+        with open(lock_path, "r+") as f:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                return False
+            except BlockingIOError:
+                return True
+    except OSError:
+        return False
+
+
+def get_tmux_windows(session: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]], List[Dict[str, str]]]:
+    """Return ({conv_id: (window_id, window_index)}, [pending_window_dicts]) for live tmux windows."""
+    if not session:
+        return {}, []
+    try:
+        out = subprocess.check_output(
+            [
+                "tmux",
+                "list-windows",
+                "-t",
+                session,
+                "-F",
+                "#{window_id}\t#{window_index}\t#{@agy_conv_id}\t#{@agy_hub}\t#{@agy_pending_title}\t#{@agy_pending_ts}\t#{@agy_pending_cwd}\t#{window_name}",
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return {}, []
+    mapping: Dict[str, Tuple[str, str]] = {}
+    pending: List[Dict[str, str]] = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 8:
+            continue
+        wid, widx, cid, is_hub, p_title, p_ts, p_cwd, wname = [p.strip() for p in parts[:8]]
+        if cid:
+            mapping[cid] = (wid, widx)
+        elif is_hub != "1" and (p_ts or p_title):
+            pending.append({
+                "window_id": wid,
+                "window_index": widx,
+                "title": p_title or wname or "new-agy",
+                "ts": p_ts,
+                "cwd": p_cwd,
+            })
+    return mapping, pending
+
+
+def sync_tmux_window_name(window_id: str, title: str) -> None:
+    clean = sanitize_one_line(title) or "agy"
+    short = truncate_display(clean, 24, ellipsis="…")
+    try:
+        subprocess.run(
+            ["tmux", "rename-window", "-t", window_id, short],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            timeout=1.5,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        pass
+
+
+def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
+    if not DB_PATH.is_file():
+        return []
+    tmux_map, pending_wins = get_tmux_windows(tmux_session)
+    convs: List[Conversation] = []
+    try:
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=0.5)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return []
+
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                conversation_id, title, preview, step_count,
+                last_modified_time, workspace_uris, status,
+                not_fully_idle, killed, last_user_input_time
+            FROM conversation_summaries
+            WHERE (parent_conversation_id = '' OR parent_conversation_id IS NULL)
+              AND nesting_depth = 0
+            ORDER BY last_modified_time DESC
+            """
+        ).fetchall()
+
+        # Fetch latest FTS snippet & archived flag per conversation
+        fts_meta: Dict[str, Tuple[bool, str]] = {}
+        try:
+            for r in conn.execute(
+                """
+                SELECT conversation_id, chunk_index, archived, user_body, agent_body
+                FROM conversations_fts
+                ORDER BY conversation_id, chunk_index ASC
+                """
+            ):
+                cid = r["conversation_id"]
+                archived_flag = bool(r["archived"])
+                prev_arch, prev_snip = fts_meta.get(cid, (False, ""))
+                if r["chunk_index"] == -1:
+                    fts_meta[cid] = (archived_flag or prev_arch, prev_snip)
+                else:
+                    # Extract last non-empty line from user_body or agent_body
+                    ub = (r["user_body"] or "").strip()
+                    ab = (r["agent_body"] or "").strip()
+                    snip = ""
+                    if ub:
+                        lines = [ln.strip() for ln in ub.splitlines() if ln.strip()]
+                        if lines:
+                            snip = lines[-1]
+                    if not snip and ab:
+                        lines = [ln.strip() for ln in ab.splitlines() if ln.strip()]
+                        if lines:
+                            snip = lines[-1]
+                    if snip:
+                        fts_meta[cid] = (prev_arch, sanitize_one_line(snip))
+        except sqlite3.Error:
+            pass
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+    for r in rows:
+        cid = r["conversation_id"]
+        ann = read_annotation(cid)
+        fts_archived, fts_snip = fts_meta.get(cid, (False, ""))
+
+        # Authoritative title priority: annotations/*.pbtxt > db.title > (untitled)
+        ann_title = str(ann.get("title") or "").strip()
+        db_title = str(r["title"] or "").strip()
+        title = ann_title or db_title or "(untitled)"
+
+        ws_path, ws_short = parse_workspace(r["workspace_uris"])
+        dt = parse_timestamp(r["last_modified_time"]) or parse_timestamp(r["last_user_input_time"])
+        status = str(r["status"] or "")
+        is_running = (status == "CASCADE_RUN_STATUS_RUNNING") or bool(r["not_fully_idle"])
+        is_open = is_presence_locked(cid)
+        win_info = tmux_map.get(cid)
+
+        summary = fts_snip or sanitize_one_line(str(r["preview"] or ""))
+        if summary == title:
+            summary = ""
+
+        c = Conversation(
+            conv_id=cid,
+            title=title,
+            summary=summary,
+            workspace=ws_path,
+            workspace_short=ws_short,
+            status=status,
+            step_count=int(r["step_count"] or 0),
+            last_modified=dt,
+            is_open_lock=is_open,
+            is_running=is_running,
+            tmux_window_id=win_info[0] if win_info else None,
+            tmux_window_index=win_info[1] if win_info else None,
+            pinned=bool(ann.get("pinned", False)),
+            starred=bool(ann.get("starred", False)),
+            archived=bool(ann.get("archived", False)) or fts_archived,
+        )
+        # Keep tmux window name synced with latest renamed title
+        if c.tmux_window_id and title != "(untitled)":
+            sync_tmux_window_name(c.tmux_window_id, title)
+        convs.append(c)
+
+    # Reconcile pending `new session` tmux windows against newly appeared unbound DB conversations
+    if pending_wins:
+        bound_cids = set(tmux_map.keys())
+        for pw in pending_wins:
+            try:
+                pts = float(pw["ts"]) if pw["ts"] else 0.0
+            except ValueError:
+                pts = 0.0
+            matched_conv: Optional[Conversation] = None
+            for c in convs:
+                if c.conv_id in bound_cids or c.tmux_window_id is not None:
+                    continue
+                c_ts = c.last_modified.timestamp() if c.last_modified else 0.0
+                if (c.is_open_lock or c.is_running) and (pts == 0.0 or c_ts >= pts - 10.0):
+                    matched_conv = c
+                    break
+            if matched_conv is not None:
+                matched_conv.tmux_window_id = pw["window_id"]
+                matched_conv.tmux_window_index = pw["window_index"]
+                bound_cids.add(matched_conv.conv_id)
+                for opt, val in (
+                    ("@agy_conv_id", matched_conv.conv_id),
+                    ("@agy_pending_ts", ""),
+                    ("@agy_pending_title", ""),
+                ):
+                    subprocess.run(
+                        ["tmux", "set-window-option", "-t", pw["window_id"], opt, val],
+                        stderr=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                    )
+                if matched_conv.title != "(untitled)":
+                    sync_tmux_window_name(pw["window_id"], matched_conv.title)
+            else:
+                # Still booting before SQLite flushes: show immediate live placeholder in Working
+                dt_now = datetime.datetime.fromtimestamp(pts).astimezone() if pts > 0 else datetime.datetime.now().astimezone()
+                ws_p = pw["cwd"] or ""
+                ws_s = pathlib.Path(ws_p).name if ws_p else ""
+                convs.append(
+                    Conversation(
+                        conv_id=f"pending-{pw['window_id']}",
+                        title=pw["title"],
+                        summary="[starting new session…]",
+                        workspace=ws_p,
+                        workspace_short=ws_s,
+                        status="STARTING",
+                        step_count=0,
+                        last_modified=dt_now,
+                        is_open_lock=True,
+                        is_running=True,
+                        tmux_window_id=pw["window_id"],
+                        tmux_window_index=pw["window_index"],
+                    )
+                )
+
+    # Sort: Working first (running > tmux > lock), then pinned, then last_modified desc
+    min_dt = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+    convs.sort(
+        key=lambda c: (
+            1 if c.is_working else 0,
+            1 if c.is_running else 0,
+            1 if c.tmux_window_id else 0,
+            1 if c.pinned else 0,
+            c.last_modified or min_dt,
+        ),
+        reverse=True,
+    )
+    return convs
+
+
+# ---------------------------------------------------------------------------
+# tmux orchestration helpers
+# ---------------------------------------------------------------------------
+
+def current_tmux_session() -> Optional[str]:
+    if not os.environ.get("TMUX"):
+        return None
+    try:
+        return subprocess.check_output(
+            ["tmux", "display-message", "-p", "#S"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        ).strip()
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return None
+
+
+def active_hub_session(fallback: Optional[str]) -> Optional[str]:
+    """Return the grouped client session currently owning this hub window (so actions only affect this terminal tab)."""
+    if not fallback:
+        return None
+    try:
+        owner = subprocess.check_output(
+            ["tmux", "display-message", "-p", "#{@agy_hub_owner}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        ).strip()
+        if owner:
+            return owner
+    except (subprocess.SubprocessError, FileNotFoundError):
+        pass
+    return fallback
+
+
+def detach_hub_client(fallback: Optional[str]) -> None:
+    """Detach only this terminal tab's grouped client session and release hub window ownership."""
+    target = active_hub_session(fallback)
+    try:
+        subprocess.run(
+            ["tmux", "set-window-option", "@agy_hub_owner", ""],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+        if target:
+            subprocess.run(
+                ["tmux", "detach-client", "-s", target],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+        else:
+            subprocess.run(["tmux", "detach-client"], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    except (subprocess.SubprocessError, FileNotFoundError):
+        pass
+
+
+def _live_tmux_sessions() -> set:
+    try:
+        out = subprocess.check_output(
+            ["tmux", "list-sessions", "-F", "#{session_name}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        )
+        return {ln.strip() for ln in out.splitlines() if ln.strip()}
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return set()
+
+
+def _prune_stale_hub_windows(session: str) -> None:
+    """Remove extra orphaned hub windows whose owner session no longer exists (keep at least 1)."""
+    live_sessions = _live_tmux_sessions()
+    try:
+        out = subprocess.check_output(
+            [
+                "tmux",
+                "list-windows",
+                "-t",
+                session,
+                "-F",
+                "#{window_id}\t#{@agy_hub}\t#{@agy_hub_owner}",
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return
+    hub_wins: List[Tuple[str, str]] = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[1].strip() == "1":
+            owner = parts[2].strip() if len(parts) >= 3 else ""
+            hub_wins.append((parts[0].strip(), owner))
+    if len(hub_wins) <= 1:
+        return
+    orphans = [wid for wid, owner in hub_wins if not owner or owner not in live_sessions]
+    # Keep at least one hub window alive overall
+    keep_remaining = len(hub_wins)
+    for wid in orphans:
+        if keep_remaining <= 1:
+            break
+        subprocess.run(["tmux", "kill-window", "-t", wid], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        keep_remaining -= 1
+
+
+def focus_or_create_hub(session: str, extra_args: Optional[List[str]] = None) -> None:
+    """Switch ONLY `session` to its own @agy_hub window, claiming an idle one or creating a new one."""
+    live_sessions = _live_tmux_sessions()
+    _prune_stale_hub_windows(session)
+    try:
+        out = subprocess.check_output(
+            [
+                "tmux",
+                "list-windows",
+                "-t",
+                session,
+                "-F",
+                "#{window_id}\t#{window_index}\t#{@agy_hub}\t#{@agy_hub_owner}",
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        )
+        owned_idx: Optional[str] = None
+        free_win: Optional[Tuple[str, str]] = None
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3 and parts[2].strip() == "1":
+                wid = parts[0].strip()
+                widx = parts[1].strip()
+                owner = parts[3].strip() if len(parts) >= 4 else ""
+                if owner == session:
+                    owned_idx = widx
+                    break
+                if (not owner or owner not in live_sessions) and free_win is None:
+                    free_win = (wid, widx)
+
+        if owned_idx is not None:
+            subprocess.run(
+                ["tmux", "select-window", "-t", f"{session}:{owned_idx}"],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+            return
+        if free_win is not None:
+            wid, widx = free_win
+            subprocess.run(
+                ["tmux", "set-window-option", "-t", wid, "@agy_hub_owner", session],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["tmux", "select-window", "-t", f"{session}:{widx}"],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+            return
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return
+
+    script_path = os.path.abspath(__file__)
+    inner_cmd = " ".join(
+        [shlex.quote(sys.executable), shlex.quote(script_path), "--inside-tmux"]
+        + [shlex.quote(a) for a in (extra_args or [])]
+    )
+    try:
+        win_id = subprocess.check_output(
+            [
+                "tmux",
+                "new-window",
+                "-t",
+                session,
+                "-n",
+                "hub",
+                "-P",
+                "-F",
+                "#{window_id}",
+                inner_cmd,
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.0,
+        ).strip()
+        if win_id:
+            configure_tmux_session(session, win_id)
+    except (subprocess.SubprocessError, FileNotFoundError):
+        pass
+
+
+_ANSI_SGR_RE = re.compile(r"\x1b\[([0-9;]*)m")
+_ANSI_OTHER_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+_BOX_BORDER_CHARS = set("│┃║▏▎▍▌▕▐─━═╰└╯┘╭┌╮┐")
+_PROMPT_GLYPHS = set(">❯›»")
+
+
+def _parse_ansi_line(line: str) -> List[Tuple[int, int, str, bool]]:
+    """Parse an ANSI-escaped terminal line into [(col_start, col_end, ch, is_dim_or_gray), ...]."""
+    cells: List[Tuple[int, int, str, bool]] = []
+    dim = False
+    gray = False
+    col = 0
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] == "\x1b":
+            m = _ANSI_SGR_RE.match(line, i)
+            if m:
+                params_str = m.group(1)
+                params = [int(x) if x else 0 for x in params_str.split(";")] if params_str else [0]
+                p_idx = 0
+                while p_idx < len(params):
+                    code = params[p_idx]
+                    if code == 0:
+                        dim = False
+                        gray = False
+                    elif code == 2:
+                        dim = True
+                    elif code == 22:
+                        dim = False
+                    elif code == 90:
+                        gray = True
+                    elif code == 39 or (30 <= code <= 37) or (91 <= code <= 97):
+                        gray = False
+                    elif code == 38 and p_idx + 1 < len(params):
+                        mode = params[p_idx + 1]
+                        if mode == 5 and p_idx + 2 < len(params):
+                            c256 = params[p_idx + 2]
+                            gray = (c256 == 8) or (236 <= c256 <= 250)
+                            p_idx += 2
+                        elif mode == 2 and p_idx + 4 < len(params):
+                            r, g, b = params[p_idx + 2], params[p_idx + 3], params[p_idx + 4]
+                            spread = max(r, g, b) - min(r, g, b)
+                            hi = max(r, g, b)
+                            gray = (spread <= 28) and (60 <= hi <= 185)
+                            p_idx += 4
+                    p_idx += 1
+                i = m.end()
+                continue
+            m2 = _ANSI_OTHER_RE.match(line, i)
+            if m2:
+                i = m2.end()
+                continue
+            i += 1
+            continue
+        ch = line[i]
+        cw = char_width(ch)
+        if cw > 0:
+            cells.append((col, col + cw, ch, dim or gray))
+            col += cw
+        i += 1
+    return cells
+
+
+def is_pane_prompt_empty(pane_id: str, cursor_x: int, cursor_y: int) -> bool:
+    """Return True if the agy prompt box in `pane_id` has no user-typed text."""
+    try:
+        captured = subprocess.check_output(
+            ["tmux", "capture-pane", "-p", "-e", "-t", pane_id],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.0,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return False
+
+    lines = captured.splitlines()
+    if cursor_y < 0 or cursor_y >= len(lines):
+        return False
+
+    cells = _parse_ansi_line(lines[cursor_y])
+    before = [c for c in cells if c[1] <= cursor_x]
+    after = [c for c in cells if c[0] >= cursor_x]
+
+    # Characters strictly before cursor (ignoring spaces & left box borders) must be just a prompt glyph (> / ❯)
+    before_nonspace = [c[2] for c in before if not c[2].isspace() and c[2] not in _BOX_BORDER_CHARS]
+    if not before_nonspace or len(before_nonspace) > 1 or before_nonspace[0] not in _PROMPT_GLYPHS:
+        return False
+
+    # Characters at/after cursor (ignoring spaces & right box borders) must be empty or dim/gray placeholder only
+    for _, _, ch, is_muted in after:
+        if ch.isspace() or ch in _BOX_BORDER_CHARS:
+            continue
+        if not is_muted:
+            return False
+
+    return True
+
+
+def configure_tmux_session(session: str, hub_window_id: str, set_owner: bool = True) -> None:
+    """Configure tmux session options and shortcuts (Left on empty prompt, F12, Prefix+h -> Hub)."""
+    script_path = os.path.abspath(__file__)
+    py_exe = shlex.quote(sys.executable)
+    sc_q = shlex.quote(script_path)
+    focus_cmd = f"{py_exe} {sc_q} --focus-hub #{{session_name}}"
+    check_cmd = f"{py_exe} {sc_q} --check-empty-pane #{{pane_id}} #{{cursor_x}} #{{cursor_y}}"
+
+    left_action = (
+        f"if-shell {shlex.quote(check_cmd)} "
+        f"{shlex.quote(f'run-shell \"{focus_cmd}\"')} "
+        "'send-keys Left'"
+    )
+
+    cmds = [
+        ["tmux", "set-option", "-s", "escape-time", "10"],
+        ["tmux", "set-window-option", "-g", "aggressive-resize", "on"],
+        ["tmux", "set-option", "-t", session, "@agy_hub_group", "1"],
+        ["tmux", "set-window-option", "-t", hub_window_id, "@agy_hub", "1"],
+    ]
+    if set_owner:
+        cmds.append(["tmux", "set-window-option", "-t", hub_window_id, "@agy_hub_owner", session])
+    cmds.extend([
+        ["tmux", "set-option", "-t", session, "mouse", "on"],
+        ["tmux", "set-option", "-t", session, "status", "off"],
+        ["tmux", "bind-key", "-n", "F12", "run-shell", focus_cmd],
+        ["tmux", "bind-key", "h", "run-shell", focus_cmd],
+        [
+            "tmux",
+            "bind-key",
+            "-n",
+            "Left",
+            "if-shell",
+            "-F",
+            "#{&&:#{==:#{@agy_hub_group},1},#{!=:#{@agy_hub},1}}",
+            left_action,
+            "send-keys Left",
+        ],
+    ])
+    for cmd in cmds:
+        subprocess.run(cmd, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+
+def open_or_switch_tmux(session: str, conv: Conversation) -> None:
+    if conv.tmux_window_index is not None:
+        subprocess.run(
+            ["tmux", "select-window", "-t", f"{session}:{conv.tmux_window_index}"],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+        return
+    if conv.tmux_window_id:
+        subprocess.run(
+            ["tmux", "select-window", "-t", conv.tmux_window_id],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+        return
+    cwd = conv.workspace if conv.workspace and os.path.isdir(conv.workspace) else os.getcwd()
+    win_name = truncate_display(sanitize_one_line(conv.title) or "agy", 24, ellipsis="…")
+    cmd_str = f"agy -r {shlex.quote(conv.conv_id)}"
+    try:
+        win_id = subprocess.check_output(
+            [
+                "tmux",
+                "new-window",
+                "-t",
+                session,
+                "-c",
+                cwd,
+                "-n",
+                win_name,
+                "-P",
+                "-F",
+                "#{window_id}",
+                cmd_str,
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.0,
+        ).strip()
+        if win_id:
+            subprocess.run(
+                ["tmux", "set-window-option", "-t", win_id, "@agy_conv_id", conv.conv_id],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        pass
+
+
+def launch_new_session_tmux(session: str, prompt: str, cwd: str) -> None:
+    clean_prompt = sanitize_one_line(prompt)
+    title = truncate_display(clean_prompt or "new-agy", 24, ellipsis="…")
+    if prompt.strip():
+        cmd_str = f"agy -i {shlex.quote(prompt.strip())}"
+    else:
+        cmd_str = "agy"
+    try:
+        win_id = subprocess.check_output(
+            [
+                "tmux",
+                "new-window",
+                "-t",
+                session,
+                "-c",
+                cwd,
+                "-n",
+                title,
+                "-P",
+                "-F",
+                "#{window_id}",
+                cmd_str,
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.0,
+        ).strip()
+        if win_id:
+            now_s = f"{time.time():.3f}"
+            for opt, val in (
+                ("@agy_pending_title", clean_prompt or "new-agy"),
+                ("@agy_pending_ts", now_s),
+                ("@agy_pending_cwd", cwd),
+            ):
+                subprocess.run(
+                    ["tmux", "set-window-option", "-t", win_id, opt, val],
+                    stderr=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        pass
+
+
+def kill_tmux_window(window_id: str) -> None:
+    subprocess.run(
+        ["tmux", "kill-window", "-t", window_id],
+        stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Curses TUI
+# ---------------------------------------------------------------------------
+
+class AgyHubTUI:
+    def __init__(self, stdscr: curses.window, tmux_session: Optional[str], cwd: str) -> None:
+        self.stdscr = stdscr
+        self.tmux_session = tmux_session
+        self.cwd = cwd
+        self.convs: List[Conversation] = []
+        self.selected_idx = 0
+        self.scroll_offset = 0
+        self.search_query = ""
+        self.show_archived = False
+        self.workspace_only = False
+        self.mode = "browse"  # "browse" | "new" | "search" | "rename"
+        self.input_buf = ""
+        self.input_pos = 0
+        self.prompt_history: List[str] = []
+        self.history_idx: Optional[int] = None
+        self.status_msg = ""
+        self.status_until = 0.0
+        self.last_refresh = 0.0
+
+        if hasattr(curses, "set_escdelay"):
+            curses.set_escdelay(25)
+        curses.curs_set(0)
+        self.stdscr.keypad(True)
+        self.stdscr.timeout(1500)
+        self._init_colors()
+
+    def _init_colors(self) -> None:
+        curses.start_color()
+        try:
+            curses.use_default_colors()
+            bg = -1
+        except curses.error:
+            bg = curses.COLOR_BLACK
+        curses.init_pair(1, curses.COLOR_YELLOW, bg)   # header / accent / running
+        curses.init_pair(2, curses.COLOR_GREEN, bg)    # active / live
+        curses.init_pair(3, curses.COLOR_CYAN, bg)     # selected / prompt
+        curses.init_pair(4, curses.COLOR_WHITE, bg)    # primary text
+        curses.init_pair(5, curses.COLOR_MAGENTA, bg)  # pinned / badge
+        curses.init_pair(6, curses.COLOR_RED, bg)      # warning / error
+
+    def set_status(self, msg: str, secs: float = 3.0) -> None:
+        self.status_msg = msg
+        self.status_until = time.time() + secs
+
+    def refresh(self) -> None:
+        selected_id = self.current_conv().conv_id if self.visible_convs() else None
+        self.convs = load_conversations(self.tmux_session)
+        self.last_refresh = time.time()
+        vis = self.visible_convs()
+        if selected_id and vis:
+            for i, c in enumerate(vis):
+                if c.conv_id == selected_id:
+                    self.selected_idx = i
+                    return
+        self.selected_idx = max(0, min(self.selected_idx, len(vis) - 1)) if vis else 0
+
+    def visible_convs(self) -> List[Conversation]:
+        out: List[Conversation] = []
+        raw_q = self.search_query.strip()
+        full_text = False
+        if raw_q.lower().startswith("n:"):
+            raw_q = raw_q[2:].strip()
+        elif raw_q.lower().startswith("all:"):
+            raw_q = raw_q[4:].strip()
+            full_text = True
+        terms = [t for t in raw_q.lower().split() if t]
+        for c in self.convs:
+            if c.archived and not self.show_archived:
+                continue
+            if self.workspace_only and c.workspace and os.path.realpath(c.workspace) != os.path.realpath(self.cwd):
+                continue
+            if terms:
+                hay = (
+                    f"{c.title} {c.summary} {c.workspace_short} {c.conv_id}".lower()
+                    if full_text
+                    else c.title.lower()
+                )
+                if not all(t in hay for t in terms):
+                    continue
+            out.append(c)
+        return out
+
+    def current_conv(self) -> Optional[Conversation]:
+        vis = self.visible_convs()
+        if not vis:
+            return None
+        self.selected_idx = max(0, min(self.selected_idx, len(vis) - 1))
+        return vis[self.selected_idx]
+
+    def safe_addstr(self, y: int, x: int, text: str, attr: int = 0) -> None:
+        h, w = self.stdscr.getmaxyx()
+        if y < 0 or y >= h or x >= w:
+            return
+        max_cols = w - x - (1 if y == h - 1 else 0)
+        if max_cols <= 0:
+            return
+        clipped = truncate_display(text, max_cols, ellipsis="")
+        try:
+            self.stdscr.addstr(y, x, clipped, attr)
+        except curses.error:
+            pass
+
+    def draw(self) -> None:
+        self.stdscr.erase()
+        h, w = self.stdscr.getmaxyx()
+        vis = self.visible_convs()
+        working = [c for c in vis if c.is_working]
+        completed = [c for c in vis if not c.is_working]
+
+        # Header
+        ws_label = self.cwd.replace(str(pathlib.Path.home()), "~")
+        mode_tag = f"tmux:{self.tmux_session}" if self.tmux_session else "direct"
+        self.safe_addstr(0, 2, "AGY Hub", curses.color_pair(1) | curses.A_BOLD)
+        self.safe_addstr(0, 11, f"· {ws_label}  [{mode_tag}]", curses.A_DIM)
+
+        stats = f"{len(working)} working · {len(completed)} completed"
+        filters: List[str] = []
+        if self.workspace_only:
+            filters.append("cwd-only")
+        if self.show_archived:
+            filters.append("+archived")
+        if self.search_query:
+            filters.append(f'filter:"{self.search_query}"')
+        if filters:
+            stats += "   [" + " | ".join(filters) + "]"
+        self.safe_addstr(1, 2, stats, curses.A_DIM)
+
+        # Build renderable rows: ("header", label) or ("item", flat_index, conv)
+        rows: List[Tuple] = []
+        idx = 0
+        if working:
+            rows.append(("header", "Working"))
+            for c in working:
+                rows.append(("item", idx, c))
+                idx += 1
+            rows.append(("spacer", ""))
+        if completed:
+            rows.append(("header", "Completed"))
+            for c in completed:
+                rows.append(("item", idx, c))
+                idx += 1
+
+        # Pre-compute wrapped input lines so multi-line prompts expand cleanly
+        input_lines = 1
+        wrapped_input: List[Tuple[int, int, str]] = []
+        input_prefix, input_prefix_attr = self._input_prefix()
+        input_start_x = 1 + len(input_prefix)
+        input_avail_w = max(8, w - input_start_x - 2)
+        if self.mode in ("new", "search", "rename"):
+            wrapped_input = self._wrap_input(self.input_buf, input_avail_w)
+            max_vis_lines = 4 if self.mode == "new" else 1
+            input_lines = max(1, min(max_vis_lines, len(wrapped_input)))
+
+        list_top = 3
+        list_bottom = h - 3 - input_lines  # divider + input_lines + help bar
+        list_height = max(1, list_bottom - list_top)
+
+        # Keep selected item inside scroll window
+        selected_row = 0
+        for ri, row in enumerate(rows):
+            if row[0] == "item" and row[1] == self.selected_idx:
+                selected_row = ri
+                break
+        if selected_row < self.scroll_offset:
+            self.scroll_offset = max(0, selected_row - 1)
+        elif selected_row >= self.scroll_offset + list_height:
+            self.scroll_offset = selected_row - list_height + 1
+
+        if not rows:
+            self.safe_addstr(list_top + 1, 4, "No conversations found. Press 'n' to start a new agy session.", curses.A_DIM)
+        else:
+            # Column layout: [pointer+icon] [title ~36%] [summary ~50%] [time ~6]
+            title_cols = max(18, min(38, int(w * 0.34)))
+            time_cols = 6
+            summary_x = 6 + title_cols + 2
+            summary_cols = max(10, w - summary_x - time_cols - 3)
+
+            for line_i in range(list_height):
+                ri = self.scroll_offset + line_i
+                if ri >= len(rows):
+                    break
+                y = list_top + line_i
+                row = rows[ri]
+                if row[0] == "header":
+                    self.safe_addstr(y, 2, row[1], curses.A_BOLD)
+                elif row[0] == "spacer":
+                    continue
+                elif row[0] == "item":
+                    _, item_idx, c = row
+                    is_sel = (item_idx == self.selected_idx) and (self.mode in ("browse", "search"))
+                    pointer = ">" if is_sel else " "
+
+                    if c.is_running:
+                        icon, icon_attr = "✦", curses.color_pair(1) | curses.A_BOLD
+                    elif c.tmux_window_id:
+                        icon, icon_attr = "●", curses.color_pair(2) | curses.A_BOLD
+                    elif c.is_open_lock:
+                        icon, icon_attr = "*", curses.color_pair(2)
+                    elif c.pinned or c.starred:
+                        icon, icon_attr = "★", curses.color_pair(5)
+                    else:
+                        icon, icon_attr = "•", curses.A_DIM
+
+                    title_attr = (curses.color_pair(3) | curses.A_BOLD) if is_sel else curses.color_pair(4)
+                    if c.archived:
+                        title_attr |= curses.A_DIM
+
+                    self.safe_addstr(y, 1, pointer, curses.color_pair(3) | curses.A_BOLD)
+                    self.safe_addstr(y, 3, icon, icon_attr)
+
+                    win_badge = f"[{c.tmux_window_index}] " if c.tmux_window_index else ""
+                    title_text = pad_display(win_badge + c.title, title_cols)
+                    self.safe_addstr(y, 5, title_text, title_attr)
+
+                    if c.is_running:
+                        sum_text = "[running] " + (c.summary or "")
+                        sum_attr = curses.color_pair(1)
+                    elif c.summary:
+                        sum_text = c.summary
+                        sum_attr = curses.A_DIM if not is_sel else curses.color_pair(4)
+                    else:
+                        sum_text = "idle" if not c.is_working else "active"
+                        sum_attr = curses.A_DIM
+
+                    self.safe_addstr(y, summary_x, pad_display(sum_text, summary_cols), sum_attr)
+                    rel = format_rel_time(c.last_modified)
+                    self.safe_addstr(y, w - time_cols - 1, rel.rjust(time_cols), curses.A_DIM)
+
+        # Divider
+        div_y = h - 2 - input_lines
+        self.safe_addstr(div_y, 0, "─" * max(1, w - 1), curses.A_DIM)
+
+        # Bottom input / prompt bar
+        bar_y = div_y + 1
+        cursor_pos_xy: Optional[Tuple[int, int]] = None
+        if self.mode in ("new", "search", "rename"):
+            curses.curs_set(1)
+            self.safe_addstr(bar_y, 1, input_prefix, input_prefix_attr)
+            cur_row, cur_col = self._cursor_row_col(wrapped_input, self.input_pos)
+            # Scroll visual lines if total lines exceed input_lines
+            top_line = 0
+            if cur_row >= input_lines:
+                top_line = cur_row - input_lines + 1
+            for i in range(input_lines):
+                li = top_line + i
+                if li < len(wrapped_input):
+                    self.safe_addstr(bar_y + i, input_start_x, wrapped_input[li][2], curses.color_pair(4))
+            vis_row = cur_row - top_line
+            cursor_pos_xy = (bar_y + vis_row, min(w - 2, input_start_x + cur_col))
+        else:
+            curses.curs_set(0)
+            if self.status_msg and time.time() < self.status_until:
+                self.safe_addstr(bar_y, 2, self.status_msg, curses.color_pair(2))
+            else:
+                self.safe_addstr(bar_y, 1, "> describe a task for a new session (press n)", curses.A_DIM)
+
+        # Footer shortcuts
+        help_y = h - 1
+        if self.mode == "browse":
+            footer = " Enter/→:open  n:new  Ctrl-F:find  r/F2:rename  w:cwd  a:archived  x:close-win  q:quit "
+            if self.tmux_session:
+                footer += " │ ←(空)/F12:hub"
+        elif self.mode == "search":
+            footer = " ↑↓:select  Enter:return  Esc:clear  (按名字包含匹配，支持 n:前缀 / all:全文) "
+        else:
+            footer = " Enter:confirm  Esc:cancel  ←→↑↓:move  Home/End  Ctrl-U/K/W:edit "
+        self.safe_addstr(help_y, 0, footer, curses.A_DIM)
+
+        # Place cursor nicely when in text-input mode
+        if cursor_pos_xy is not None:
+            try:
+                self.stdscr.move(cursor_pos_xy[0], cursor_pos_xy[1])
+            except curses.error:
+                pass
+
+        self.stdscr.refresh()
+
+    def _input_prefix(self) -> Tuple[str, int]:
+        if self.mode == "new":
+            return "> new session: ", curses.color_pair(3) | curses.A_BOLD
+        if self.mode == "search":
+            return "⌕ ", curses.color_pair(1) | curses.A_BOLD
+        if self.mode == "rename":
+            return "rename: ", curses.color_pair(5) | curses.A_BOLD
+        return "", curses.color_pair(4)
+
+    @staticmethod
+    def _wrap_input(text: str, max_cols: int) -> List[Tuple[int, int, str]]:
+        """Wrap input text into visual lines [(start_idx, end_idx, line_str), ...] by display width."""
+        if max_cols <= 1:
+            max_cols = 2
+        lines: List[Tuple[int, int, str]] = []
+        start = 0
+        col = 0
+        buf: List[str] = []
+        for idx, ch in enumerate(text):
+            if ch == "\n":
+                lines.append((start, idx, "".join(buf)))
+                buf = []
+                start = idx + 1
+                col = 0
+                continue
+            cw = char_width(ch)
+            if col + cw > max_cols and buf:
+                lines.append((start, idx, "".join(buf)))
+                buf = [ch]
+                start = idx
+                col = cw
+            else:
+                buf.append(ch)
+                col += cw
+        lines.append((start, len(text), "".join(buf)))
+        return lines
+
+    @staticmethod
+    def _cursor_row_col(wrapped: List[Tuple[int, int, str]], pos: int) -> Tuple[int, int]:
+        """Map character offset pos to (visual_row, display_col)."""
+        if not wrapped:
+            return 0, 0
+        for r, (s, e, line) in enumerate(wrapped):
+            if s <= pos <= e:
+                # If pos == e and there is a next line starting at e (soft-wrap), prefer next line start
+                # unless it's the last line or preceded by a newline
+                if pos == e and r + 1 < len(wrapped) and wrapped[r + 1][0] == e:
+                    continue
+                return r, display_width(line[: pos - s])
+        last_r = len(wrapped) - 1
+        return last_r, display_width(wrapped[last_r][2])
+
+    @staticmethod
+    def _pos_at_visual_col(wrapped: List[Tuple[int, int, str]], row: int, target_col: int) -> int:
+        s, e, line = wrapped[row]
+        col = 0
+        for i, ch in enumerate(line):
+            cw = char_width(ch)
+            if col + cw > target_col:
+                return s + i
+            col += cw
+        return e
+
+    def run_foreground(self, args: List[str], cwd: str) -> None:
+        """Suspend curses, run agy in foreground, then restore curses."""
+        curses.def_prog_mode()
+        curses.endwin()
+        try:
+            subprocess.run(args, cwd=cwd)
+        finally:
+            curses.reset_prog_mode()
+            self.stdscr.refresh()
+            self.refresh()
+
+    def handle_input_mode(self, ch: object) -> None:
+        self.input_pos = max(0, min(self.input_pos, len(self.input_buf)))
+        if ch == "\x1b" or ch == 27:  # Esc
+            if self.mode == "search":
+                self.search_query = ""
+            self.mode = "browse"
+            self.input_buf = ""
+            self.input_pos = 0
+            self.history_idx = None
+            return
+        if ch in ("\n", "\r", curses.KEY_ENTER):
+            val = self.input_buf.strip()
+            if self.mode == "new":
+                if val and (not self.prompt_history or self.prompt_history[-1] != val):
+                    self.prompt_history.append(val)
+                self.mode = "browse"
+                self.input_buf = ""
+                self.input_pos = 0
+                self.history_idx = None
+                if self.tmux_session:
+                    sess = active_hub_session(self.tmux_session) or self.tmux_session
+                    launch_new_session_tmux(sess, val, self.cwd)
+                    self.set_status("Launched new agy session in tmux")
+                else:
+                    cmd = ["agy", "-i", val] if val else ["agy"]
+                    self.run_foreground(cmd, self.cwd)
+            elif self.mode == "search":
+                self.search_query = val
+                vis = self.visible_convs()
+                self.selected_idx = max(0, min(self.selected_idx, len(vis) - 1)) if vis else 0
+                self.mode = "browse"
+                self.input_buf = ""
+                self.input_pos = 0
+            elif self.mode == "rename":
+                c = self.current_conv()
+                self.mode = "browse"
+                self.input_buf = ""
+                self.input_pos = 0
+                if c and val:
+                    if write_annotation_title(c.conv_id, val):
+                        if c.tmux_window_id:
+                            sync_tmux_window_name(c.tmux_window_id, val)
+                        self.refresh()
+                        self.set_status(f'Renamed to "{val}"')
+                    else:
+                        self.set_status("Failed to write annotation file")
+            return
+        # Cursor movement: Left / Right / Home / End
+        if ch in (curses.KEY_LEFT, "\x02"):  # Left / Ctrl-B
+            if self.input_pos > 0:
+                self.input_pos -= 1
+            return
+        if ch in (curses.KEY_RIGHT, "\x06"):  # Right / Ctrl-F
+            if self.input_pos < len(self.input_buf):
+                self.input_pos += 1
+            return
+        if ch in (curses.KEY_HOME, "\x01"):  # Home / Ctrl-A
+            self.input_pos = 0
+            return
+        if ch in (curses.KEY_END, "\x05"):  # End / Ctrl-E
+            self.input_pos = len(self.input_buf)
+            return
+        # Up / Down: in search mode move list selection; otherwise move across wrapped visual lines / history
+        if ch in (curses.KEY_UP, curses.KEY_DOWN):
+            if self.mode == "search":
+                vis = self.visible_convs()
+                if vis:
+                    if ch == curses.KEY_UP:
+                        self.selected_idx = max(0, self.selected_idx - 1)
+                    else:
+                        self.selected_idx = min(len(vis) - 1, self.selected_idx + 1)
+                return
+            _, w = self.stdscr.getmaxyx()
+            prefix, _ = self._input_prefix()
+            avail_w = max(8, w - (1 + len(prefix)) - 2)
+            wrapped = self._wrap_input(self.input_buf, avail_w)
+            cur_row, cur_col = self._cursor_row_col(wrapped, self.input_pos)
+            if ch == curses.KEY_UP:
+                if cur_row > 0:
+                    self.input_pos = self._pos_at_visual_col(wrapped, cur_row - 1, cur_col)
+                elif self.mode == "new" and self.prompt_history:
+                    if self.history_idx is None:
+                        self.history_idx = len(self.prompt_history) - 1
+                    elif self.history_idx > 0:
+                        self.history_idx -= 1
+                    self.input_buf = self.prompt_history[self.history_idx]
+                    self.input_pos = len(self.input_buf)
+                elif not self.input_buf:
+                    self.mode = "browse"
+            else:  # KEY_DOWN
+                if cur_row + 1 < len(wrapped):
+                    self.input_pos = self._pos_at_visual_col(wrapped, cur_row + 1, cur_col)
+                elif self.mode == "new" and self.history_idx is not None:
+                    if self.history_idx + 1 < len(self.prompt_history):
+                        self.history_idx += 1
+                        self.input_buf = self.prompt_history[self.history_idx]
+                    else:
+                        self.history_idx = None
+                        self.input_buf = ""
+                    self.input_pos = len(self.input_buf)
+            return
+        # Deletion: Backspace / Delete / Ctrl-U / Ctrl-K / Ctrl-W
+        if ch in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+            if self.input_pos > 0:
+                self.input_buf = self.input_buf[: self.input_pos - 1] + self.input_buf[self.input_pos :]
+                self.input_pos -= 1
+                if self.mode == "search":
+                    self.search_query = self.input_buf
+                    self.selected_idx = 0
+            return
+        if ch in (curses.KEY_DC, "\x04"):  # Delete / Ctrl-D
+            if self.input_pos < len(self.input_buf):
+                self.input_buf = self.input_buf[: self.input_pos] + self.input_buf[self.input_pos + 1 :]
+                if self.mode == "search":
+                    self.search_query = self.input_buf
+                    self.selected_idx = 0
+            return
+        if ch == "\x15":  # Ctrl-U: delete to start of line
+            self.input_buf = self.input_buf[self.input_pos :]
+            self.input_pos = 0
+            if self.mode == "search":
+                self.search_query = self.input_buf
+                self.selected_idx = 0
+            return
+        if ch == "\x0b":  # Ctrl-K: delete to end of line
+            self.input_buf = self.input_buf[: self.input_pos]
+            if self.mode == "search":
+                self.search_query = self.input_buf
+                self.selected_idx = 0
+            return
+        if ch == "\x17":  # Ctrl-W: delete previous word
+            before = self.input_buf[: self.input_pos]
+            after = self.input_buf[self.input_pos :]
+            trimmed = re.sub(r"\S+\s*$", "", before) if before.strip() else ""
+            self.input_buf = trimmed + after
+            self.input_pos = len(trimmed)
+            if self.mode == "search":
+                self.search_query = self.input_buf
+                self.selected_idx = 0
+            return
+        if isinstance(ch, str) and ch.isprintable():
+            self.input_buf = self.input_buf[: self.input_pos] + ch + self.input_buf[self.input_pos :]
+            self.input_pos += len(ch)
+            if self.mode == "search":
+                self.search_query = self.input_buf
+                self.selected_idx = 0
+
+    def loop(self) -> None:
+        self.refresh()
+        while True:
+            if time.time() - self.last_refresh >= 2.0 and self.mode == "browse":
+                self.refresh()
+            self.draw()
+            try:
+                ch = self.stdscr.get_wch()
+            except curses.error:
+                continue
+            except KeyboardInterrupt:
+                if self.mode != "browse":
+                    if self.mode == "search":
+                        self.search_query = ""
+                    self.mode = "browse"
+                    self.input_buf = ""
+                    self.input_pos = 0
+                    self.history_idx = None
+                    continue
+                if self.tmux_session:
+                    detach_hub_client(self.tmux_session)
+                    continue
+                break
+
+            if self.mode != "browse":
+                self.handle_input_mode(ch)
+                continue
+
+            vis = self.visible_convs()
+            if ch in ("q",):
+                if self.tmux_session:
+                    # Detach only this terminal tab so other tabs and background agy windows stay alive
+                    detach_hub_client(self.tmux_session)
+                else:
+                    break
+            elif ch == "Q":
+                break
+            elif ch in (curses.KEY_UP, "k"):
+                if vis:
+                    self.selected_idx = max(0, self.selected_idx - 1)
+            elif ch in (curses.KEY_DOWN, "j"):
+                if vis:
+                    self.selected_idx = min(len(vis) - 1, self.selected_idx + 1)
+            elif ch == curses.KEY_PPAGE:
+                if vis:
+                    self.selected_idx = max(0, self.selected_idx - 10)
+            elif ch == curses.KEY_NPAGE:
+                if vis:
+                    self.selected_idx = min(len(vis) - 1, self.selected_idx + 10)
+            elif ch in ("g", curses.KEY_HOME):
+                self.selected_idx = 0
+            elif ch in ("G", curses.KEY_END):
+                if vis:
+                    self.selected_idx = len(vis) - 1
+            elif ch in ("\n", "\r", curses.KEY_ENTER, curses.KEY_RIGHT, "l"):
+                c = self.current_conv()
+                if c:
+                    if self.tmux_session:
+                        sess = active_hub_session(self.tmux_session) or self.tmux_session
+                        open_or_switch_tmux(sess, c)
+                    else:
+                        cwd = c.workspace if c.workspace and os.path.isdir(c.workspace) else self.cwd
+                        self.run_foreground(["agy", "-r", c.conv_id], cwd)
+            elif ch in ("n", "\t"):
+                self.mode = "new"
+                self.input_buf = ""
+                self.input_pos = 0
+                self.history_idx = None
+            elif ch in ("/", "\x06"):  # / or Ctrl-F
+                self.mode = "search"
+                self.input_buf = self.search_query
+                self.input_pos = len(self.input_buf)
+            elif ch in ("r", curses.KEY_F2):
+                c = self.current_conv()
+                if c:
+                    self.mode = "rename"
+                    self.input_buf = "" if c.title == "(untitled)" else c.title
+                    self.input_pos = len(self.input_buf)
+            elif ch == "w":
+                self.workspace_only = not self.workspace_only
+                self.selected_idx = 0
+                self.set_status("Filter: current workspace only" if self.workspace_only else "Filter: all workspaces")
+            elif ch == "a":
+                self.show_archived = not self.show_archived
+                self.selected_idx = 0
+                self.set_status("Showing archived" if self.show_archived else "Hiding archived")
+            elif ch == "x":
+                c = self.current_conv()
+                if c and c.tmux_window_id:
+                    kill_tmux_window(c.tmux_window_id)
+                    self.refresh()
+                    self.set_status(f'Closed tmux window for "{c.title}"')
+                else:
+                    self.set_status("Conversation has no open tmux window")
+            elif ch == "R":
+                self.refresh()
+                self.set_status("Refreshed")
+            elif ch == "\x1b" and self.search_query:
+                self.search_query = ""
+                self.selected_idx = 0
+
+
+# ---------------------------------------------------------------------------
+# Non-interactive --list output & entrypoint
+# ---------------------------------------------------------------------------
+
+def print_list(cwd_only: bool, show_archived: bool) -> None:
+    session = current_tmux_session() or TMUX_SESSION_DEFAULT
+    convs = load_conversations(session)
+    cwd = os.path.realpath(os.getcwd())
+    working = []
+    completed = []
+    for c in convs:
+        if c.archived and not show_archived:
+            continue
+        if cwd_only and c.workspace and os.path.realpath(c.workspace) != cwd:
+            continue
+        (working if c.is_working else completed).append(c)
+
+    print(f"AGY Hub · {len(working)} working · {len(completed)} completed")
+    if working:
+        print("\nWorking")
+        for c in working:
+            icon = "✦" if c.is_running else ("●" if c.tmux_window_id else "*")
+            rel = format_rel_time(c.last_modified)
+            print(f"  {icon} {pad_display(c.title, 34)}  {pad_display(c.summary or 'active', 46)}  {rel:>5}  {c.conv_id[:8]}")
+    if completed:
+        print("\nCompleted")
+        for c in completed:
+            icon = "★" if (c.pinned or c.starred) else "•"
+            rel = format_rel_time(c.last_modified)
+            print(f"  {icon} {pad_display(c.title, 34)}  {pad_display(c.summary or 'idle', 46)}  {rel:>5}  {c.conv_id[:8]}")
+
+
+def bootstrap_tmux(base_session: str, extra_args: List[str]) -> None:
+    """Create/join a tmux session group so each terminal tab has an independent view while sharing live agy windows."""
+    script_path = os.path.abspath(__file__)
+    inner_cmd = " ".join([shlex.quote(sys.executable), shlex.quote(script_path), "--inside-tmux"] + [shlex.quote(a) for a in extra_args])
+
+    exists = subprocess.run(
+        ["tmux", "has-session", "-t", base_session],
+        stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    ).returncode == 0
+
+    if not exists:
+        win_id = subprocess.check_output(
+            [
+                "tmux",
+                "new-session",
+                "-d",
+                "-s",
+                base_session,
+                "-n",
+                "hub",
+                "-P",
+                "-F",
+                "#{window_id}",
+                inner_cmd,
+            ],
+            text=True,
+        ).strip()
+        configure_tmux_session(base_session, win_id)
+        # Leave initial hub window unowned so the first grouped client claims it cleanly
+        subprocess.run(
+            ["tmux", "set-window-option", "-t", win_id, "@agy_hub_owner", ""],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+
+    # Create a dedicated grouped session for this terminal tab (shares all windows, independent active view)
+    client_session = f"{base_session}-{os.getpid()}"
+    subprocess.run(
+        ["tmux", "new-session", "-d", "-t", base_session, "-s", client_session],
+        stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        ["tmux", "set-option", "-t", client_session, "@agy_hub_group", "1"],
+        stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        ["tmux", "set-option", "-t", client_session, "status", "off"],
+        stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    )
+    subprocess.run(
+        ["tmux", "set-option", "-t", client_session, "mouse", "on"],
+        stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    )
+    focus_or_create_hub(client_session, extra_args)
+
+    # Attach to the grouped client session; destroy it cleanly on detach (base_session keeps all windows alive)
+    try:
+        subprocess.run(["tmux", "attach-session", "-t", client_session])
+    finally:
+        subprocess.run(
+            ["tmux", "kill-session", "-t", client_session],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+
+
+def main() -> None:
+    os.environ.setdefault("ESCDELAY", "25")
+    locale.setlocale(locale.LC_ALL, "")
+    parser = argparse.ArgumentParser(description="Lightweight multi-conversation TUI switcher for Antigravity CLI (agy).")
+    parser.add_argument("--list", action="store_true", help="Print conversations once and exit")
+    parser.add_argument("--no-tmux", action="store_true", help="Run directly without tmux (foreground agy mode)")
+    parser.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux session name (default: {TMUX_SESSION_DEFAULT})")
+    parser.add_argument("--cwd", action="store_true", help="Filter to current working directory only")
+    parser.add_argument("--all", action="store_true", help="Include archived conversations")
+    parser.add_argument("--inside-tmux", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--focus-hub", metavar="SESSION", help=argparse.SUPPRESS)
+    parser.add_argument("--check-empty-pane", nargs=3, metavar=("PANE", "CX", "CY"), help=argparse.SUPPRESS)
+    args = parser.parse_args()
+
+    if args.check_empty_pane:
+        pane_id, cx_s, cy_s = args.check_empty_pane
+        try:
+            ok = is_pane_prompt_empty(pane_id, int(cx_s), int(cy_s))
+        except ValueError:
+            ok = False
+        sys.exit(0 if ok else 1)
+
+    if args.focus_hub:
+        focus_or_create_hub(args.focus_hub)
+        return
+
+    if args.list:
+        print_list(cwd_only=args.cwd, show_archived=args.all)
+        return
+
+    use_tmux = (not args.no_tmux) and (shutil.which("tmux") is not None)
+    if use_tmux and not os.environ.get("TMUX") and not args.inside_tmux:
+        passthrough: List[str] = []
+        if args.cwd:
+            passthrough.append("--cwd")
+        if args.all:
+            passthrough.append("--all")
+        bootstrap_tmux(args.session, passthrough)
+        return
+
+    active_session = current_tmux_session() if use_tmux else None
+    if active_session:
+        try:
+            win_id = subprocess.check_output(
+                ["tmux", "display-message", "-p", "#{window_id}"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=1.5,
+            ).strip()
+            if win_id:
+                configure_tmux_session(active_session, win_id, set_owner=(not args.inside_tmux))
+        except (subprocess.SubprocessError, FileNotFoundError):
+            pass
+
+    def _run(stdscr: curses.window) -> None:
+        tui = AgyHubTUI(stdscr, tmux_session=active_session, cwd=os.getcwd())
+        tui.workspace_only = args.cwd
+        tui.show_archived = args.all
+        tui.loop()
+
+    curses.wrapper(_run)
+
+
+if __name__ == "__main__":
+    main()

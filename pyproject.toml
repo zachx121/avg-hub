@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agy-hub"
+version = "0.1.0"
+description = "Lightweight terminal multi-conversation manager and quota/context statusline for Antigravity CLI (agy)."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+agy-hub = "agy_hub.hub:main"
+agy-statusline = "agy_hub.statusline:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agy_hub"]

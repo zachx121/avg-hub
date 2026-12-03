@@ -54,7 +54,19 @@ PY
 
 if ! command -v tmux >/dev/null 2>&1; then
   echo ""
-  echo "Note: 'tmux' was not found. agy-hub will run in foreground mode until tmux is installed."
+  echo "[3/3] 'tmux' not found, attempting automatic installation..."
+  if [ "$(uname -s)" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
+    brew install tmux
+  elif command -v apt-get >/dev/null 2>&1 && [ "$(id -u)" -eq 0 ]; then
+    apt-get update -qq && apt-get install -y -qq tmux
+  elif command -v dnf >/dev/null 2>&1 && [ "$(id -u)" -eq 0 ]; then
+    dnf install -y -q tmux
+  else
+    echo "Could not auto-install tmux. Please install it manually (e.g., 'brew install tmux' or 'sudo apt install tmux')."
+    echo "agy-hub will still work in foreground mode (--no-tmux) without tmux."
+  fi
+else
+  echo "[3/3] tmux found: $(command -v tmux)"
 fi
 
 case ":${PATH}:" in

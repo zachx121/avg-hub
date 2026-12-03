@@ -987,7 +987,7 @@ class AgyHubTUI:
         self.scroll_offset = 0
         self.search_query = ""
         self.show_archived = False
-        self.workspace_only = False
+        self.workspace_only = True
         self.mode = "browse"  # "browse" | "new" | "search" | "rename"
         self.input_buf = ""
         self.input_pos = 0
@@ -1047,6 +1047,9 @@ class AgyHubTUI:
         for c in self.convs:
             if c.archived and not self.show_archived:
                 continue
+            # Hide completely empty (0-step) idle untitled sessions unless show_archived/all is on or open in tmux
+            if not self.show_archived and c.step_count == 0 and not c.tmux_window_id and c.title == "(untitled)":
+                continue
             if self.workspace_only and c.workspace and os.path.realpath(c.workspace) != os.path.realpath(self.cwd):
                 continue
             if terms:
@@ -1095,10 +1098,10 @@ class AgyHubTUI:
 
         stats = f"{len(working)} working · {len(completed)} completed"
         filters: List[str] = []
-        if self.workspace_only:
-            filters.append("cwd-only")
+        if not self.workspace_only:
+            filters.append("all-ws")
         if self.show_archived:
-            filters.append("+archived")
+            filters.append("+archived/empty")
         if self.search_query:
             filters.append(f'filter:"{self.search_query}"')
         if filters:
@@ -1591,6 +1594,8 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
     for c in convs:
         if c.archived and not show_archived:
             continue
+        if not show_archived and c.step_count == 0 and not c.tmux_window_id and c.title == "(untitled)":
+            continue
         if cwd_only and c.workspace and os.path.realpath(c.workspace) != cwd:
             continue
         (working if c.is_working else completed).append(c)
@@ -1688,8 +1693,9 @@ def main() -> None:
     parser.add_argument("--list", action="store_true", help="Print conversations once and exit")
     parser.add_argument("--no-tmux", action="store_true", help="Run directly without tmux (foreground agy mode)")
     parser.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux session name (default: {TMUX_SESSION_DEFAULT})")
-    parser.add_argument("--cwd", action="store_true", help="Filter to current working directory only")
-    parser.add_argument("--all", action="store_true", help="Include archived conversations")
+    parser.add_argument("--cwd", action="store_true", help="Filter to current working directory only (default)")
+    parser.add_argument("--all-workspaces", action="store_true", help="Show conversations from all workspaces")
+    parser.add_argument("--all", action="store_true", help="Include archived and empty conversations")
     parser.add_argument("--inside-tmux", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--focus-hub", metavar="SESSION", help=argparse.SUPPRESS)
     parser.add_argument("--check-empty-pane", nargs=3, metavar=("PANE", "CX", "CY"), help=argparse.SUPPRESS)
@@ -1708,14 +1714,14 @@ def main() -> None:
         return
 
     if args.list:
-        print_list(cwd_only=args.cwd, show_archived=args.all)
+        print_list(cwd_only=(not args.all_workspaces), show_archived=args.all)
         return
 
     use_tmux = (not args.no_tmux) and (shutil.which("tmux") is not None)
     if use_tmux and not os.environ.get("TMUX") and not args.inside_tmux:
         passthrough: List[str] = []
-        if args.cwd:
-            passthrough.append("--cwd")
+        if args.all_workspaces:
+            passthrough.append("--all-workspaces")
         if args.all:
             passthrough.append("--all")
         bootstrap_tmux(args.session, passthrough)
@@ -1737,7 +1743,7 @@ def main() -> None:
 
     def _run(stdscr: curses.window) -> None:
         tui = AgyHubTUI(stdscr, tmux_session=active_session, cwd=os.getcwd())
-        tui.workspace_only = args.cwd
+        tui.workspace_only = not args.all_workspaces
         tui.show_archived = args.all
         tui.loop()
 

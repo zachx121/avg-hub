@@ -1705,60 +1705,152 @@ class AgyHubTUI:
 # Non-interactive --list output & entrypoint
 # ---------------------------------------------------------------------------
 
-def view_resident_readonly(conv_id: str, inst_dir: str) -> None:
-    """Safe read-only status & log viewer for a headless resident session (never attaches `agy -r`)."""
-    lines: List[str] = []
-    lines.append(f"=== Resident Session (Read-Only): {conv_id} ===")
-    lines.append(f"Instance dir: {inst_dir}")
-    lines.append("Note: Headless resident process holds the session lock; interactive `agy -r` is disabled.")
-    lines.append("")
+def _extract_clean_user_text(raw: str) -> str:
+    """Extract human-readable user message from <bundled_lark_messages> or <USER_REQUEST>."""
+    # 1. TaroCub Lark bridge format: extract body: ... inside <bundled_lark_messages>
+    m_bundle = re.search(r"<bundled_lark_messages>(.*?)</bundled_lark_messages>", raw, re.S)
+    if m_bundle:
+        block = m_bundle.group(1)
+        bodies = re.findall(r"(?:^|\n)body:\s*\n(.*?)(?=\nmessage\s+\d+:|\Z)", block, re.S)
+        if bodies:
+            cleaned = "\n".join(b.strip() for b in bodies if b.strip())
+            if cleaned:
+                return cleaned
+    # 2. Strip <private_bridge_instructions>...</private_bridge_instructions> and <lark_sender_context>...
+    text = re.sub(r"<private_bridge_instructions>.*?</private_bridge_instructions>", "", raw, flags=re.S)
+    text = re.sub(r"<lark_sender_context>.*?</lark_sender_context>", "", text, flags=re.S)
+    m_req = re.search(r"<USER_REQUEST>(.*?)</USER_REQUEST>", text, re.S)
+    if m_req:
+        text = m_req.group(1)
+    text = re.sub(r"</?(?:user_message|bundled_lark_messages)>", "", text)
+    return text.strip()
 
+
+def _render_md_ansi(text: str) -> str:
+    """Lightweight ANSI markdown renderer for readable terminal chat display."""
+    RST = "\033[0m"
+    BOLD = "\033[1m"
+    DIM = "\033[2m"
+    CYAN = "\033[36m"
+    out_lines: List[str] = []
+    in_code = False
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            out_lines.append(f"{DIM}{line}{RST}")
+            continue
+        if in_code:
+            out_lines.append(f"{CYAN}{line}{RST}")
+            continue
+        # Headings
+        if re.match(r"^#{1,4}\s+", line):
+            out_lines.append(f"{BOLD}{CYAN}{line}{RST}")
+            continue
+        # Inline bold and code
+        styled = re.sub(r"\*\*(.+?)\*\*", rf"{BOLD}\1{RST}", line)
+        styled = re.sub(r"`([^`]+)`", rf"{CYAN}\1{RST}", styled)
+        out_lines.append(styled)
+    return "\n".join(out_lines)
+
+
+def _format_local_hhmm(iso_ts: str) -> str:
+    dt = parse_timestamp(iso_ts)
+    return dt.strftime("%m-%d %H:%M") if dt else ""
+
+
+def render_resident_chat(conv_id: str, inst_dir: str) -> str:
+    """Render a resident headless session's transcript.jsonl as a clean agy-like conversation."""
+    RST = "\033[0m"
+    BOLD = "\033[1m"
+    DIM = "\033[2m"
+    CYAN = "\033[36m"
+    GREEN = "\033[32m"
+    MAGENTA = "\033[35m"
+    BLUE = "\033[94m"
+
+    ann = read_annotation(conv_id)
+    title = str(ann.get("title") or "").strip() or conv_id[:8]
+    health_state = "resident"
     inst_path = pathlib.Path(inst_dir) if inst_dir else None
     if inst_path and (inst_path / "lark-health.json").is_file():
-        lines.append("--- lark-health.json ---")
         try:
-            lines.append((inst_path / "lark-health.json").read_text(encoding="utf-8", errors="replace").strip())
-        except OSError as e:
-            lines.append(f"(error reading health: {e})")
-        lines.append("")
+            hdata = json.loads((inst_path / "lark-health.json").read_text(encoding="utf-8", errors="replace"))
+            health_state = str(hdata.get("state") or health_state)
+        except (OSError, json.JSONDecodeError):
+            pass
 
-    if inst_path and (inst_path / "lark-service.log").is_file():
-        lines.append("--- lark-service.log (last 30 lines) ---")
-        try:
-            log_lines = (inst_path / "lark-service.log").read_text(encoding="utf-8", errors="replace").splitlines()
-            lines.extend(log_lines[-30:])
-        except OSError as e:
-            lines.append(f"(error reading log: {e})")
-        lines.append("")
-
-    if inst_path and (inst_path / "timeline.log.jsonl").is_file():
-        lines.append("--- timeline.log.jsonl (last 20 events) ---")
-        try:
-            tl_lines = (inst_path / "timeline.log.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
-            for raw_ln in tl_lines:
-                try:
-                    ev = json.loads(raw_ln)
-                    ts = str(ev.get("ts") or ev.get("timestamp") or ev.get("time") or "")[:19]
-                    kind = str(ev.get("type") or ev.get("event") or ev.get("kind") or "")
-                    text = sanitize_one_line(str(ev.get("text") or ev.get("body") or ev.get("summary") or ev.get("message") or raw_ln))[:220]
-                    lines.append(f"[{ts}] {kind}: {text}")
-                except json.JSONDecodeError:
-                    lines.append(raw_ln[:220])
-        except OSError as e:
-            lines.append(f"(error reading timeline: {e})")
-        lines.append("")
+    lines: List[str] = []
+    lines.append(f"{MAGENTA}{BOLD}★ [Lark Bot] {title}{RST}  {DIM}· {health_state} · 只读镜像（按 q 返回 agy-hub）{RST}")
+    lines.append(f"{DIM}{'─' * 78}{RST}")
+    lines.append("")
 
     transcript = APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
-    if transcript.is_file():
-        lines.append(f"--- transcript.jsonl (last 15 entries) ---")
-        try:
-            t_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
-            for tl in t_lines:
-                lines.append(tl[:300])
-        except OSError as e:
-            lines.append(f"(error reading transcript: {e})")
+    if not transcript.is_file():
+        lines.append(f"{DIM}(暂无对话记录: {transcript}){RST}")
+        return "\n".join(lines) + "\n"
 
-    content = "\n".join(lines) + "\n"
+    pending_tools: List[str] = []
+
+    def flush_tools() -> None:
+        if not pending_tools:
+            return
+        if len(pending_tools) <= 3:
+            summary = ", ".join(pending_tools)
+        else:
+            summary = f"{', '.join(pending_tools[:2])} 等共 {len(pending_tools)} 次工具调用"
+        lines.append(f"{GREEN}●{RST} {DIM}{summary}{RST}")
+        pending_tools.clear()
+
+    try:
+        raw_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as e:
+        lines.append(f"(读取 transcript 失败: {e})")
+        return "\n".join(lines) + "\n"
+
+    for raw_ln in raw_lines:
+        if not raw_ln.strip():
+            continue
+        try:
+            d = json.loads(raw_ln)
+        except json.JSONDecodeError:
+            continue
+        src = d.get("source")
+        typ = d.get("type")
+        ts_str = _format_local_hhmm(str(d.get("created_at") or ""))
+
+        if typ == "USER_INPUT":
+            flush_tools()
+            body = _extract_clean_user_text(str(d.get("content") or ""))
+            if not body:
+                continue
+            ts_tag = f"  {DIM}[{ts_str}]{RST}" if ts_str else ""
+            body_lines = body.splitlines()
+            lines.append(f"{BLUE}{BOLD}> {body_lines[0]}{RST}{ts_tag}")
+            for bl in body_lines[1:]:
+                lines.append(f"{BLUE}  {bl}{RST}")
+            lines.append("")
+        elif src == "MODEL" and typ == "PLANNER_RESPONSE":
+            tcs = d.get("tool_calls") or []
+            for tc in tcs:
+                if isinstance(tc, dict) and tc.get("name"):
+                    pending_tools.append(str(tc["name"]))
+            content = str(d.get("content") or "").strip()
+            if content:
+                flush_tools()
+                lines.append(_render_md_ansi(content))
+                if ts_str:
+                    lines.append(f"{DIM}  — {ts_str}{RST}")
+                lines.append("")
+
+    flush_tools()
+    lines.append(f"{DIM}{'─' * 78}{RST}")
+    lines.append(f"{DIM}只读视图（由后台常驻进程持有，防止冲突抢锁） · 滚轮/↑↓翻页 · 按 q 返回 agy-hub{RST}")
+    return "\n".join(lines) + "\n"
+
+
+def view_resident_readonly(conv_id: str, inst_dir: str) -> None:
+    """Safe read-only chat-styled viewer for a headless resident session (never attaches `agy -r`)."""
+    content = render_resident_chat(conv_id, inst_dir)
     pager = shutil.which("less")
     if pager:
         proc = subprocess.Popen([pager, "-R", "+G"], stdin=subprocess.PIPE, text=True)

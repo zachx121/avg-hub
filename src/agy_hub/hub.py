@@ -2635,6 +2635,111 @@ def bootstrap_tmux(base_session: str, extra_args: List[str]) -> None:
         )
 
 
+def _find_repo_root() -> Optional[pathlib.Path]:
+    """Walk up from the resolved hub.py path to find its enclosing git repository."""
+    cur = pathlib.Path(__file__).resolve().parent
+    for parent in [cur] + list(cur.parents):
+        if (parent / ".git").exists():
+            return parent
+    return None
+
+
+def cmd_update(session: str = TMUX_SESSION_DEFAULT) -> None:
+    """Pull latest code from git, re-run setup.sh, and hot-reload live hub windows."""
+    repo = _find_repo_root()
+    if repo is None:
+        if shutil.which("uv"):
+            print("Installed as a package (not a git clone). Running `uv tool upgrade agy-hub`...")
+            res = subprocess.run(["uv", "tool", "upgrade", "agy-hub"])
+            sys.exit(res.returncode)
+        sys.stderr.write("error: could not locate git repo root for agy-hub; reinstall via git clone + ./setup.sh\n")
+        sys.exit(1)
+
+    print(f"[agy-hub] Repo: {repo}")
+    old_rev = ""
+    try:
+        old_rev = subprocess.check_output(
+            ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except subprocess.SubprocessError:
+        pass
+
+    # Check for uncommitted local changes
+    dirty = subprocess.check_output(
+        ["git", "-C", str(repo), "status", "--porcelain"],
+        stderr=subprocess.DEVNULL,
+        text=True,
+    ).strip()
+    if dirty:
+        sys.stderr.write("[agy-hub] Local uncommitted changes detected; aborting git pull to avoid overwriting:\n")
+        sys.stderr.write(dirty + "\n")
+        sys.exit(1)
+
+    print("[agy-hub] Pulling latest changes...")
+    pull = subprocess.run(["git", "-C", str(repo), "pull", "--ff-only"])
+    if pull.returncode != 0:
+        # Fallback if tracking branch wasn't configured yet
+        pull = subprocess.run(["git", "-C", str(repo), "pull", "--ff-only", "origin", "main"])
+        if pull.returncode != 0:
+            sys.stderr.write("[agy-hub] git pull failed.\n")
+            sys.exit(pull.returncode)
+
+    new_rev = ""
+    try:
+        new_rev = subprocess.check_output(
+            ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except subprocess.SubprocessError:
+        pass
+
+    if old_rev and new_rev and old_rev != new_rev:
+        print(f"[agy-hub] Updated {old_rev} -> {new_rev}:")
+        subprocess.run(["git", "-C", str(repo), "log", "--oneline", f"{old_rev}..{new_rev}"])
+    elif new_rev:
+        print(f"[agy-hub] Already at latest ({new_rev}).")
+
+    setup_sh = repo / "setup.sh"
+    if setup_sh.is_file():
+        print("[agy-hub] Running setup.sh...")
+        res = subprocess.run(["bash", str(setup_sh)], cwd=str(repo))
+        if res.returncode != 0:
+            sys.stderr.write(f"[agy-hub] setup.sh exited with code {res.returncode}\n")
+            sys.exit(res.returncode)
+
+    # Hot-reload any live hub TUI windows without touching running agy conversations
+    if shutil.which("tmux"):
+        try:
+            out = subprocess.check_output(
+                ["tmux", "list-windows", "-t", session, "-F", "#{window_id}\t#{@agy_hub}"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=1.5,
+            )
+            script_path = str(pathlib.Path(__file__).resolve())
+            reloaded = 0
+            for line in out.splitlines():
+                parts = line.split("\t")
+                if len(parts) == 2 and parts[1].strip() == "1":
+                    wid = parts[0].strip()
+                    cmd_str = f"{shlex.quote(sys.executable)} {shlex.quote(script_path)} --inside-tmux"
+                    subprocess.run(
+                        ["tmux", "respawn-window", "-k", "-t", wid, cmd_str],
+                        stderr=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                    )
+                    reloaded += 1
+            if reloaded:
+                print(f"[agy-hub] Hot-reloaded {reloaded} live hub window(s).")
+        except (subprocess.SubprocessError, FileNotFoundError):
+            pass
+
+    print("[agy-hub] Update complete.")
+
+
 def main() -> None:
     os.environ.setdefault("ESCDELAY", "25")
     locale.setlocale(locale.LC_ALL, "")
@@ -2645,8 +2750,12 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "send":
         cmd_send(sys.argv[2:])
         return
+    if len(sys.argv) > 1 and sys.argv[1] == "update":
+        cmd_update()
+        return
 
     parser = argparse.ArgumentParser(description="Lightweight multi-conversation TUI switcher for Antigravity CLI (agy).")
+    parser.add_argument("--update", action="store_true", help="Pull latest code, re-run setup.sh, and hot-reload live hub windows")
     parser.add_argument("--list", action="store_true", help="Print conversations once and exit")
     parser.add_argument("--no-tmux", action="store_true", help="Run directly without tmux (foreground agy mode)")
     parser.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux session name (default: {TMUX_SESSION_DEFAULT})")
@@ -2658,6 +2767,10 @@ def main() -> None:
     parser.add_argument("--check-empty-pane", nargs=3, metavar=("PANE", "CX", "CY"), help=argparse.SUPPRESS)
     parser.add_argument("--view-resident", nargs=2, metavar=("CONV_ID", "INST_DIR"), help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.update:
+        cmd_update(session=args.session)
+        return
 
     if args.view_resident:
         view_resident_readonly(args.view_resident[0], args.view_resident[1])

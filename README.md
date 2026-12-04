@@ -48,8 +48,9 @@ pip install --user git+https://github.com/zachx121/avg-hub.git
 ### 1. Multi-conversation TUI (`agy-hub`)
 ```bash
 agy-hub              # Launch TUI (auto-managed in tmux grouped sessions)
-agy-hub --list       # Print Working / Completed summary and exit
-agy-hub --cwd        # Show only conversations in the current directory
+agy-hub --update     # Pull latest code, re-run setup.sh, and hot-reload live hub windows
+agy-hub --list       # Print Pinned / Working / Completed summary and exit
+agy-hub --all-workspaces  # Show conversations from all workspaces
 agy-hub --no-tmux    # Foreground mode without tmux
 ```
 

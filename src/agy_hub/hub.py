@@ -223,18 +223,19 @@ def write_annotation_title(conv_id: str, new_title: str) -> bool:
         return False
 
 
-def write_annotation_pinned(conv_id: str, pinned: bool) -> bool:
-    """Toggle `pinned:true/false` in annotations/<conv_id>.pbtxt while preserving all other fields."""
+def write_annotation_bool(conv_id: str, field_name: str, value: bool) -> bool:
+    """Set a boolean field (e.g. `pinned`, `archived`) in annotations/<conv_id>.pbtxt while preserving all other fields."""
     try:
         ANNOTATIONS_DIR.mkdir(parents=True, exist_ok=True)
         path = ANNOTATIONS_DIR / f"{conv_id}.pbtxt"
-        val_str = "true" if pinned else "false"
-        encoded = f"pinned:{val_str}"
+        val_str = "true" if value else "false"
+        encoded = f"{field_name}:{val_str}"
+        pat = _PBTXT_BOOL_RE[field_name]
         if path.is_file():
             content = path.read_text(encoding="utf-8", errors="replace")
-            if _PBTXT_BOOL_RE["pinned"].search(content):
+            if pat.search(content):
                 new_content = re.sub(
-                    r"(^|\s)pinned\s*:\s*(?:true|false)",
+                    rf"(^|\s){field_name}\s*:\s*(?:true|false)",
                     lambda m: m.group(1) + encoded,
                     content,
                     count=1,
@@ -251,6 +252,14 @@ def write_annotation_pinned(conv_id: str, pinned: bool) -> bool:
         return True
     except OSError:
         return False
+
+
+def write_annotation_pinned(conv_id: str, pinned: bool) -> bool:
+    return write_annotation_bool(conv_id, "pinned", pinned)
+
+
+def write_annotation_archived(conv_id: str, archived: bool) -> bool:
+    return write_annotation_bool(conv_id, "archived", archived)
 
 
 # ---------------------------------------------------------------------------
@@ -1379,7 +1388,7 @@ class AgyHubTUI:
         # Footer shortcuts
         help_y = h - 1
         if self.mode == "browse":
-            footer = " Enter/→:open  ↑↓:select  Ctrl-F:find  Ctrl-T:pin  F2:rename  Ctrl-C:detach "
+            footer = " Enter/→:open  ↑↓:select  Ctrl-F:find  Ctrl-T:pin  Ctrl-X:hide  F2:rename  Ctrl-C:detach "
             if self.tmux_session:
                 footer += " │ ←(空)/F12:hub"
         elif self.mode == "search":
@@ -1694,6 +1703,23 @@ class AgyHubTUI:
                         self.set_status(f'Pinned "{c.title}"' if new_pinned else f'Unpinned "{c.title}"')
                     else:
                         self.set_status("Failed to update pin state")
+            elif ch == "\x18":  # Ctrl-X: hide/archive from hub (keeps local history intact)
+                c = self.current_conv()
+                if c:
+                    if c.conv_id.startswith("pending-"):
+                        if c.tmux_window_id:
+                            kill_tmux_window(c.tmux_window_id)
+                        self.refresh()
+                        self.set_status(f'Closed "{c.title}"')
+                    else:
+                        if c.tmux_window_id and not c.resident_info:
+                            kill_tmux_window(c.tmux_window_id)
+                        ok = write_annotation_archived(c.conv_id, True)
+                        if ok:
+                            self.refresh()
+                            self.set_status(f'Removed "{c.title}" from hub (history kept)')
+                        else:
+                            self.set_status("Failed to archive conversation")
             elif ch == curses.KEY_F2:
                 c = self.current_conv()
                 if c:

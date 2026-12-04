@@ -49,8 +49,54 @@ tmp = settings_path.with_suffix(".json.tmp")
 tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 os.chmod(tmp, 0o600)
 tmp.replace(settings_path)
-print(f"[2/2] Configured statusLine in {settings_path}")
+print(f"[2/3] Configured agy statusLine in {settings_path}")
 PY
+
+# If Codex CLI config exists, configure [tui] status_line idempotently (without overwriting existing status_line)
+CODEX_CFG="${CODEX_HOME:-${HOME}/.codex}/config.toml"
+if [ -f "${CODEX_CFG}" ]; then
+  python3 - "${CODEX_CFG}" <<'PY'
+import pathlib, re, shutil, sys
+try:
+    import tomllib
+except ImportError:
+    sys.exit(0)
+
+p = pathlib.Path(sys.argv[1])
+raw = p.read_text(encoding="utf-8", errors="replace")
+try:
+    parsed = tomllib.loads(raw)
+except Exception:
+    sys.exit(0)
+
+tui = parsed.get("tui") if isinstance(parsed.get("tui"), dict) else {}
+if "status_line" in tui:
+    sys.exit(0)
+
+shutil.copy2(p, p.with_suffix(".toml.bak.agy-hub"))
+block = (
+    'status_line = [\n'
+    '  "model-with-reasoning",\n'
+    '  "context-remaining",\n'
+    '  "five-hour-limit",\n'
+    '  "weekly-limit",\n'
+    '  "thread-title",\n'
+    ']\n'
+    'status_line_use_colors = true\n'
+)
+if re.search(r"(?m)^\[tui\]\s*$", raw):
+    new_raw = re.sub(r"(?m)^\[tui\]\s*\n", "[tui]\n" + block, raw, count=1)
+else:
+    sep = "\n" if raw and not raw.endswith("\n") else ""
+    new_raw = raw + sep + "\n[tui]\n" + block
+
+tomllib.loads(new_raw)
+tmp = p.with_suffix(".toml.tmp")
+tmp.write_text(new_raw, encoding="utf-8")
+tmp.replace(p)
+print(f"[2/3] Configured Codex [tui] status_line in {p}")
+PY
+fi
 
 if ! command -v tmux >/dev/null 2>&1; then
   echo ""

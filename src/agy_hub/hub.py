@@ -63,7 +63,7 @@ def display_width(text: str) -> int:
     return sum(char_width(c) for c in text)
 
 
-def truncate_display(text: str, max_cols: int, ellipsis: str = "…") -> str:
+def truncate_display(text: str, max_cols: int, ellipsis: str = "...") -> str:
     if max_cols <= 0:
         return ""
     if display_width(text) <= max_cols:
@@ -94,6 +94,8 @@ def pad_display(text: str, cols: int) -> str:
 def sanitize_one_line(text: str) -> str:
     if not text:
         return ""
+    # Normalize Unicode ambiguous-width ellipsis to pure ASCII '...' so browser/xterm columns never drift
+    text = text.replace("\u2026", "...")
     text = re.sub(r"[\r\n\t]+", " ", text)
     text = re.sub(r"\s{2,}", " ", text).strip()
     return text
@@ -1517,11 +1519,12 @@ class AgyHubTUI:
         if not rows:
             self.safe_addstr(list_top + 1, 4, "No conversations found. Press 'n' to start a new agy session.", curses.A_DIM)
         else:
-            # Column layout: [pointer+icon] [title ~36%] [summary ~50%] [time ~6]
+            # Column layout: [pointer+icon] [title ~34%] [summary ~54%] [time ~6]
             title_cols = max(18, min(38, int(w * 0.34)))
             time_cols = 6
+            time_x = w - time_cols - 2
             summary_x = 6 + title_cols + 2
-            summary_cols = max(10, w - summary_x - time_cols - 3)
+            summary_cols = max(10, time_x - summary_x - 2)
 
             for line_i in range(list_height):
                 ri = self.scroll_offset + line_i
@@ -1562,10 +1565,8 @@ class AgyHubTUI:
                     if c.resident_info:
                         badge = c.resident_info.get("badge", "[Resident]") + " "
                     else:
-                        eng_tag = f"{engine_badge(c.engine)} " if multi_engine else ""
-                        win_tag = f"[{c.tmux_window_index}] " if c.tmux_window_index else ""
-                        badge = eng_tag + win_tag
-                    title_text = pad_display(badge + c.title, title_cols)
+                        badge = f"{engine_badge(c.engine)} " if multi_engine else ""
+                    title_text = pad_display(badge + sanitize_one_line(c.title), title_cols)
                     self.safe_addstr(y, 5, title_text, title_attr)
 
                     if c.resident_info:
@@ -1582,9 +1583,9 @@ class AgyHubTUI:
                         sum_text = "idle" if not c.is_working else "active"
                         sum_attr = curses.A_DIM
 
-                    self.safe_addstr(y, summary_x, pad_display(sum_text, summary_cols), sum_attr)
+                    self.safe_addstr(y, summary_x, truncate_display(sanitize_one_line(sum_text), summary_cols), sum_attr)
                     rel = format_rel_time(c.last_modified)
-                    self.safe_addstr(y, w - time_cols - 1, rel.rjust(time_cols), curses.A_DIM)
+                    self.safe_addstr(y, time_x, rel.rjust(time_cols), curses.A_DIM)
 
         # Divider
         div_y = h - 2 - input_lines

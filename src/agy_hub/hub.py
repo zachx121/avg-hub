@@ -956,7 +956,7 @@ def configure_tmux_session(session: str, hub_window_id: str, set_owner: bool = T
             "Left",
             "if-shell",
             "-F",
-            "#{&&:#{==:#{@agy_hub_group},1},#{!=:#{@agy_hub},1}}",
+            "#{&&:#{==:#{@agy_hub_group},1},#{&&:#{!=:#{@agy_hub},1},#{!=:#{@agy_readonly},1}}}",
             left_action,
             "send-keys Left",
         ],
@@ -968,16 +968,26 @@ def configure_tmux_session(session: str, hub_window_id: str, set_owner: bool = T
 def open_or_switch_tmux(session: str, conv: Conversation) -> None:
     if conv.resident_info:
         # Headless resident session (e.g. Lark Bot): NEVER run `agy -r` (would steal lock).
-        # Open a safe read-only log/transcript viewer window instead.
+        # Open a safe read-only chat viewer window instead.
         script_path = os.path.abspath(__file__)
         inst_dir = conv.resident_info.get("dir", "")
         win_name = truncate_display(sanitize_one_line(conv.title) or "resident", 24, ellipsis="…")
         cmd_str = f"{shlex.quote(sys.executable)} {shlex.quote(script_path)} --view-resident {shlex.quote(conv.conv_id)} {shlex.quote(inst_dir)}"
-        subprocess.run(
-            ["tmux", "new-window", "-t", session, "-n", f"ro:{win_name}", cmd_str],
-            stderr=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-        )
+        try:
+            win_id = subprocess.check_output(
+                ["tmux", "new-window", "-t", session, "-n", f"ro:{win_name}", "-P", "-F", "#{window_id}", cmd_str],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3.0,
+            ).strip()
+            if win_id:
+                subprocess.run(
+                    ["tmux", "set-window-option", "-t", win_id, "@agy_readonly", "1"],
+                    stderr=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                )
+        except (subprocess.SubprocessError, FileNotFoundError):
+            pass
         return
     if conv.tmux_window_index is not None:
         subprocess.run(
@@ -1848,19 +1858,242 @@ def render_resident_chat(conv_id: str, inst_dir: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def view_resident_readonly(conv_id: str, inst_dir: str) -> None:
-    """Safe read-only chat-styled viewer for a headless resident session (never attaches `agy -r`)."""
-    content = render_resident_chat(conv_id, inst_dir)
-    pager = shutil.which("less")
-    if pager:
-        proc = subprocess.Popen([pager, "-R", "+G"], stdin=subprocess.PIPE, text=True)
+def _wrap_styled_line(text: str, max_cols: int, style: str) -> List[Tuple[str, str]]:
+    """Wrap a plain text line into [(chunk, style), ...] respecting CJK display width."""
+    if max_cols <= 2:
+        return [(text, style)]
+    if not text:
+        return [("", style)]
+    out: List[Tuple[str, str]] = []
+    cur: List[str] = []
+    w = 0
+    for ch in text:
+        cw = char_width(ch)
+        if w + cw > max_cols and cur:
+            out.append(("".join(cur), style))
+            cur = [ch]
+            w = cw
+        else:
+            cur.append(ch)
+            w += cw
+    out.append(("".join(cur), style))
+    return out
+
+
+def _build_resident_lines(conv_id: str, inst_dir: str, width: int) -> Tuple[str, str, List[Tuple[str, str]]]:
+    """Build wrapped styled lines [(text, style), ...] for curses read-only chat viewer."""
+    ann = read_annotation(conv_id)
+    title = str(ann.get("title") or "").strip() or conv_id[:8]
+    health_state = "resident"
+    inst_path = pathlib.Path(inst_dir) if inst_dir else None
+    if inst_path and (inst_path / "lark-health.json").is_file():
         try:
-            proc.communicate(content)
-        except KeyboardInterrupt:
+            hdata = json.loads((inst_path / "lark-health.json").read_text(encoding="utf-8", errors="replace"))
+            health_state = str(hdata.get("state") or health_state)
+        except (OSError, json.JSONDecodeError):
             pass
-    else:
-        print(content)
-        input("Press Enter to close...")
+
+    body_w = max(20, width - 4)
+    lines: List[Tuple[str, str]] = []
+    transcript = APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    if not transcript.is_file():
+        lines.append((f"(暂无对话记录: {transcript})", "dim"))
+        return title, health_state, lines
+
+    pending_tools: List[str] = []
+
+    def flush_tools() -> None:
+        if not pending_tools:
+            return
+        if len(pending_tools) <= 3:
+            summary = ", ".join(pending_tools)
+        else:
+            summary = f"{', '.join(pending_tools[:2])} 等共 {len(pending_tools)} 次工具调用"
+        lines.extend(_wrap_styled_line(f"● {summary}", body_w, "tool"))
+        pending_tools.clear()
+
+    try:
+        raw_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as e:
+        lines.append((f"(读取 transcript 失败: {e})", "dim"))
+        return title, health_state, lines
+
+    for raw_ln in raw_lines:
+        if not raw_ln.strip():
+            continue
+        try:
+            d = json.loads(raw_ln)
+        except json.JSONDecodeError:
+            continue
+        src = d.get("source")
+        typ = d.get("type")
+        ts_str = _format_local_hhmm(str(d.get("created_at") or ""))
+
+        if typ == "USER_INPUT":
+            flush_tools()
+            body = _extract_clean_user_text(str(d.get("content") or ""))
+            if not body:
+                continue
+            ts_tag = f"  [{ts_str}]" if ts_str else ""
+            body_lines = body.splitlines()
+            lines.extend(_wrap_styled_line(f"> {body_lines[0]}{ts_tag}", body_w, "user"))
+            for bl in body_lines[1:]:
+                lines.extend(_wrap_styled_line(f"  {bl}", body_w, "user"))
+            lines.append(("", "normal"))
+        elif src == "MODEL" and typ == "PLANNER_RESPONSE":
+            tcs = d.get("tool_calls") or []
+            for tc in tcs:
+                if isinstance(tc, dict) and tc.get("name"):
+                    pending_tools.append(str(tc["name"]))
+            content = str(d.get("content") or "").strip()
+            if content:
+                flush_tools()
+                in_code = False
+                for cl in content.splitlines():
+                    if cl.strip().startswith("```"):
+                        in_code = not in_code
+                        lines.extend(_wrap_styled_line(cl, body_w, "dim"))
+                        continue
+                    if in_code:
+                        lines.extend(_wrap_styled_line(cl, body_w, "code"))
+                    elif re.match(r"^#{1,4}\s+", cl):
+                        lines.extend(_wrap_styled_line(cl, body_w, "heading"))
+                    else:
+                        clean_cl = re.sub(r"\*\*(.+?)\*\*", r"\1", cl)
+                        lines.extend(_wrap_styled_line(clean_cl, body_w, "normal"))
+                if ts_str:
+                    lines.append((f"  — {ts_str}", "dim"))
+                lines.append(("", "normal"))
+
+    flush_tools()
+    return title, health_state, lines
+
+
+def view_resident_readonly(conv_id: str, inst_dir: str) -> None:
+    """Interactive curses read-only chat viewer: touchpad/wheel scroll, auto-refresh, Left/Esc/q to exit."""
+    def _run_viewer(stdscr: curses.window) -> None:
+        if hasattr(curses, "set_escdelay"):
+            curses.set_escdelay(25)
+        curses.curs_set(0)
+        stdscr.keypad(True)
+        stdscr.timeout(2000)
+        try:
+            curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
+        except curses.error:
+            pass
+        curses.start_color()
+        try:
+            curses.use_default_colors()
+            bg = -1
+        except curses.error:
+            bg = curses.COLOR_BLACK
+        curses.init_pair(1, curses.COLOR_MAGENTA, bg)  # header
+        curses.init_pair(2, curses.COLOR_CYAN, bg)     # user / code / heading
+        curses.init_pair(3, curses.COLOR_GREEN, bg)    # tool
+        curses.init_pair(4, curses.COLOR_WHITE, bg)    # normal
+
+        style_map = {
+            "user": curses.color_pair(2) | curses.A_BOLD,
+            "heading": curses.color_pair(2) | curses.A_BOLD,
+            "code": curses.color_pair(2),
+            "tool": curses.color_pair(3) | curses.A_DIM,
+            "dim": curses.A_DIM,
+            "normal": curses.color_pair(4),
+        }
+
+        h, w = stdscr.getmaxyx()
+        title, health_state, lines = _build_resident_lines(conv_id, inst_dir, w)
+        view_h = max(1, h - 4)
+        scroll = max(0, len(lines) - view_h)
+        at_bottom = True
+        last_reload = time.time()
+        last_w = w
+
+        while True:
+            h, w = stdscr.getmaxyx()
+            view_h = max(1, h - 4)
+            now = time.time()
+            if (now - last_reload >= 2.0) or (w != last_w):
+                title, health_state, lines = _build_resident_lines(conv_id, inst_dir, w)
+                last_reload = now
+                last_w = w
+                max_scroll = max(0, len(lines) - view_h)
+                scroll = max_scroll if at_bottom else min(scroll, max_scroll)
+
+            max_scroll = max(0, len(lines) - view_h)
+            scroll = max(0, min(scroll, max_scroll))
+            at_bottom = (scroll >= max_scroll)
+
+            stdscr.erase()
+            # Header
+            hdr = f" ★ [Lark Bot] {title}  · {health_state} · 只读镜像"
+            try:
+                stdscr.addstr(0, 0, truncate_display(hdr, w - 1, ellipsis=""), curses.color_pair(1) | curses.A_BOLD)
+                stdscr.addstr(1, 0, "─" * max(1, w - 1), curses.A_DIM)
+            except curses.error:
+                pass
+
+            # Body
+            for i in range(view_h):
+                li = scroll + i
+                if li >= len(lines):
+                    break
+                txt, st = lines[li]
+                try:
+                    stdscr.addstr(2 + i, 2, truncate_display(txt, max(1, w - 3), ellipsis=""), style_map.get(st, curses.color_pair(4)))
+                except curses.error:
+                    pass
+
+            # Footer
+            pct = 100 if max_scroll == 0 else int(round((scroll / max_scroll) * 100))
+            footer = f" ←/Esc:返回Hub  ↑↓/滚轮/PgUp/PgDn:翻页  End:最新   [{pct}%] "
+            try:
+                stdscr.addstr(h - 2, 0, "─" * max(1, w - 1), curses.A_DIM)
+                stdscr.addstr(h - 1, 0, truncate_display(footer, w - 1, ellipsis=""), curses.A_DIM)
+            except curses.error:
+                pass
+            stdscr.refresh()
+
+            try:
+                ch = stdscr.get_wch()
+            except curses.error:
+                continue
+            except KeyboardInterrupt:
+                break
+
+            if ch in (curses.KEY_LEFT, "\x1b", 27, "q"):
+                break
+            elif ch == curses.KEY_UP:
+                scroll = max(0, scroll - 1)
+                at_bottom = False
+            elif ch == curses.KEY_DOWN:
+                scroll = min(max_scroll, scroll + 1)
+                at_bottom = (scroll >= max_scroll)
+            elif ch == curses.KEY_PPAGE:
+                scroll = max(0, scroll - max(1, view_h - 2))
+                at_bottom = False
+            elif ch == curses.KEY_NPAGE:
+                scroll = min(max_scroll, scroll + max(1, view_h - 2))
+                at_bottom = (scroll >= max_scroll)
+            elif ch == curses.KEY_HOME:
+                scroll = 0
+                at_bottom = False
+            elif ch == curses.KEY_END:
+                scroll = max_scroll
+                at_bottom = True
+            elif ch == curses.KEY_MOUSE:
+                try:
+                    _, _, _, _, bstate = curses.getmouse()
+                    if bstate & curses.BUTTON4_PRESSED:
+                        scroll = max(0, scroll - 3)
+                        at_bottom = False
+                    elif bstate & (getattr(curses, "BUTTON5_PRESSED", 0x200000) | 0x200000):
+                        scroll = min(max_scroll, scroll + 3)
+                        at_bottom = (scroll >= max_scroll)
+                except curses.error:
+                    pass
+
+    curses.wrapper(_run_viewer)
 
 
 def print_list(cwd_only: bool, show_archived: bool) -> None:

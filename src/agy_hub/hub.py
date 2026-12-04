@@ -41,6 +41,8 @@ DB_PATH = APP_DATA_DIR / "conversation_summaries.db"
 ANNOTATIONS_DIR = APP_DATA_DIR / "annotations"
 PRESENCE_DIR = APP_DATA_DIR / "presence"
 AUDIT_LOG_PATH = APP_DATA_DIR / "agy-hub-messages.jsonl"
+EXT_META_PATH = APP_DATA_DIR / "agy-hub-ext-meta.json"
+CODEX_HOME = pathlib.Path(os.environ.get("CODEX_HOME", str(pathlib.Path.home() / ".codex")))
 TMUX_SESSION_DEFAULT = "agy-hub"
 
 
@@ -262,8 +264,53 @@ def write_annotation_archived(conv_id: str, archived: bool) -> bool:
     return write_annotation_bool(conv_id, "archived", archived)
 
 
+def _load_ext_meta() -> Dict[str, Dict[str, Any]]:
+    if not EXT_META_PATH.is_file():
+        return {}
+    try:
+        data = json.loads(EXT_META_PATH.read_text(encoding="utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_ext_meta_field(uid: str, key: str, value: Any) -> bool:
+    """Persist hub-local title/pinned/archived overrides for non-agy engines without touching their DBs."""
+    try:
+        EXT_META_PATH.parent.mkdir(parents=True, exist_ok=True)
+        data = _load_ext_meta()
+        entry = data.get(uid) if isinstance(data.get(uid), dict) else {}
+        entry[key] = value
+        data[uid] = entry
+        tmp = EXT_META_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(EXT_META_PATH)
+        return True
+    except OSError:
+        return False
+
+
+def save_conv_title(conv: "Conversation", new_title: str) -> bool:
+    if conv.engine == "agy":
+        return write_annotation_title(conv.conv_id, new_title)
+    return _save_ext_meta_field(conv.uid, "title", new_title)
+
+
+def save_conv_pinned(conv: "Conversation", pinned: bool) -> bool:
+    if conv.engine == "agy":
+        return write_annotation_pinned(conv.conv_id, pinned)
+    return _save_ext_meta_field(conv.uid, "pinned", pinned)
+
+
+def save_conv_archived(conv: "Conversation", archived: bool) -> bool:
+    if conv.engine == "agy":
+        return write_annotation_archived(conv.conv_id, archived)
+    return _save_ext_meta_field(conv.uid, "archived", archived)
+
+
 # ---------------------------------------------------------------------------
-# Conversation data model & loader
+# Conversation data model & Multi-Engine Adapters (AGY, Codex, ...)
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -276,6 +323,8 @@ class Conversation:
     status: str
     step_count: int
     last_modified: Optional[datetime.datetime]
+    engine: str = "agy"
+    model_label: str = ""
     is_open_lock: bool = False
     is_running: bool = False
     tmux_window_id: Optional[str] = None
@@ -286,8 +335,177 @@ class Conversation:
     resident_info: Optional[Dict[str, str]] = None
 
     @property
+    def uid(self) -> str:
+        """Unique key across engines (plain conv_id for agy to stay 100% backwards-compatible)."""
+        return self.conv_id if self.engine == "agy" else f"{self.engine}:{self.conv_id}"
+
+    @property
     def is_working(self) -> bool:
         return self.is_running or self.is_open_lock or (self.tmux_window_id is not None) or (self.resident_info is not None)
+
+
+def _find_codex_state_db() -> Optional[pathlib.Path]:
+    """Find highest-numbered $CODEX_HOME/state_*.sqlite (compatible across Codex versions on Linux & macOS)."""
+    if not CODEX_HOME.is_dir():
+        return None
+    candidates: List[Tuple[int, pathlib.Path]] = []
+    try:
+        for p in CODEX_HOME.iterdir():
+            m = re.fullmatch(r"state_(\d+)\.sqlite", p.name)
+            if m and p.is_file():
+                candidates.append((int(m.group(1)), p))
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    return candidates[0][1]
+
+
+def available_engines() -> List[str]:
+    """Return list of locally available CLI agent engines in priority order."""
+    engines: List[str] = ["agy"]
+    if shutil.which("codex") or _find_codex_state_db() is not None:
+        engines.append("codex")
+    return engines
+
+
+def engine_badge(engine: str) -> str:
+    return {"agy": "[AGY]", "codex": "[Codex]", "cursor": "[Cursor]", "gemini": "[Gemini]"}.get(engine, f"[{engine}]")
+
+
+def engine_resume_cmd(conv: Conversation) -> List[str]:
+    if conv.engine == "codex":
+        base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
+        return base + ["resume", conv.conv_id]
+    return ["agy", "--dangerously-skip-permissions", "-r", conv.conv_id]
+
+
+def engine_new_cmd(engine: str, prompt: str) -> List[str]:
+    cleaned = prompt.strip()
+    if engine == "codex":
+        base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
+        return base + ([cleaned] if cleaned else [])
+    if cleaned:
+        return ["agy", "--dangerously-skip-permissions", "-i", cleaned]
+    return ["agy", "--dangerously-skip-permissions"]
+
+
+def _is_codex_thread_locked(thread_id: str) -> bool:
+    lock_dir = CODEX_HOME / "thread-writer-locks"
+    if not lock_dir.is_dir():
+        return False
+    for name in (thread_id, f"{thread_id}.lock"):
+        lp = lock_dir / name
+        if not lp.is_file():
+            continue
+        try:
+            with open(lp, "r+") as f:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                    return False
+                except BlockingIOError:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def load_codex_conversations(tmux_map: Dict[str, Tuple[str, str]], ext_meta: Dict[str, Dict[str, Any]]) -> List[Conversation]:
+    """Read interactive (source='cli') Codex sessions from $CODEX_HOME/state_*.sqlite (read-only)."""
+    db_path = _find_codex_state_db()
+    if db_path is None:
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return []
+
+    convs: List[Conversation] = []
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(threads)").fetchall()}
+        if "id" not in cols:
+            return []
+
+        want = [c for c in ("id", "title", "name", "preview", "first_user_message", "cwd", "source", "updated_at", "created_at", "archived", "is_pinned", "model") if c in cols]
+        where_parts = []
+        if "source" in cols:
+            where_parts.append("source = 'cli'")
+        if "archived" in cols:
+            where_parts.append("COALESCE(archived, 0) = 0")
+        where_sql = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        order_col = "updated_at" if "updated_at" in cols else ("created_at" if "created_at" in cols else "rowid")
+        rows = conn.execute(f"SELECT {', '.join(want)} FROM threads {where_sql} ORDER BY {order_col} DESC LIMIT 100").fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+    for r in rows:
+        tid = str(r["id"])
+        uid = f"codex:{tid}"
+        meta = ext_meta.get(uid) or {}
+        if meta.get("archived") is True:
+            archived = True
+        else:
+            archived = bool(r["archived"]) if "archived" in r.keys() and r["archived"] else False
+
+        raw_name = str(r["name"] or "").strip() if "name" in r.keys() else ""
+        raw_title = sanitize_one_line(str(r["title"] or "")) if "title" in r.keys() else ""
+        raw_preview = sanitize_one_line(str(r["preview"] or "")) if "preview" in r.keys() else ""
+        raw_first = sanitize_one_line(str(r["first_user_message"] or "")) if "first_user_message" in r.keys() else ""
+
+        custom_title = str(meta.get("title") or "").strip()
+        title = custom_title or raw_name or truncate_display(raw_title or raw_first or "(untitled)", 48)
+        summary = raw_preview or raw_title or raw_first
+        if summary == title:
+            summary = ""
+
+        cwd_path = str(r["cwd"] or "") if "cwd" in r.keys() else ""
+        cwd_short = pathlib.Path(cwd_path).name if cwd_path else ""
+
+        ts_val = r["updated_at"] if "updated_at" in r.keys() and r["updated_at"] else (r["created_at"] if "created_at" in r.keys() else None)
+        dt: Optional[datetime.datetime] = None
+        if ts_val is not None:
+            try:
+                ts_num = float(ts_val)
+                if ts_num > 1e12:
+                    ts_num /= 1000.0
+                dt = datetime.datetime.fromtimestamp(ts_num, tz=datetime.timezone.utc).astimezone()
+            except (ValueError, OSError):
+                pass
+
+        win_info = tmux_map.get(uid)
+        is_open = _is_codex_thread_locked(tid)
+        db_pinned = bool(r["is_pinned"]) if "is_pinned" in r.keys() and r["is_pinned"] else False
+        pinned = bool(meta["pinned"]) if "pinned" in meta else db_pinned
+        model_lbl = str(r["model"] or "") if "model" in r.keys() else ""
+
+        c = Conversation(
+            conv_id=tid,
+            title=title,
+            summary=summary,
+            workspace=cwd_path,
+            workspace_short=cwd_short,
+            status="IDLE",
+            step_count=1,
+            last_modified=dt,
+            engine="codex",
+            model_label=model_lbl,
+            is_open_lock=is_open,
+            is_running=False,
+            tmux_window_id=win_info[0] if win_info else None,
+            tmux_window_index=win_info[1] if win_info else None,
+            pinned=pinned,
+            archived=archived,
+        )
+        if c.tmux_window_id and title != "(untitled)":
+            sync_tmux_window_name(c.tmux_window_id, f"cdx:{title}")
+        convs.append(c)
+
+    return convs
 
 
 def discover_resident_sessions() -> Dict[str, Dict[str, str]]:
@@ -415,7 +633,7 @@ def get_tmux_windows(session: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]]
                 "-t",
                 session,
                 "-F",
-                "#{window_id}\t#{window_index}\t#{@agy_conv_id}\t#{@agy_hub}\t#{@agy_pending_title}\t#{@agy_pending_ts}\t#{@agy_pending_cwd}\t#{window_name}",
+                "#{window_id}\t#{window_index}\t#{@agy_conv_id}\t#{@agy_hub}\t#{@agy_pending_title}\t#{@agy_pending_ts}\t#{@agy_pending_cwd}\t#{window_name}\t#{@agy_pending_engine}",
             ],
             stderr=subprocess.DEVNULL,
             text=True,
@@ -430,15 +648,17 @@ def get_tmux_windows(session: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]]
         if len(parts) < 8:
             continue
         wid, widx, cid, is_hub, p_title, p_ts, p_cwd, wname = [p.strip() for p in parts[:8]]
+        p_eng = parts[8].strip() if len(parts) >= 9 and parts[8].strip() else "agy"
         if cid:
             mapping[cid] = (wid, widx)
         elif is_hub != "1" and (p_ts or p_title):
             pending.append({
                 "window_id": wid,
                 "window_index": widx,
-                "title": p_title or wname or "new-agy",
+                "title": p_title or wname or f"new-{p_eng}",
                 "ts": p_ts,
                 "cwd": p_cwd,
+                "engine": p_eng,
             })
     return mapping, pending
 
@@ -458,67 +678,65 @@ def sync_tmux_window_name(window_id: str, title: str) -> None:
 
 
 def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
-    if not DB_PATH.is_file():
-        return []
     tmux_map, pending_wins = get_tmux_windows(tmux_session)
     resident_map = discover_resident_sessions()
+    ext_meta = _load_ext_meta()
     convs: List[Conversation] = []
-    try:
-        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=0.5)
-        conn.row_factory = sqlite3.Row
-    except sqlite3.Error:
-        return []
+    rows = []
+    fts_meta: Dict[str, Tuple[bool, str]] = {}
 
-    try:
-        rows = conn.execute(
-            """
-            SELECT
-                conversation_id, title, preview, step_count,
-                last_modified_time, workspace_uris, status,
-                not_fully_idle, killed, last_user_input_time
-            FROM conversation_summaries
-            WHERE (parent_conversation_id = '' OR parent_conversation_id IS NULL)
-              AND nesting_depth = 0
-            ORDER BY last_modified_time DESC
-            """
-        ).fetchall()
-
-        # Fetch latest FTS snippet & archived flag per conversation
-        fts_meta: Dict[str, Tuple[bool, str]] = {}
+    if DB_PATH.is_file():
         try:
-            for r in conn.execute(
-                """
-                SELECT conversation_id, chunk_index, archived, user_body, agent_body
-                FROM conversations_fts
-                ORDER BY conversation_id, chunk_index ASC
-                """
-            ):
-                cid = r["conversation_id"]
-                archived_flag = bool(r["archived"])
-                prev_arch, prev_snip = fts_meta.get(cid, (False, ""))
-                if r["chunk_index"] == -1:
-                    fts_meta[cid] = (archived_flag or prev_arch, prev_snip)
-                else:
-                    # Extract last non-empty line from user_body or agent_body
-                    ub = (r["user_body"] or "").strip()
-                    ab = (r["agent_body"] or "").strip()
-                    snip = ""
-                    if ub:
-                        lines = [ln.strip() for ln in ub.splitlines() if ln.strip()]
-                        if lines:
-                            snip = lines[-1]
-                    if not snip and ab:
-                        lines = [ln.strip() for ln in ab.splitlines() if ln.strip()]
-                        if lines:
-                            snip = lines[-1]
-                    if snip:
-                        fts_meta[cid] = (prev_arch, sanitize_one_line(snip))
+            conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=0.5)
+            conn.row_factory = sqlite3.Row
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        conversation_id, title, preview, step_count,
+                        last_modified_time, workspace_uris, status,
+                        not_fully_idle, killed, last_user_input_time
+                    FROM conversation_summaries
+                    WHERE (parent_conversation_id = '' OR parent_conversation_id IS NULL)
+                      AND nesting_depth = 0
+                    ORDER BY last_modified_time DESC
+                    """
+                ).fetchall()
+
+                # Fetch latest FTS snippet & archived flag per conversation
+                try:
+                    for r in conn.execute(
+                        """
+                        SELECT conversation_id, chunk_index, archived, user_body, agent_body
+                        FROM conversations_fts
+                        ORDER BY conversation_id, chunk_index ASC
+                        """
+                    ):
+                        cid = r["conversation_id"]
+                        archived_flag = bool(r["archived"])
+                        prev_arch, prev_snip = fts_meta.get(cid, (False, ""))
+                        if r["chunk_index"] == -1:
+                            fts_meta[cid] = (archived_flag or prev_arch, prev_snip)
+                        else:
+                            ub = (r["user_body"] or "").strip()
+                            ab = (r["agent_body"] or "").strip()
+                            snip = ""
+                            if ub:
+                                lines = [ln.strip() for ln in ub.splitlines() if ln.strip()]
+                                if lines:
+                                    snip = lines[-1]
+                            if not snip and ab:
+                                lines = [ln.strip() for ln in ab.splitlines() if ln.strip()]
+                                if lines:
+                                    snip = lines[-1]
+                            if snip:
+                                fts_meta[cid] = (prev_arch, sanitize_one_line(snip))
+                except sqlite3.Error:
+                    pass
+            finally:
+                conn.close()
         except sqlite3.Error:
-            pass
-    except sqlite3.Error:
-        return []
-    finally:
-        conn.close()
+            rows = []
 
     for r in rows:
         cid = r["conversation_id"]
@@ -565,30 +783,35 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
             sync_tmux_window_name(c.tmux_window_id, title)
         convs.append(c)
 
+    # Load native Codex CLI sessions (read-only from $CODEX_HOME/state_*.sqlite)
+    convs.extend(load_codex_conversations(tmux_map, ext_meta))
+
     # Reconcile pending `new session` tmux windows against newly appeared unbound DB conversations
     if pending_wins:
-        bound_cids = set(tmux_map.keys())
+        bound_uids = set(tmux_map.keys())
         for pw in pending_wins:
             try:
                 pts = float(pw["ts"]) if pw["ts"] else 0.0
             except ValueError:
                 pts = 0.0
+            p_eng = pw.get("engine") or "agy"
             matched_conv: Optional[Conversation] = None
             for c in convs:
-                if c.conv_id in bound_cids or c.tmux_window_id is not None:
+                if c.engine != p_eng or c.uid in bound_uids or c.tmux_window_id is not None:
                     continue
                 c_ts = c.last_modified.timestamp() if c.last_modified else 0.0
-                if (c.is_open_lock or c.is_running) and (pts == 0.0 or c_ts >= pts - 10.0):
+                if (c.is_open_lock or c.is_running or (p_eng == "codex" and c_ts >= pts - 5.0)) and (pts == 0.0 or c_ts >= pts - 10.0):
                     matched_conv = c
                     break
             if matched_conv is not None:
                 matched_conv.tmux_window_id = pw["window_id"]
                 matched_conv.tmux_window_index = pw["window_index"]
-                bound_cids.add(matched_conv.conv_id)
+                bound_uids.add(matched_conv.uid)
                 for opt, val in (
-                    ("@agy_conv_id", matched_conv.conv_id),
+                    ("@agy_conv_id", matched_conv.uid),
                     ("@agy_pending_ts", ""),
                     ("@agy_pending_title", ""),
+                    ("@agy_pending_engine", ""),
                 ):
                     subprocess.run(
                         ["tmux", "set-window-option", "-t", pw["window_id"], opt, val],
@@ -596,7 +819,8 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
                         stdout=subprocess.DEVNULL,
                     )
                 if matched_conv.title != "(untitled)":
-                    sync_tmux_window_name(pw["window_id"], matched_conv.title)
+                    prefix = "cdx:" if matched_conv.engine == "codex" else ""
+                    sync_tmux_window_name(pw["window_id"], prefix + matched_conv.title)
             else:
                 # Still booting before SQLite flushes: show immediate live placeholder in Working
                 dt_now = datetime.datetime.fromtimestamp(pts).astimezone() if pts > 0 else datetime.datetime.now().astimezone()
@@ -606,12 +830,13 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
                     Conversation(
                         conv_id=f"pending-{pw['window_id']}",
                         title=pw["title"],
-                        summary="[starting new session…]",
+                        summary=f"[starting {p_eng} session…]",
                         workspace=ws_p,
                         workspace_short=ws_s,
                         status="STARTING",
                         step_count=0,
                         last_modified=dt_now,
+                        engine=p_eng,
                         is_open_lock=True,
                         is_running=True,
                         tmux_window_id=pw["window_id"],
@@ -1013,8 +1238,9 @@ def open_or_switch_tmux(session: str, conv: Conversation) -> None:
         )
         return
     cwd = conv.workspace if conv.workspace and os.path.isdir(conv.workspace) else os.getcwd()
-    win_name = truncate_display(sanitize_one_line(conv.title) or "agy", 24, ellipsis="…")
-    cmd_str = f"agy --dangerously-skip-permissions -r {shlex.quote(conv.conv_id)}"
+    prefix = "cdx:" if conv.engine == "codex" else ""
+    win_name = truncate_display(prefix + (sanitize_one_line(conv.title) or conv.engine), 24, ellipsis="…")
+    cmd_str = " ".join(shlex.quote(a) for a in engine_resume_cmd(conv))
     try:
         win_id = subprocess.check_output(
             [
@@ -1037,7 +1263,7 @@ def open_or_switch_tmux(session: str, conv: Conversation) -> None:
         ).strip()
         if win_id:
             subprocess.run(
-                ["tmux", "set-window-option", "-t", win_id, "@agy_conv_id", conv.conv_id],
+                ["tmux", "set-window-option", "-t", win_id, "@agy_conv_id", conv.uid],
                 stderr=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
             )
@@ -1045,13 +1271,11 @@ def open_or_switch_tmux(session: str, conv: Conversation) -> None:
         pass
 
 
-def launch_new_session_tmux(session: str, prompt: str, cwd: str) -> None:
+def launch_new_session_tmux(session: str, prompt: str, cwd: str, engine: str = "agy") -> None:
     clean_prompt = sanitize_one_line(prompt)
-    title = truncate_display(clean_prompt or "new-agy", 24, ellipsis="…")
-    if prompt.strip():
-        cmd_str = f"agy --dangerously-skip-permissions -i {shlex.quote(prompt.strip())}"
-    else:
-        cmd_str = "agy --dangerously-skip-permissions"
+    prefix = "cdx:" if engine == "codex" else ""
+    title = truncate_display(prefix + (clean_prompt or f"new-{engine}"), 24, ellipsis="…")
+    cmd_str = " ".join(shlex.quote(a) for a in engine_new_cmd(engine, prompt))
     try:
         win_id = subprocess.check_output(
             [
@@ -1075,9 +1299,10 @@ def launch_new_session_tmux(session: str, prompt: str, cwd: str) -> None:
         if win_id:
             now_s = f"{time.time():.3f}"
             for opt, val in (
-                ("@agy_pending_title", clean_prompt or "new-agy"),
+                ("@agy_pending_title", clean_prompt or f"new-{engine}"),
                 ("@agy_pending_ts", now_s),
                 ("@agy_pending_cwd", cwd),
+                ("@agy_pending_engine", engine),
             ):
                 subprocess.run(
                     ["tmux", "set-window-option", "-t", win_id, opt, val],
@@ -1111,6 +1336,8 @@ class AgyHubTUI:
         self.search_query = ""
         self.show_archived = False
         self.workspace_only = True
+        self.engines: List[str] = available_engines()
+        self.new_engine: str = self.engines[0]
         self.mode = "browse"  # "browse" | "new" | "search" | "rename"
         self.input_buf = ""
         self.input_pos = 0
@@ -1147,13 +1374,13 @@ class AgyHubTUI:
         self.status_until = time.time() + secs
 
     def refresh(self) -> None:
-        selected_id = self.current_conv().conv_id if self.visible_convs() else None
+        selected_uid = self.current_conv().uid if self.visible_convs() else None
         self.convs = load_conversations(self.tmux_session)
         self.last_refresh = time.time()
         vis = self.visible_convs()
-        if selected_id and vis:
+        if selected_uid and vis:
             for i, c in enumerate(vis):
-                if c.conv_id == selected_id:
+                if c.uid == selected_uid:
                     self.selected_idx = i
                     return
         self.selected_idx = max(0, min(self.selected_idx, len(vis) - 1)) if vis else 0
@@ -1331,12 +1558,13 @@ class AgyHubTUI:
                     self.safe_addstr(y, 1, pointer, curses.color_pair(3) | curses.A_BOLD)
                     self.safe_addstr(y, 3, icon, icon_attr)
 
+                    multi_engine = len(self.engines) > 1
                     if c.resident_info:
                         badge = c.resident_info.get("badge", "[Resident]") + " "
-                    elif c.tmux_window_index:
-                        badge = f"[{c.tmux_window_index}] "
                     else:
-                        badge = ""
+                        eng_tag = f"{engine_badge(c.engine)} " if multi_engine else ""
+                        win_tag = f"[{c.tmux_window_index}] " if c.tmux_window_index else ""
+                        badge = eng_tag + win_tag
                     title_text = pad_display(badge + c.title, title_cols)
                     self.safe_addstr(y, 5, title_text, title_attr)
 
@@ -1384,16 +1612,22 @@ class AgyHubTUI:
             if self.status_msg and time.time() < self.status_until:
                 self.safe_addstr(bar_y, 2, self.status_msg, curses.color_pair(2))
             else:
-                self.safe_addstr(bar_y, 1, "> describe a task for a new session", curses.A_DIM)
+                if len(self.engines) > 1:
+                    hint = f"> describe a task for a new [{self.new_engine}] session (Tab: switch engine)"
+                else:
+                    hint = "> describe a task for a new session"
+                self.safe_addstr(bar_y, 1, hint, curses.A_DIM)
 
         # Footer shortcuts
         help_y = h - 1
         if self.mode == "browse":
-            footer = " Enter/→:open  ↑↓:select  Ctrl-F:find  Ctrl-T:pin  Ctrl-X:hide  F2:rename  Ctrl-C:detach "
+            footer = " Enter/→:open  ↑↓:select  Tab:engine  Ctrl-F:find  Ctrl-T:pin  Ctrl-X:hide  F2:rename  Ctrl-C:detach "
             if self.tmux_session:
                 footer += " │ ←(空)/F12:hub"
         elif self.mode == "search":
             footer = " ↑↓:select  Enter:return  Esc:clear  (按名字包含匹配，支持 n:前缀 / all:全文) "
+        elif self.mode == "new" and len(self.engines) > 1:
+            footer = " Enter:confirm  Tab:switch-engine  Ctrl-J:newline  Esc:cancel  ←→↑↓:move "
         else:
             footer = " Enter:confirm  Ctrl-J:newline  Esc:cancel  ←→↑↓:move  Home/End  Ctrl-U/K/W:edit "
         self.safe_addstr(help_y, 0, footer, curses.A_DIM)
@@ -1409,6 +1643,9 @@ class AgyHubTUI:
 
     def _input_prefix(self) -> Tuple[str, int]:
         if self.mode == "new":
+            if len(self.engines) > 1:
+                col = curses.color_pair(1) if self.new_engine == "codex" else curses.color_pair(3)
+                return f"> new [{self.new_engine}]: ", col | curses.A_BOLD
             return "> new session: ", curses.color_pair(3) | curses.A_BOLD
         if self.mode == "search":
             return "⌕ ", curses.color_pair(1) | curses.A_BOLD
@@ -1491,6 +1728,11 @@ class AgyHubTUI:
             self.input_pos = 0
             self.history_idx = None
             return
+        # Tab in `new` mode cycles target engine (agy <-> codex <-> ...)
+        if ch == "\t" and self.mode == "new" and len(self.engines) > 1:
+            idx = self.engines.index(self.new_engine) if self.new_engine in self.engines else 0
+            self.new_engine = self.engines[(idx + 1) % len(self.engines)]
+            return
         # Ctrl-J ('\n' with curses.nonl()) inserts a newline in `new` mode; Enter ('\r' / KEY_ENTER) submits
         if ch == "\n" and self.mode == "new":
             self.input_buf = self.input_buf[: self.input_pos] + "\n" + self.input_buf[self.input_pos :]
@@ -1501,17 +1743,17 @@ class AgyHubTUI:
             if self.mode == "new":
                 if val and (not self.prompt_history or self.prompt_history[-1] != val):
                     self.prompt_history.append(val)
+                eng = self.new_engine
                 self.mode = "browse"
                 self.input_buf = ""
                 self.input_pos = 0
                 self.history_idx = None
                 if self.tmux_session:
                     sess = active_hub_session(self.tmux_session) or self.tmux_session
-                    launch_new_session_tmux(sess, val, self.cwd)
-                    self.set_status("Launched new agy session in tmux")
+                    launch_new_session_tmux(sess, val, self.cwd, engine=eng)
+                    self.set_status(f"Launched new {eng} session in tmux")
                 else:
-                    cmd = ["agy", "--dangerously-skip-permissions", "-i", val] if val else ["agy", "--dangerously-skip-permissions"]
-                    self.run_foreground(cmd, self.cwd)
+                    self.run_foreground(engine_new_cmd(eng, val), self.cwd)
             elif self.mode == "search":
                 self.search_query = val
                 vis = self.visible_convs()
@@ -1525,13 +1767,14 @@ class AgyHubTUI:
                 self.input_buf = ""
                 self.input_pos = 0
                 if c and val:
-                    if write_annotation_title(c.conv_id, val):
+                    if save_conv_title(c, val):
                         if c.tmux_window_id:
-                            sync_tmux_window_name(c.tmux_window_id, val)
+                            prefix = "cdx:" if c.engine == "codex" else ""
+                            sync_tmux_window_name(c.tmux_window_id, prefix + val)
                         self.refresh()
                         self.set_status(f'Renamed to "{val}"')
                     else:
-                        self.set_status("Failed to write annotation file")
+                        self.set_status("Failed to save renamed title")
             return
         # Cursor movement: Left / Right / Home / End
         if ch in (curses.KEY_LEFT, "\x02"):  # Left / Ctrl-B
@@ -1690,12 +1933,17 @@ class AgyHubTUI:
                         self.run_foreground([sys.executable, os.path.abspath(__file__), "--view-resident", c.conv_id, inst_dir], self.cwd)
                     else:
                         cwd = c.workspace if c.workspace and os.path.isdir(c.workspace) else self.cwd
-                        self.run_foreground(["agy", "--dangerously-skip-permissions", "-r", c.conv_id], cwd)
+                        self.run_foreground(engine_resume_cmd(c), cwd)
             elif ch == "\t":
-                self.mode = "new"
-                self.input_buf = ""
-                self.input_pos = 0
-                self.history_idx = None
+                if len(self.engines) > 1:
+                    idx = self.engines.index(self.new_engine) if self.new_engine in self.engines else 0
+                    self.new_engine = self.engines[(idx + 1) % len(self.engines)]
+                    self.set_status(f"New session engine: [{self.new_engine}]")
+                else:
+                    self.mode = "new"
+                    self.input_buf = ""
+                    self.input_pos = 0
+                    self.history_idx = None
             elif ch == "\x06":  # Ctrl-F: find
                 self.mode = "search"
                 self.input_buf = self.search_query
@@ -1704,7 +1952,7 @@ class AgyHubTUI:
                 c = self.current_conv()
                 if c and not c.conv_id.startswith("pending-"):
                     new_pinned = not c.pinned
-                    if write_annotation_pinned(c.conv_id, new_pinned):
+                    if save_conv_pinned(c, new_pinned):
                         self.refresh()
                         self.set_status(f'Pinned "{c.title}"' if new_pinned else f'Unpinned "{c.title}"')
                     else:
@@ -1720,7 +1968,7 @@ class AgyHubTUI:
                     else:
                         if c.tmux_window_id and not c.resident_info:
                             kill_tmux_window(c.tmux_window_id)
-                        ok = write_annotation_archived(c.conv_id, True)
+                        ok = save_conv_archived(c, True)
                         if ok:
                             self.refresh()
                             self.set_status(f'Removed "{c.title}" from hub (history kept)')
@@ -2158,6 +2406,8 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
     header_parts.append(f"{len(completed)} completed")
     print("AGY Hub · " + " · ".join(header_parts))
 
+    multi_engine = len(available_engines()) > 1
+
     def _print_section(name: str, items: List[Conversation]) -> None:
         if not items:
             return
@@ -2169,10 +2419,11 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
                 snip = f"[{c.resident_info.get('state', 'resident')} · 只读] {c.summary}"
             else:
                 icon = "★" if c.pinned else ("✦" if c.is_running else ("●" if c.tmux_window_id else "•"))
-                label = c.title
+                eng_prefix = f"{engine_badge(c.engine)} " if multi_engine else ""
+                label = eng_prefix + c.title
                 snip = c.summary or ("active" if c.is_working else "idle")
             rel = format_rel_time(c.last_modified)
-            print(f"  {icon} {pad_display(label, 34)}  {pad_display(snip, 46)}  {rel:>5}  {c.conv_id[:8]}")
+            print(f"  {icon} {pad_display(label, 38)}  {pad_display(snip, 44)}  {rel:>5}  {c.conv_id[:8]}")
 
     _print_section("Pinned", pinned_list)
     _print_section("Working", working)
@@ -2232,6 +2483,7 @@ def list_communicable_sessions(session: str) -> List[Dict[str, Any]]:
             records.append({
                 "conversation_id": c.conv_id,
                 "short_id": c.conv_id[:8],
+                "engine": c.engine,
                 "title": c.title,
                 "mode": "tmux",
                 "tmux_target": f"{session}:{c.tmux_window_index}.0",
@@ -2298,10 +2550,11 @@ def _check_pane_is_agy(tmux_target: str) -> Tuple[bool, str]:
     cmd, pid_s, dead = parts[0].strip(), parts[1].strip(), parts[2].strip()
     if dead == "1":
         return False, "target_pane_dead"
-    if cmd == "agy" or "agy" in cmd.lower():
+    low_cmd = cmd.lower()
+    if any(k in low_cmd for k in ("agy", "codex")):
         return True, f"pane_current_command={cmd}"
 
-    # Fallback: check descendant processes of pane_pid for agy
+    # Fallback: check descendant processes of pane_pid for agy/codex
     if pid_s.isdigit():
         try:
             ps_out = subprocess.check_output(
@@ -2311,7 +2564,7 @@ def _check_pane_is_agy(tmux_target: str) -> Tuple[bool, str]:
                 timeout=1.5,
             )
             for line in ps_out.splitlines():
-                if "agy" in line.strip().lower():
+                if any(k in line.strip().lower() for k in ("agy", "codex")):
                     return True, f"child_process={line.strip()}"
         except (subprocess.SubprocessError, FileNotFoundError):
             pass

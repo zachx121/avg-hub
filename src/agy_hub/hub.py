@@ -1122,6 +1122,7 @@ class AgyHubTUI:
 
         if hasattr(curses, "set_escdelay"):
             curses.set_escdelay(25)
+        curses.nonl()  # Distinguish Enter ('\r') from Ctrl-J ('\n') for multiline input
         curses.curs_set(0)
         self.stdscr.keypad(True)
         self.stdscr.timeout(1500)
@@ -1394,7 +1395,7 @@ class AgyHubTUI:
         elif self.mode == "search":
             footer = " ↑↓:select  Enter:return  Esc:clear  (按名字包含匹配，支持 n:前缀 / all:全文) "
         else:
-            footer = " Enter:confirm  Esc:cancel  ←→↑↓:move  Home/End  Ctrl-U/K/W:edit "
+            footer = " Enter:confirm  Ctrl-J:newline  Esc:cancel  ←→↑↓:move  Home/End  Ctrl-U/K/W:edit "
         self.safe_addstr(help_y, 0, footer, curses.A_DIM)
 
         # Place cursor nicely when in text-input mode
@@ -1489,6 +1490,11 @@ class AgyHubTUI:
             self.input_buf = ""
             self.input_pos = 0
             self.history_idx = None
+            return
+        # Ctrl-J ('\n' with curses.nonl()) inserts a newline in `new` mode; Enter ('\r' / KEY_ENTER) submits
+        if ch == "\n" and self.mode == "new":
+            self.input_buf = self.input_buf[: self.input_pos] + "\n" + self.input_buf[self.input_pos :]
+            self.input_pos += 1
             return
         if ch in ("\n", "\r", curses.KEY_ENTER):
             val = self.input_buf.strip()
@@ -2000,6 +2006,7 @@ def view_resident_readonly(conv_id: str, inst_dir: str) -> None:
     def _run_viewer(stdscr: curses.window) -> None:
         if hasattr(curses, "set_escdelay"):
             curses.set_escdelay(25)
+        curses.nonl()  # Distinguish Enter ('\r') from Ctrl-J ('\n') for multiline input
         curses.curs_set(0)
         stdscr.keypad(True)
         stdscr.timeout(2000)

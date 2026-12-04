@@ -91,11 +91,26 @@ def pad_display(text: str, cols: int) -> str:
     return t
 
 
+_FW_PUNCT_TRANS = str.maketrans({
+    "\u2026": "...",  # …
+    "\uff0c": ",",    # ，
+    "\u3002": ".",    # 。
+    "\uff1a": ":",    # ：
+    "\uff1b": ";",    # ；
+    "\u3001": ",",    # 、
+    "\uff1f": "?",    # ？
+    "\uff01": "!",    # ！
+    "\uff08": "(",    # （
+    "\uff09": ")",    # ）
+    "\u3000": " ",    # fullwidth space
+})
+
+
 def sanitize_one_line(text: str) -> str:
     if not text:
         return ""
-    # Normalize Unicode ambiguous-width ellipsis to pure ASCII '...' so browser/xterm columns never drift
-    text = text.replace("\u2026", "...")
+    # Normalize fullwidth/ambiguous CJK punctuation so xterm.js/browser terminals never drift right-aligned columns
+    text = text.translate(_FW_PUNCT_TRANS)
     text = re.sub(r"[\r\n\t]+", " ", text)
     text = re.sub(r"\s{2,}", " ", text).strip()
     return text

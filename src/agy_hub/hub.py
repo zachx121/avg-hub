@@ -17,6 +17,7 @@ import argparse
 import curses
 import datetime
 import fcntl
+import http.client
 import json
 import locale
 import os
@@ -24,6 +25,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -2541,12 +2543,17 @@ def list_communicable_sessions(session: str) -> List[Dict[str, Any]]:
             continue
         updated_iso = c.last_modified.isoformat() if c.last_modified else ""
         if c.resident_info:
+            inst_dir = c.resident_info.get("dir", "")
+            sock_p = pathlib.Path(inst_dir) / "inject.sock" if inst_dir else None
+            inject_sock = str(sock_p) if (sock_p and sock_p.exists()) else ""
             records.append({
                 "conversation_id": c.conv_id,
                 "short_id": c.conv_id[:8],
                 "title": c.title,
                 "mode": "headless",
                 "instance": c.resident_info.get("instance", ""),
+                "instance_dir": inst_dir,
+                "inject_socket": inject_sock,
                 "health": c.resident_info.get("state", ""),
                 "status": _normalize_status(c),
                 "workspace": c.workspace,
@@ -2681,6 +2688,38 @@ def _check_pane_ready_for_input(tmux_target: str) -> Tuple[bool, str]:
     return True, "prompt_ready"
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, socket_path: str, timeout: float = 10.0) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+def _call_unix_socket_json(socket_path: str, method: str, req_path: str, payload: Optional[Dict[str, Any]] = None) -> Tuple[int, Dict[str, Any]]:
+    conn = _UnixHTTPConnection(socket_path, timeout=10.0)
+    try:
+        headers = {"Accept": "application/json"}
+        body_bytes: Optional[bytes] = None
+        if payload is not None:
+            body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json; charset=utf-8"
+        conn.request(method, req_path, body=body_bytes, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace").strip()
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            parsed = {"raw": raw}
+        return resp.status, parsed if isinstance(parsed, dict) else {"data": parsed}
+    finally:
+        conn.close()
+
+
 def _append_audit_log(record: Dict[str, Any]) -> None:
     """Guardrail 4: append delivery audit record as JSONL."""
     try:
@@ -2782,9 +2821,90 @@ def cmd_send(argv: List[str]) -> None:
     if sender_id and target["conversation_id"] == sender_id and not args.allow_self:
         fail("self_send_blocked", "Refusing to send a message to the calling conversation itself (pass --allow-self to override).")
 
-    # Headless resident sessions cannot receive tmux paste
+    # Assemble structured payload (shared for both tmux and headless socket delivery)
+    if args.raw:
+        final_text = body
+    else:
+        sender_tag = f"{sender_title} ({sender_short})" if sender_short else sender_title
+        reply_hint = f'\n（如需回复，请运行: agy-hub send {sender_short} "<回复内容>"）' if sender_short else ""
+        final_text = f"【来自 {sender_tag}】\n{body}{reply_hint}"
+
+    # Headless resident session delivery via local Unix socket (<stateDir>/inject.sock)
+    if target["mode"] == "headless":
+        sock_path = str(target.get("inject_socket") or "").strip()
+        if not sock_path and target.get("instance_dir"):
+            cand = pathlib.Path(str(target["instance_dir"])) / "inject.sock"
+            if cand.exists():
+                sock_path = str(cand)
+        if not sock_path:
+            fail("target_is_headless", f"Target {target['title']!r} ({target['short_id']}) is a headless resident session without inject.sock.")
+        if args.dry_run:
+            try:
+                status_code, resp_json = _call_unix_socket_json(sock_path, "GET", "/health")
+                if status_code != 200 or not resp_json.get("ok"):
+                    fail("inject_socket_unhealthy", f"HTTP {status_code}: {resp_json}")
+            except OSError as e:
+                fail("inject_socket_unreachable", str(e))
+            _append_audit_log({
+                "timestamp": now_iso,
+                "from_id": sender_id,
+                "from_title": sender_title,
+                "to_id": target["conversation_id"],
+                "to_title": target["title"],
+                "tmux_target": f"unix:{sock_path}",
+                "dry_run": True,
+                "ok": True,
+                "error": "",
+                "preview": sanitize_one_line(body)[:120],
+            })
+            print(json.dumps({
+                "ok": True,
+                "dry_run": True,
+                "mode": "headless",
+                "from": {"id": sender_id, "title": sender_title},
+                "to": {"conversation_id": target["conversation_id"], "short_id": target["short_id"], "title": target["title"], "inject_socket": sock_path},
+                "checks": {"socket": "healthy"},
+                "payload_preview": final_text[:200],
+            }, ensure_ascii=False, indent=2))
+            return
+        try:
+            status_code, resp_json = _call_unix_socket_json(
+                sock_path,
+                "POST",
+                "/inject",
+                {
+                    "text": final_text,
+                    "conversationId": target["conversation_id"],
+                    "from": f"{sender_title} ({sender_short})" if sender_short else sender_title,
+                },
+            )
+        except OSError as e:
+            fail("inject_socket_failed", str(e))
+        if status_code not in (200, 202) or not resp_json.get("ok"):
+            fail("inject_rejected", f"HTTP {status_code}: {resp_json}")
+        _append_audit_log({
+            "timestamp": now_iso,
+            "from_id": sender_id,
+            "from_title": sender_title,
+            "to_id": target["conversation_id"],
+            "to_title": target["title"],
+            "tmux_target": f"unix:{sock_path}",
+            "dry_run": False,
+            "ok": True,
+            "error": "",
+            "preview": sanitize_one_line(body)[:120],
+        })
+        print(json.dumps({
+            "ok": True,
+            "mode": "headless",
+            "queued": True,
+            "to": {"conversation_id": target["conversation_id"], "short_id": target["short_id"], "title": target["title"], "inject_socket": sock_path},
+            "bytes": len(final_text.encode("utf-8")),
+        }, ensure_ascii=False))
+        return
+
     if target["mode"] != "tmux" or not target.get("tmux_target"):
-        fail("target_is_headless", f"Target {target['title']!r} ({target['short_id']}) is a headless resident session (mode={target['mode']}); tmux delivery is not applicable.")
+        fail("target_is_headless", f"Target {target['title']!r} ({target['short_id']}) is not a tmux target (mode={target['mode']}).")
 
     tmux_target = str(target["tmux_target"])
 
@@ -2797,14 +2917,6 @@ def cmd_send(argv: List[str]) -> None:
     ok_screen, screen_detail = _check_pane_ready_for_input(tmux_target)
     if not ok_screen:
         fail("target_blocked_on_prompt", screen_detail)
-
-    # Assemble structured payload
-    if args.raw:
-        final_text = body
-    else:
-        sender_tag = f"{sender_title} ({sender_short})" if sender_short else sender_title
-        reply_hint = f'\n（如需回复，请运行: agy-hub send {sender_short} "<回复内容>"）' if sender_short else ""
-        final_text = f"【来自 {sender_tag}】\n{body}{reply_hint}"
 
     if args.dry_run:
         res = {

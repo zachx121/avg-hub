@@ -398,14 +398,54 @@ def engine_resume_cmd(conv: Conversation) -> List[str]:
     return ["agy", "--dangerously-skip-permissions", "-r", conv.conv_id]
 
 
-def engine_new_cmd(engine: str, prompt: str) -> List[str]:
+_AGY_MODEL_ALIASES: Dict[str, str] = {
+    "neon": "gemini-4-neon-medium",
+    "neon-low": "gemini-4-neon-low",
+    "neon-medium": "gemini-4-neon-medium",
+    "neon-high": "gemini-4-neon-high",
+    "neon-xhigh": "gemini-4-neon-xhigh",
+    "carbon": "gemini-4-carbon-high",
+    "carbon-low": "gemini-4-carbon-low",
+    "carbon-medium": "gemini-4-carbon-medium",
+    "carbon-high": "gemini-4-carbon-high",
+    "hydrogen": "gemini-4-hydrogen-high",
+    "hydrogen-medium": "gemini-4-hydrogen-medium",
+    "hydrogen-high": "gemini-4-hydrogen-high",
+    "opus": "claude-opus-5-5-medium",
+    "opus-medium": "claude-opus-5-5-medium",
+    "opus-high": "claude-opus-5-5-high",
+    "sonnet": "claude-sonnet-5-5-medium",
+    "sonnet-high": "claude-sonnet-5-5-high",
+}
+
+
+def resolve_model_alias(engine: str, model: Optional[str]) -> Optional[str]:
+    if not model:
+        return None
+    m = model.strip()
+    if not m:
+        return None
+    if engine == "agy":
+        return _AGY_MODEL_ALIASES.get(m.lower(), m)
+    return m
+
+
+def engine_new_cmd(engine: str, prompt: str, model: Optional[str] = None, effort: Optional[str] = None) -> List[str]:
     cleaned = prompt.strip()
+    resolved_model = resolve_model_alias(engine, model)
     if engine == "codex":
         base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
+        if resolved_model:
+            base += ["-m", resolved_model]
         return base + ([cleaned] if cleaned else [])
+    cmd = ["agy", "--dangerously-skip-permissions"]
+    if resolved_model:
+        cmd += ["--model", resolved_model]
+    if effort:
+        cmd += ["--effort", effort.strip()]
     if cleaned:
-        return ["agy", "--dangerously-skip-permissions", "-i", cleaned]
-    return ["agy", "--dangerously-skip-permissions"]
+        cmd += ["-i", cleaned]
+    return cmd
 
 
 def _is_codex_thread_locked(thread_id: str) -> bool:
@@ -1288,35 +1328,50 @@ def open_or_switch_tmux(session: str, conv: Conversation) -> None:
         pass
 
 
-def launch_new_session_tmux(session: str, prompt: str, cwd: str, engine: str = "agy") -> None:
+def launch_new_session_tmux(
+    session: str,
+    prompt: str,
+    cwd: str,
+    engine: str = "agy",
+    model: Optional[str] = None,
+    effort: Optional[str] = None,
+    title_override: Optional[str] = None,
+    detached: bool = False,
+) -> Optional[Tuple[str, str]]:
     clean_prompt = sanitize_one_line(prompt)
+    clean_title = sanitize_one_line(title_override or "") or clean_prompt or f"new-{engine}"
     prefix = "cdx:" if engine == "codex" else ""
-    title = truncate_display(prefix + (clean_prompt or f"new-{engine}"), 24, ellipsis="…")
-    cmd_str = " ".join(shlex.quote(a) for a in engine_new_cmd(engine, prompt))
+    win_name = truncate_display(prefix + clean_title, 24, ellipsis="...")
+    cmd_str = " ".join(shlex.quote(a) for a in engine_new_cmd(engine, prompt, model=model, effort=effort))
+    tmux_args = ["tmux", "new-window"]
+    if detached:
+        tmux_args.append("-d")
+    tmux_args += [
+        "-t",
+        session,
+        "-c",
+        cwd,
+        "-n",
+        win_name,
+        "-P",
+        "-F",
+        "#{window_id}\t#{window_index}",
+        cmd_str,
+    ]
     try:
-        win_id = subprocess.check_output(
-            [
-                "tmux",
-                "new-window",
-                "-t",
-                session,
-                "-c",
-                cwd,
-                "-n",
-                title,
-                "-P",
-                "-F",
-                "#{window_id}",
-                cmd_str,
-            ],
+        out = subprocess.check_output(
+            tmux_args,
             stderr=subprocess.DEVNULL,
             text=True,
             timeout=3.0,
         ).strip()
+        parts = out.split("\t")
+        win_id = parts[0].strip() if parts else ""
+        win_idx = parts[1].strip() if len(parts) >= 2 else ""
         if win_id:
             now_s = f"{time.time():.3f}"
             for opt, val in (
-                ("@agy_pending_title", clean_prompt or f"new-{engine}"),
+                ("@agy_pending_title", clean_title),
                 ("@agy_pending_ts", now_s),
                 ("@agy_pending_cwd", cwd),
                 ("@agy_pending_engine", engine),
@@ -1326,8 +1381,10 @@ def launch_new_session_tmux(session: str, prompt: str, cwd: str, engine: str = "
                     stderr=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                 )
+            return win_id, win_idx
     except (subprocess.SubprocessError, FileNotFoundError):
         pass
+    return None
 
 
 def kill_tmux_window(window_id: str) -> None:
@@ -3009,6 +3066,125 @@ def cmd_update(session: str = TMUX_SESSION_DEFAULT) -> None:
     print("[agy-hub] Update complete.")
 
 
+def _ensure_base_tmux_session(base_session: str) -> bool:
+    """Ensure the base tmux session exists (detached) so `agy-hub new` works even before opening TUI."""
+    if not shutil.which("tmux"):
+        return False
+    exists = subprocess.run(
+        ["tmux", "has-session", "-t", base_session],
+        stderr=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+    ).returncode == 0
+    if exists:
+        return True
+    script_path = os.path.abspath(__file__)
+    inner_cmd = " ".join([shlex.quote(sys.executable), shlex.quote(script_path), "--inside-tmux"])
+    try:
+        win_id = subprocess.check_output(
+            [
+                "tmux",
+                "new-session",
+                "-d",
+                "-s",
+                base_session,
+                "-n",
+                "hub",
+                "-P",
+                "-F",
+                "#{window_id}",
+                inner_cmd,
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.0,
+        ).strip()
+        if win_id:
+            configure_tmux_session(base_session, win_id, set_owner=False)
+            subprocess.run(
+                ["tmux", "set-window-option", "-t", win_id, "@agy_hub_owner", ""],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+        return True
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return False
+
+
+def cmd_new(argv: List[str]) -> None:
+    """Spawn a real independent agy/codex conversation in agy-hub's tmux session (detached, non-intrusive)."""
+    p = argparse.ArgumentParser(prog="agy-hub new", description="Launch a new independent agy/codex conversation in agy-hub.")
+    p.add_argument("prompt", nargs="?", default="", help="Initial prompt (or use --stdin)")
+    p.add_argument("--stdin", action="store_true", dest="use_stdin", help="Read initial prompt from stdin")
+    p.add_argument("--engine", default="agy", choices=["agy", "codex"], help="Agent engine (default: agy)")
+    p.add_argument("--model", default=None, help="Model ID or alias (e.g. neon, neon-high, carbon, opus, gemini-4-neon-medium)")
+    p.add_argument("--effort", default=None, help="Reasoning effort (low|medium|high|xhigh|max)")
+    p.add_argument("--title", default=None, help="Custom conversation title (applied once session initializes)")
+    p.add_argument("--cwd", default=None, help="Working directory (default: current directory)")
+    p.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux base session (default: {TMUX_SESSION_DEFAULT})")
+    p.add_argument("--wait", type=float, default=10.0, help="Seconds to wait for conversation_id binding (0 to return immediately)")
+    args = p.parse_args(argv)
+
+    prompt = sys.stdin.read() if args.use_stdin else (args.prompt or "")
+    prompt = prompt.strip()
+    cwd = os.path.abspath(args.cwd) if args.cwd else os.getcwd()
+    if not os.path.isdir(cwd):
+        sys.stderr.write(json.dumps({"ok": False, "error": "invalid_cwd", "detail": f"Directory not found: {cwd}"}, ensure_ascii=False) + "\n")
+        sys.exit(2)
+
+    if not _ensure_base_tmux_session(args.session):
+        sys.stderr.write(json.dumps({"ok": False, "error": "tmux_unavailable", "detail": "tmux is required for `agy-hub new`"}, ensure_ascii=False) + "\n")
+        sys.exit(1)
+
+    resolved_model = resolve_model_alias(args.engine, args.model)
+    launched = launch_new_session_tmux(
+        session=args.session,
+        prompt=prompt,
+        cwd=cwd,
+        engine=args.engine,
+        model=resolved_model,
+        effort=args.effort,
+        title_override=args.title,
+        detached=True,
+    )
+    if not launched:
+        sys.stderr.write(json.dumps({"ok": False, "error": "launch_failed", "detail": "Failed to create tmux window"}, ensure_ascii=False) + "\n")
+        sys.exit(1)
+
+    win_id, win_idx = launched
+    matched: Optional[Conversation] = None
+    deadline = time.time() + max(0.0, args.wait)
+    while time.time() <= deadline:
+        convs = load_conversations(args.session)
+        for c in convs:
+            if c.tmux_window_id == win_id and not c.conv_id.startswith("pending-"):
+                matched = c
+                break
+        if matched is not None:
+            break
+        time.sleep(0.5)
+
+    final_title = args.title or (matched.title if matched else (sanitize_one_line(prompt)[:48] or f"new-{args.engine}"))
+    if matched is not None and args.title:
+        save_conv_title(matched, args.title)
+        prefix = "cdx:" if matched.engine == "codex" else ""
+        sync_tmux_window_name(win_id, prefix + args.title)
+
+    res = {
+        "ok": True,
+        "engine": args.engine,
+        "model": resolved_model or "",
+        "effort": args.effort or "",
+        "title": final_title,
+        "conversation_id": matched.conv_id if matched else "",
+        "short_id": matched.conv_id[:8] if matched else "",
+        "tmux_target": f"{args.session}:{win_idx}.0" if win_idx else win_id,
+        "tmux_window_id": win_id,
+        "cwd": cwd,
+        "bound": matched is not None,
+    }
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
 def main() -> None:
     os.environ.setdefault("ESCDELAY", "25")
     locale.setlocale(locale.LC_ALL, "")
@@ -3018,6 +3194,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] == "send":
         cmd_send(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "new":
+        cmd_new(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "update":
         cmd_update()

@@ -19,12 +19,63 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import pathlib
 import re
 import sys
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
 _ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;]*m")
+_PBTXT_TITLE_RE = re.compile(r'(?:^|\s)title\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _decode_pbtxt_string(raw: str) -> str:
+    buf = bytearray()
+    i, n = 0, len(raw)
+    simple = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34, "'": 39}
+    while i < n:
+        ch = raw[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = raw[i + 1]
+            if nxt in simple:
+                buf.append(simple[nxt])
+                i += 2
+            elif nxt in "01234567":
+                j = i + 1
+                while j < min(i + 4, n) and raw[j] in "01234567":
+                    j += 1
+                buf.append(int(raw[i + 1 : j], 8) & 0xFF)
+                i = j
+            elif nxt == "x" and i + 3 < n:
+                try:
+                    buf.append(int(raw[i + 2 : i + 4], 16) & 0xFF)
+                    i += 4
+                except ValueError:
+                    buf.extend(ch.encode("utf-8"))
+                    i += 1
+            else:
+                buf.extend(nxt.encode("utf-8"))
+                i += 2
+        else:
+            buf.extend(ch.encode("utf-8"))
+            i += 1
+    return buf.decode("utf-8", errors="replace")
+
+
+def _read_annotation_title(conv_id: str) -> str:
+    if not conv_id:
+        return ""
+    app_dir = pathlib.Path(
+        os.environ.get("ANTIGRAVITY_APP_DATA_DIR", str(pathlib.Path.home() / ".gemini" / "antigravity-cli"))
+    )
+    ann_file = app_dir / "annotations" / f"{conv_id}.pbtxt"
+    if not ann_file.is_file():
+        return ""
+    try:
+        m = _PBTXT_TITLE_RE.search(ann_file.read_text(encoding="utf-8", errors="replace"))
+        return _decode_pbtxt_string(m.group(1)).strip() if m else ""
+    except OSError:
+        return ""
 
 
 def _char_width(ch: str) -> int:
@@ -391,7 +442,9 @@ def main() -> None:
         sep = f" {DIM}│{RESET} "
         left = sep.join(segments)
 
-        title = str(payload.get("conversation_title") or "").strip()
+        conv_id = str(payload.get("conversation_id") or payload.get("session_id") or "").strip()
+        # Prefer latest annotation title on disk (reflects `agy-hub new --title` and F2 renames immediately)
+        title = _read_annotation_title(conv_id) or str(payload.get("conversation_title") or "").strip()
         if title:
             term_w = int(payload.get("terminal_width") or 0)
             left_w = _visible_width(left)

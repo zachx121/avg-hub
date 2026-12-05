@@ -11,9 +11,18 @@ chmod +x "${REPO_DIR}/src/agy_hub/hub.py" "${REPO_DIR}/src/agy_hub/statusline.py
 ln -sf "${REPO_DIR}/src/agy_hub/hub.py" "${BIN_DIR}/agy-hub"
 ln -sf "${REPO_DIR}/src/agy_hub/statusline.py" "${BIN_DIR}/agy-statusline"
 
-echo "[1/2] Installed executables:"
+echo "[1/4] Installed executables:"
 echo "  ${BIN_DIR}/agy-hub        -> ${REPO_DIR}/src/agy_hub/hub.py"
 echo "  ${BIN_DIR}/agy-statusline -> ${REPO_DIR}/src/agy_hub/statusline.py"
+
+# Install bundled agy-hub skill into ~/.agents/skills/agy-hub (shared by agy & Claude Code)
+SKILLS_DIR="${HOME}/.agents/skills"
+if [ -d "${REPO_DIR}/skills/agy-hub" ]; then
+  mkdir -p "${SKILLS_DIR}"
+  ln -sfn "${REPO_DIR}/skills/agy-hub" "${SKILLS_DIR}/agy-hub"
+  echo "[2/4] Installed skill:"
+  echo "  ${SKILLS_DIR}/agy-hub     -> ${REPO_DIR}/skills/agy-hub"
+fi
 
 # Configure Antigravity CLI statusLine in settings.json safely (preserving all existing keys)
 mkdir -p "${AGY_DIR}"

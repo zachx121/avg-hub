@@ -1,0 +1,88 @@
+---
+name: agy-hub
+description: >-
+  使用 agy-hub 在多个并行运行的 Antigravity (agy) / Codex 对话及常驻飞书信使 Abox信使(Agy) 之间发现彼此、互发消息、拉起独立新对话或更新 agy-hub 本身。
+  当用户要求「查一下当前在线的其他对话」「给某个对话或信使发消息 / 通知另一个对话 / 问一下 xxx 对话的进展」「让信使/新开一个 Neon/Carbon/Opus/Codex 独立对话去做某件事」「更新 agy-hub」，或当前对话收到 `【来自 <标题> (<short_id>)】` 格式的跨对话来信需要回复时触发。
+---
+
+# agy-hub 多会话协作与管理
+
+通过 `agy-hub` CLI 与本机其他在线 `agy` / `codex` 对话及常驻 `Abox信使(Agy)` 协作。
+
+## 1. 查看在线会话
+
+```bash
+agy-hub list --json
+```
+
+返回 JSON 数组，每条包含：
+- `conversation_id` / `short_id`（8 位短 ID）
+- `engine`：`agy` 或 `codex`
+- `title`（最新对话名）
+- `mode`：`tmux`（通过 tmux bracketed paste 投递）或 `headless`（常驻机器人如 `Abox信使(Agy)`，通过本地 Unix Socket `inject.sock` 直接投递唤醒）
+- `tmux_target` / `inject_socket`、`status`、`workspace`、`updated_at`
+
+## 2. 给指定对话或信使发消息
+
+单行短消息：
+```bash
+agy-hub send <target> "消息内容"
+```
+
+多行或含引号/代码的长消息（推荐 `--stdin`）：
+```bash
+agy-hub send <target> --stdin <<'EOF'
+第一行内容
+第二行内容
+EOF
+```
+
+参数说明：
+- `<target>`：支持完整 `conversation_id`、至少 6 位 ID 前缀、精确标题或唯一标题子串（例如 `agy-hub send Abox信使 "..."`）；若命中多个候选会拒绝发送并列出候选。
+- 来源署名：`agy-hub send` 会自动读取 `ANTIGRAVITY_CONVERSATION_ID` 反查当前对话名，在消息头附带 `【来自 <当前标题> (<short_id>)】` 与回复命令提示。
+- `--dry-run`：仅做目标解析、进程校验与屏幕输入态 / Socket 健康检查，不实际投递。
+
+## 3. 拉起一个全新的独立对话（`agy-hub new`）
+
+当需要把任务交给一个**真正独立的新 `agy`（或 `codex`）对话**（挂在用户的 `agy-hub` 列表里，而非当前会话内的 subagent）时使用：
+
+```bash
+agy-hub new \
+  --model neon \
+  --title "某某功能开发" \
+  --cwd /root/workspace \
+  --stdin <<'EOF'
+请帮我开发 xxx ...
+EOF
+```
+
+参数说明：
+- `--engine agy|codex`：默认 `agy`；传 `codex` 可拉起独立的 Codex 对话。
+- `--model`：支持 `agy models` 完整 ID（如 `gemini-4-neon-medium`、`gemini-4-carbon-high`、`claude-opus-5-5-high`），也支持简写：`neon` / `neon-high` / `neon-xhigh` / `carbon` / `carbon-medium` / `hydrogen` / `opus` / `opus-high` / `sonnet`。
+- `--title`：新会话初始化后自动重命名为该标题。
+- `--cwd`：工作目录（默认当前目录）。
+- 后台静默拉起（`-d`，不抢用户当前屏幕焦点），默认最多等 10 秒绑定并返回 JSON（含 `conversation_id`、`short_id`、`tmux_target`），后续可用 `agy-hub send <short_id>` 跟进。
+
+## 4. 收到跨对话来信时的回复约定
+
+当收到如下格式的来信时：
+```text
+【来自 <发信标题> (<short_id>)】
+<正文>
+（如需回复，请运行: agy-hub send <short_id> "<回复内容>"）
+```
+完成处理后，用 `agy-hub send <short_id> --stdin` 把结论回传给发信方；若不需要继续往返，避免无意义的礼貌回信以防死循环。
+
+## 5. 更新 `agy-hub`
+
+```bash
+agy-hub --update
+```
+自动拉取最新代码、重新执行 `setup.sh` 并热刷新在线 hub 面板窗口。
+
+## 6. 安全与异常处理
+
+- `target_blocked_on_prompt`：目标停留在权限确认弹窗或非输入态，已拒绝投递，切勿强行 `tmux send-keys`。
+- `target_not_agy`：目标 pane 已退回普通 shell，已拒绝投递。
+- `self_send_blocked`：默认禁止自发自收。
+- 所有投递记录均写入 `~/.gemini/antigravity-cli/agy-hub-messages.jsonl` 便于审计排查。

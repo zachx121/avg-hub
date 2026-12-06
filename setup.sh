@@ -9,10 +9,12 @@ SETTINGS_FILE="${AGY_DIR}/settings.json"
 mkdir -p "${BIN_DIR}"
 chmod +x "${REPO_DIR}/src/agy_hub/hub.py" "${REPO_DIR}/src/agy_hub/statusline.py"
 ln -sf "${REPO_DIR}/src/agy_hub/hub.py" "${BIN_DIR}/agy-hub"
+ln -sf "${REPO_DIR}/src/agy_hub/hub.py" "${BIN_DIR}/agyhub"
 ln -sf "${REPO_DIR}/src/agy_hub/statusline.py" "${BIN_DIR}/agy-statusline"
 
 echo "[1/4] Installed executables:"
 echo "  ${BIN_DIR}/agy-hub        -> ${REPO_DIR}/src/agy_hub/hub.py"
+echo "  ${BIN_DIR}/agyhub         -> ${REPO_DIR}/src/agy_hub/hub.py"
 echo "  ${BIN_DIR}/agy-statusline -> ${REPO_DIR}/src/agy_hub/statusline.py"
 
 # Install bundled agy-hub skill into ~/.agents/skills/agy-hub (shared by agy & Claude Code)

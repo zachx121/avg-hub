@@ -12,6 +12,7 @@ dependencies = []
 
 [project.scripts]
 agy-hub = "agy_hub.hub:main"
+agyhub = "agy_hub.hub:main"
 agy-statusline = "agy_hub.statusline:main"
 
 [tool.hatch.build.targets.wheel]

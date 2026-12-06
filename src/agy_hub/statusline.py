@@ -17,16 +17,51 @@ Disable / reset:
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 import os
 import pathlib
+import random
 import re
+import shutil
+import subprocess
 import sys
+import time
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
-_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;]*m")
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 _PBTXT_TITLE_RE = re.compile(r'(?:^|\s)title\s*:\s*"((?:[^"\\]|\\.)*)"')
+_USAGE_LINE_RE = re.compile(
+    r"^\s*(?P<group>Gemini\b.*?|Claude\b.*?|GPT\b.*?)\s+"
+    r"(?P<window>Five[- ]Hour|5[- ]?Hour|Weekly|7[- ]?Day)\s+Limit\s+Remaining\s+"
+    r"(?P<rem>\d+(?:\.\d+)?)%"
+    r"(?:\s+(?P<rest>.*))?$",
+    re.IGNORECASE,
+)
+_USAGE_TS_RE = re.compile(
+    r"(?P<date>\d{4}-\d{2}-\d{2})\s+(?P<hm>\d{2}:\d{2})(?::(?P<sec>\d{2}))?"
+    r"(?:\s*(?P<tz>Z|[+-]\d{2}(?::?\d{2})?))?"
+)
+
+_CACHE_VERSION = 1
+_CYCLE_TOLERANCE_SECS = 120.0
+_BG_REFRESH_INTERVAL_SECS = 300.0
+_BG_REFRESH_EXPIRED_INTERVAL_SECS = 30.0
+_LOCK_WAIT_SECS = 0.15
+
+
+def _app_data_dir() -> pathlib.Path:
+    return pathlib.Path(
+        os.environ.get("ANTIGRAVITY_APP_DATA_DIR", str(pathlib.Path.home() / ".gemini" / "antigravity-cli"))
+    )
+
+
+def _quota_cache_path() -> pathlib.Path:
+    override = os.environ.get("AGY_STATUSLINE_QUOTA_CACHE", "").strip()
+    if override:
+        return pathlib.Path(override)
+    return _app_data_dir() / "agy-quota-cache.json"
 
 
 def _decode_pbtxt_string(raw: str) -> str:
@@ -65,10 +100,7 @@ def _decode_pbtxt_string(raw: str) -> str:
 def _read_annotation_title(conv_id: str) -> str:
     if not conv_id:
         return ""
-    app_dir = pathlib.Path(
-        os.environ.get("ANTIGRAVITY_APP_DATA_DIR", str(pathlib.Path.home() / ".gemini" / "antigravity-cli"))
-    )
-    ann_file = app_dir / "annotations" / f"{conv_id}.pbtxt"
+    ann_file = _app_data_dir() / "annotations" / f"{conv_id}.pbtxt"
     if not ann_file.is_file():
         return ""
     try:
@@ -155,21 +187,35 @@ def format_duration(secs: Optional[float]) -> str:
     return f"{days}d{rem_h}h" if rem_h else f"{days}d"
 
 
-def seconds_until_iso(ts: Optional[str]) -> Optional[float]:
+def parse_iso_timestamp(ts: Optional[str]) -> Optional[float]:
     if not ts or not isinstance(ts, str):
         return None
     cleaned = ts.strip()
+    if not cleaned or cleaned.startswith("1970-01-01"):
+        return None
     if cleaned.endswith("Z"):
         cleaned = cleaned[:-1] + "+00:00"
+    # Normalize +HH or +HHMM timezone offsets to +HH:MM for Python 3.9/3.10 fromisoformat
+    m_tz = re.search(r"([+-])(\d{2})(?::?(\d{2}))?$", cleaned)
+    if m_tz:
+        sign, hh, mm = m_tz.group(1), m_tz.group(2), m_tz.group(3) or "00"
+        cleaned = cleaned[: m_tz.start()] + f"{sign}{hh}:{mm}"
     cleaned = re.sub(r"(\.\d{6})\d+", r"\1", cleaned)
     try:
         dt = datetime.datetime.fromisoformat(cleaned)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=datetime.timezone.utc)
-        now = datetime.datetime.now(datetime.timezone.utc)
-        return max(0.0, (dt - now).total_seconds())
+        return dt.timestamp()
     except ValueError:
         return None
+
+
+def seconds_until_iso(ts: Optional[str], now: Optional[float] = None) -> Optional[float]:
+    epoch = parse_iso_timestamp(ts)
+    if epoch is None:
+        return None
+    cur = time.time() if now is None else now
+    return max(0.0, epoch - cur)
 
 
 def progress_bar(pct: float, width: int = 8) -> str:
@@ -257,20 +303,425 @@ def bucket_used_pct(b: Dict[str, Any]) -> Optional[float]:
     return None
 
 
-def bucket_reset_secs(b: Dict[str, Any]) -> Optional[float]:
+def bucket_reset_ts(b: Dict[str, Any], now: Optional[float] = None) -> Optional[float]:
+    cur = time.time() if now is None else now
     rt = b.get("reset_time") or b.get("resets_at")
-    if isinstance(rt, str) and rt.startswith("1970-01-01"):
-        return None
-    iso_secs = seconds_until_iso(rt)
-    if iso_secs is not None:
-        return iso_secs if iso_secs > 0 else None
+    if isinstance(rt, str) and rt.strip():
+        if rt.strip().startswith("1970-01-01"):
+            return None
+        parsed = parse_iso_timestamp(rt)
+        if parsed is not None:
+            return parsed
+    if b.get("reset_ts") is not None:
+        try:
+            v = float(b["reset_ts"])
+            return v if v > 86400 else None
+        except (TypeError, ValueError):
+            pass
     if b.get("reset_in_seconds") is not None:
         try:
             v = float(b["reset_in_seconds"])
-            return v if v > 0 else None
+            return (cur + v) if v > 0 else None
         except (TypeError, ValueError):
             pass
     return None
+
+
+def bucket_reset_secs(b: Dict[str, Any], now: Optional[float] = None) -> Optional[float]:
+    cur = time.time() if now is None else now
+    rts = bucket_reset_ts(b, now=cur)
+    if rts is None:
+        return None
+    rem = rts - cur
+    return rem if rem > 0 else None
+
+
+def _canonical_bucket_key(name: str, reset_secs: Optional[float]) -> str:
+    low = name.lower().strip()
+    fam = ""
+    if "gemini" in low:
+        fam = "gemini"
+    elif any(k in low for k in ("3p", "claude", "opus", "sonnet", "haiku", "anthropic", "gpt")):
+        fam = "3p"
+    win = classify_window(low, reset_secs)
+    if fam and win == "5h":
+        return f"{fam}-5h"
+    if fam and win == "1w":
+        return f"{fam}-weekly"
+    return low or "quota"
+
+
+def _is_entry_expired(entry: Dict[str, Any], now: float) -> bool:
+    rts = entry.get("reset_ts")
+    return isinstance(rts, (int, float)) and rts <= now
+
+
+def _merge_bucket_entry(
+    cached: Optional[Dict[str, Any]],
+    incoming: Dict[str, Any],
+    now: float,
+    *,
+    authoritative: bool = False,
+    fetch_started_at: Optional[float] = None,
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Merge a single quota bucket monotonically.
+
+    Returns (chosen_entry, changed_vs_cached).
+    Prevents stale background conversations from overwriting newer cycle resets
+    or higher within-cycle usage.
+    """
+    inc_expired = _is_entry_expired(incoming, now)
+    cached_expired = cached is not None and _is_entry_expired(cached, now)
+
+    if authoritative:
+        if inc_expired:
+            return (None if cached_expired else cached), False
+        if (
+            cached is not None
+            and not cached_expired
+            and fetch_started_at is not None
+            and float(cached.get("updated_at") or 0.0) >= fetch_started_at
+        ):
+            c_rts = cached.get("reset_ts")
+            i_rts = incoming.get("reset_ts")
+            if (
+                isinstance(c_rts, (int, float))
+                and isinstance(i_rts, (int, float))
+                and abs(c_rts - i_rts) <= _CYCLE_TOLERANCE_SECS
+                and float(cached.get("used_pct", 0.0)) > float(incoming.get("used_pct", 0.0)) + 0.01
+            ):
+                return cached, False
+        changed = (
+            cached is None
+            or abs(float(cached.get("used_pct", -1.0)) - float(incoming.get("used_pct", -2.0))) > 0.01
+            or cached.get("reset_ts") != incoming.get("reset_ts")
+            or cached.get("source") != incoming.get("source")
+        )
+        return incoming, changed
+
+    # Non-authoritative (from a conversation's statusLine payload)
+    if inc_expired:
+        return (None if cached_expired else cached), False
+
+    if cached is None or cached_expired:
+        return incoming, True
+
+    c_rts = cached.get("reset_ts")
+    i_rts = incoming.get("reset_ts")
+    c_used = float(cached.get("used_pct", 0.0))
+    i_used = float(incoming.get("used_pct", 0.0))
+
+    # Started window (future reset_ts) beats unstarted window (reset_ts=None)
+    if c_rts is None and isinstance(i_rts, (int, float)):
+        return incoming, True
+    if isinstance(c_rts, (int, float)) and i_rts is None:
+        return cached, False
+
+    if isinstance(c_rts, (int, float)) and isinstance(i_rts, (int, float)):
+        # Newer quota cycle strictly wins
+        if i_rts > c_rts + _CYCLE_TOLERANCE_SECS:
+            return incoming, True
+        if c_rts > i_rts + _CYCLE_TOLERANCE_SECS:
+            return cached, False
+        # Same cycle: usage increases monotonically
+        if i_used > c_used + 0.01:
+            return incoming, True
+        return cached, False
+
+    # Both unstarted (reset_ts is None)
+    if i_used > c_used + 0.01:
+        return incoming, True
+    return cached, False
+
+
+def _read_quota_cache_unlocked(cache_path: pathlib.Path) -> Dict[str, Any]:
+    try:
+        raw = cache_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        if isinstance(data, dict) and isinstance(data.get("buckets"), dict):
+            return data
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
+    return {"version": _CACHE_VERSION, "updated_at": 0.0, "last_usage_refresh_at": 0.0, "buckets": {}}
+
+
+def _atomic_write_json(path: pathlib.Path, data: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{random.randint(1000, 999999)}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _acquire_lock_with_timeout(lock_path: pathlib.Path, timeout_secs: float) -> Optional[Any]:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = open(lock_path, "a+", encoding="utf-8")
+    except OSError:
+        return None
+    deadline = time.monotonic() + timeout_secs
+    while True:
+        try:
+            fcntl.flock(fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                try:
+                    fd.close()
+                except OSError:
+                    pass
+                return None
+            time.sleep(0.01)
+        except OSError:
+            try:
+                fd.close()
+            except OSError:
+                pass
+            return None
+
+
+def _update_quota_cache(
+    incoming_buckets: Dict[str, Dict[str, Any]],
+    now: float,
+    *,
+    authoritative: bool = False,
+    fetch_started_at: Optional[float] = None,
+    mark_usage_refresh: bool = False,
+) -> Dict[str, Any]:
+    """Thread/process-safe read-merge-write of the shared quota cache."""
+    cache_path = _quota_cache_path()
+    current = _read_quota_cache_unlocked(cache_path)
+
+    # Fast-path check without acquiring lock: skip disk write if nothing would change
+    if not mark_usage_refresh:
+        would_change = False
+        cur_buckets = current.get("buckets", {})
+        for key, inc in incoming_buckets.items():
+            _, changed = _merge_bucket_entry(
+                cur_buckets.get(key),
+                inc,
+                now,
+                authoritative=authoritative,
+                fetch_started_at=fetch_started_at,
+            )
+            if changed:
+                would_change = True
+                break
+        if not would_change:
+            return current
+
+    lock_path = cache_path.with_suffix(".lock")
+    lock_fd = _acquire_lock_with_timeout(lock_path, _LOCK_WAIT_SECS)
+    if lock_fd is None:
+        # Never block statusline rendering if lock is busy; merge in-memory only
+        merged = dict(current.get("buckets", {}))
+        for key, inc in incoming_buckets.items():
+            chosen, _ = _merge_bucket_entry(
+                merged.get(key), inc, now, authoritative=authoritative, fetch_started_at=fetch_started_at
+            )
+            if chosen is not None:
+                merged[key] = chosen
+        return {**current, "buckets": merged}
+
+    try:
+        # Re-read under lock so concurrent writers never clobber each other
+        disk = _read_quota_cache_unlocked(cache_path)
+        disk_buckets = dict(disk.get("buckets", {}))
+        any_changed = False
+
+        # Prune expired buckets from disk cache
+        for k in list(disk_buckets.keys()):
+            if _is_entry_expired(disk_buckets[k], now):
+                del disk_buckets[k]
+                any_changed = True
+
+        for key, inc in incoming_buckets.items():
+            chosen, changed = _merge_bucket_entry(
+                disk_buckets.get(key),
+                inc,
+                now,
+                authoritative=authoritative,
+                fetch_started_at=fetch_started_at,
+            )
+            if chosen is None:
+                if key in disk_buckets:
+                    del disk_buckets[key]
+                    any_changed = True
+            else:
+                if changed:
+                    disk_buckets[key] = chosen
+                    any_changed = True
+
+        if mark_usage_refresh:
+            disk["last_usage_refresh_at"] = now
+            any_changed = True
+
+        if any_changed:
+            disk["version"] = _CACHE_VERSION
+            disk["updated_at"] = now
+            disk["buckets"] = disk_buckets
+            try:
+                _atomic_write_json(cache_path, disk)
+            except OSError:
+                pass
+        else:
+            disk["buckets"] = disk_buckets
+        return disk
+    finally:
+        try:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            lock_fd.close()
+        except OSError:
+            pass
+
+
+def parse_agy_usage_output(output: str, now: float) -> Dict[str, Dict[str, Any]]:
+    """Parse `agy usage` CLI output into canonical quota bucket entries."""
+    buckets: Dict[str, Dict[str, Any]] = {}
+    cleaned_out = _ANSI_STRIP_RE.sub("", output or "")
+    for raw_line in cleaned_out.splitlines():
+        # Strip spinner frames separated by \r
+        line = raw_line.split("\r")[-1].strip()
+        if not line:
+            continue
+        m = _USAGE_LINE_RE.match(line)
+        if not m:
+            continue
+        group = m.group("group").lower()
+        win = m.group("window").lower()
+        try:
+            rem_pct = float(m.group("rem"))
+        except ValueError:
+            continue
+        used_pct = max(0.0, min(100.0, 100.0 - rem_pct))
+        fam = "gemini" if "gemini" in group else "3p"
+        wkey = "5h" if ("five" in win or "5" in win) else "weekly"
+        key = f"{fam}-{wkey}"
+
+        rest = (m.group("rest") or "").strip()
+        reset_time: Optional[str] = None
+        reset_ts: Optional[float] = None
+        m_ts = _USAGE_TS_RE.search(rest)
+        if m_ts and not m_ts.group("date").startswith("1970-01-01"):
+            sec = m_ts.group("sec") or "00"
+            tz = m_ts.group("tz") or ""
+            iso_str = f"{m_ts.group('date')}T{m_ts.group('hm')}:{sec}{tz}"
+            parsed = parse_iso_timestamp(iso_str)
+            if parsed is not None:
+                reset_ts = parsed
+                reset_time = iso_str
+
+        buckets[key] = {
+            "used_pct": round(used_pct, 4),
+            "reset_time": reset_time,
+            "reset_ts": reset_ts,
+            "updated_at": now,
+            "source": "agy_usage",
+        }
+    return buckets
+
+
+def _maybe_spawn_bg_refresh(cache_data: Dict[str, Any], has_expired_payload: bool, now: float) -> None:
+    if os.environ.get("AGY_STATUSLINE_NO_BG_REFRESH") == "1":
+        return
+    last_refresh = float(cache_data.get("last_usage_refresh_at") or 0.0)
+    min_interval = _BG_REFRESH_EXPIRED_INTERVAL_SECS if has_expired_payload else _BG_REFRESH_INTERVAL_SECS
+    if now - last_refresh < min_interval:
+        return
+
+    # Quick mtime throttle on the refresh lock file to avoid spawning storms
+    refresh_lock = _quota_cache_path().with_name("agy-quota-refresh.lock")
+    try:
+        if refresh_lock.exists() and (now - refresh_lock.stat().st_mtime) < 15.0:
+            return
+    except OSError:
+        pass
+
+    try:
+        subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--refresh-quota"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError:
+        pass
+
+
+def run_bg_refresh() -> None:
+    """Single-instance background refresher that runs `agy usage` and updates shared cache."""
+    cache_path = _quota_cache_path()
+    refresh_lock = cache_path.with_name("agy-quota-refresh.lock")
+    refresh_lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        lfd = open(refresh_lock, "a+", encoding="utf-8")
+    except OSError:
+        return
+    try:
+        try:
+            fcntl.flock(lfd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, OSError):
+            return
+
+        now = time.time()
+        try:
+            os.utime(refresh_lock, (now, now))
+        except OSError:
+            pass
+
+        # Double-check after acquiring lock (thundering-herd guard)
+        cur = _read_quota_cache_unlocked(cache_path)
+        last_refresh = float(cur.get("last_usage_refresh_at") or 0.0)
+        if now - last_refresh < _BG_REFRESH_EXPIRED_INTERVAL_SECS:
+            return
+
+        agy_bin = shutil.which("agy") or str(pathlib.Path.home() / ".local" / "bin" / "agy")
+        if not os.path.isfile(agy_bin):
+            return
+
+        fetch_started_at = time.time()
+        try:
+            res = subprocess.run(
+                [agy_bin, "usage"],
+                capture_output=True,
+                text=True,
+                timeout=12,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return
+
+        done_at = time.time()
+        parsed = parse_agy_usage_output((res.stdout or "") + "\n" + (res.stderr or ""), done_at)
+        if parsed:
+            _update_quota_cache(
+                parsed,
+                done_at,
+                authoritative=True,
+                fetch_started_at=fetch_started_at,
+                mark_usage_refresh=True,
+            )
+    finally:
+        try:
+            fcntl.flock(lfd.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            lfd.close()
+        except OSError:
+            pass
 
 
 def model_family_hint(payload: Dict[str, Any]) -> str:
@@ -302,18 +753,65 @@ def classify_window(name: str, reset_secs: Optional[float]) -> Optional[str]:
     return None
 
 
-def render_quota(payload: Dict[str, Any]) -> List[str]:
+def render_quota(payload: Dict[str, Any], now: Optional[float] = None) -> List[str]:
+    cur_now = time.time() if now is None else now
     raw_buckets = extract_buckets(payload)
-    if not raw_buckets:
+
+    incoming_map: Dict[str, Dict[str, Any]] = {}
+    has_expired = False
+
+    for name, b in raw_buckets:
+        if b.get("disabled"):
+            continue
+        used = bucket_used_pct(b)
+        if used is None:
+            continue
+        rts = bucket_reset_ts(b, now=cur_now)
+        rsecs = (rts - cur_now) if (rts is not None and rts > cur_now) else None
+        if rts is not None and rts <= cur_now:
+            has_expired = True
+        key = _canonical_bucket_key(name, rsecs)
+        rt_raw = b.get("reset_time") or b.get("resets_at")
+        rt_str = str(rt_raw).strip() if isinstance(rt_raw, str) and not str(rt_raw).strip().startswith("1970-01-01") else None
+        entry = {
+            "used_pct": round(max(0.0, min(100.0, float(used))), 4),
+            "reset_time": rt_str,
+            "reset_ts": rts,
+            "updated_at": cur_now,
+            "source": "payload",
+        }
+        prev_inc = incoming_map.get(key)
+        if prev_inc is None:
+            incoming_map[key] = entry
+        else:
+            chosen_inc, _ = _merge_bucket_entry(prev_inc, entry, cur_now)
+            if chosen_inc is not None:
+                incoming_map[key] = chosen_inc
+
+    cache_data = _update_quota_cache(incoming_map, cur_now)
+    cached_buckets = cache_data.get("buckets", {})
+    if any(_is_entry_expired(v, cur_now) for v in cached_buckets.values() if isinstance(v, dict)):
+        has_expired = True
+
+    _maybe_spawn_bg_refresh(cache_data, has_expired, cur_now)
+
+    # Combine shared cache buckets with any valid incoming buckets
+    effective_buckets: Dict[str, Dict[str, Any]] = {}
+    for k, v in cached_buckets.items():
+        if isinstance(v, dict) and not _is_entry_expired(v, cur_now):
+            effective_buckets[k] = v
+    for k, v in incoming_map.items():
+        if not _is_entry_expired(v, cur_now) and k not in effective_buckets:
+            effective_buckets[k] = v
+
+    if not effective_buckets:
         return []
 
     fam = model_family_hint(payload)
 
-    def score_bucket(name: str, b: Dict[str, Any]) -> int:
+    def score_bucket(name: str) -> int:
         s = 0
         low = name.lower()
-        if b.get("disabled"):
-            s -= 100
         if fam == "gemini" and "gemini" in low:
             s += 20
         elif fam == "3p" and any(k in low for k in ("3p", "claude", "opus", "sonnet", "anthropic", "gpt")):
@@ -325,21 +823,21 @@ def render_quota(payload: Dict[str, Any]) -> List[str]:
     chosen: Dict[str, Tuple[int, str, float, Optional[float]]] = {}
     fallback: List[Tuple[str, float, Optional[float]]] = []
 
-    for name, b in raw_buckets:
-        if b.get("disabled"):
-            continue
-        used = bucket_used_pct(b)
+    for name, b in effective_buckets.items():
+        used = b.get("used_pct")
         if used is None:
             continue
-        rsecs = bucket_reset_secs(b)
+        used_f = float(used)
+        rts = b.get("reset_ts")
+        rsecs = (float(rts) - cur_now) if isinstance(rts, (int, float)) and float(rts) > cur_now else None
         kind = classify_window(name, rsecs)
-        sc = score_bucket(name, b)
+        sc = score_bucket(name)
         if kind in ("5h", "1w"):
             prev = chosen.get(kind)
             if prev is None or sc > prev[0]:
-                chosen[kind] = (sc, name, used, rsecs)
+                chosen[kind] = (sc, name, used_f, rsecs)
         else:
-            fallback.append((name, used, rsecs))
+            fallback.append((name, used_f, rsecs))
 
     parts: List[str] = []
     for label in ("5h", "1w"):
@@ -408,6 +906,10 @@ def render_model(payload: Dict[str, Any]) -> Optional[str]:
 
 
 def main() -> None:
+    if "--refresh-quota" in sys.argv:
+        run_bg_refresh()
+        return
+
     raw = sys.stdin.read().strip()
     if not raw:
         return

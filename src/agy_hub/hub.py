@@ -3315,7 +3315,7 @@ def main() -> None:
         return
 
     parser = argparse.ArgumentParser(description="Lightweight multi-conversation TUI switcher for Antigravity CLI (agy).")
-    parser.add_argument("--update", action="store_true", help="Pull latest code, re-run setup.sh, and hot-reload live hub windows")
+    parser.add_argument("-u", "--update", action="store_true", help="Pull latest code, re-run setup.sh, and hot-reload live hub windows")
     parser.add_argument("--list", action="store_true", help="Print conversations once and exit")
     parser.add_argument("--no-tmux", action="store_true", help="Run directly without tmux (foreground agy mode)")
     parser.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux session name (default: {TMUX_SESSION_DEFAULT})")

@@ -25,6 +25,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -1258,6 +1259,21 @@ def configure_tmux_session(session: str, hub_window_id: str, set_owner: bool = T
         subprocess.run(cmd, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
 
+def _nudge_window_redraw(target: str) -> None:
+    """Send SIGWINCH to the target tmux window's pane process so agy redraws its statusline."""
+    try:
+        pid_str = subprocess.check_output(
+            ["tmux", "display-message", "-t", target, "-p", "#{pane_pid}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.0,
+        ).strip()
+        if pid_str.isdigit():
+            os.kill(int(pid_str), signal.SIGWINCH)
+    except (subprocess.SubprocessError, OSError, ValueError):
+        pass
+
+
 def open_or_switch_tmux(session: str, conv: Conversation) -> None:
     if conv.resident_info:
         # Headless resident session (e.g. Lark Bot): NEVER run `agy -r` (would steal lock).
@@ -1283,11 +1299,13 @@ def open_or_switch_tmux(session: str, conv: Conversation) -> None:
             pass
         return
     if conv.tmux_window_index is not None:
+        target = f"{session}:{conv.tmux_window_index}"
         subprocess.run(
-            ["tmux", "select-window", "-t", f"{session}:{conv.tmux_window_index}"],
+            ["tmux", "select-window", "-t", target],
             stderr=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
         )
+        _nudge_window_redraw(target)
         return
     if conv.tmux_window_id:
         subprocess.run(
@@ -1295,6 +1313,7 @@ def open_or_switch_tmux(session: str, conv: Conversation) -> None:
             stderr=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
         )
+        _nudge_window_redraw(conv.tmux_window_id)
         return
     cwd = conv.workspace if conv.workspace and os.path.isdir(conv.workspace) else os.getcwd()
     prefix = "cdx:" if conv.engine == "codex" else ""

@@ -422,12 +422,23 @@ _AGY_MODEL_ALIASES: Dict[str, str] = {
 }
 
 _CODEX_MODEL_ALIASES: Dict[str, str] = {
+    "gemini": "gemini-4-neon",
+    "llmbox-gemini": "gemini-4-neon",
     "neon": "gemini-4-neon",
     "llmbox-neon": "gemini-4-neon",
     "llmbox-gemini-4-neon": "gemini-4-neon",
     "hydrogen": "gemini-4-hydrogen",
     "llmbox-hydrogen": "gemini-4-hydrogen",
     "llmbox-gemini-4-hydrogen": "gemini-4-hydrogen",
+    "sol": "gpt-6.1-sol",
+    "6.1-sol": "gpt-6.1-sol",
+    "6.1sol": "gpt-6.1-sol",
+    "llmbox-6.1-sol": "gpt-6.1-sol",
+    "6.2-sol": "gpt-6.2-sol",
+    "6.2sol": "gpt-6.2-sol",
+    "llmbox-6.2-sol": "gpt-6.2-sol",
+    "terra": "gpt-5.6-terra",
+    "5.6-terra": "gpt-5.6-terra",
 }
 
 
@@ -452,8 +463,9 @@ def engine_new_cmd(engine: str, prompt: str, model: Optional[str] = None, effort
         base += ["--dangerously-bypass-approvals-and-sandbox"]
         if resolved_model:
             base += ["-m", resolved_model]
-        if effort:
-            base += ["-c", f"model_reasoning_effort={effort.strip()}"]
+        eff = (effort or "medium").strip()
+        if eff:
+            base += ["-c", f"model_reasoning_effort={eff}"]
         return base + ([cleaned] if cleaned else [])
     cmd = ["agy", "--dangerously-skip-permissions"]
     if resolved_model:

@@ -57,8 +57,14 @@ EOF
 ```
 
 参数说明：
-- `--engine agy|codex`：默认 `agy`；传 `codex` 可拉起独立的 Codex 对话。
-- `--model`：支持 `agy models` 完整 ID（如 `gemini-4-neon-medium`、`gemini-4-carbon-high`、`claude-opus-5-5-high`），也支持简写：`neon` / `neon-high` / `neon-xhigh` / `carbon` / `carbon-medium` / `hydrogen` / `opus` / `opus-high` / `sonnet`。
+- `--engine agy|codex`：默认 `agy`（走个人 Google AI Pro 额度）；传 `codex` 可拉起走公司 **llmbox 企业订阅额度** 的独立 Codex 对话（内置支持 `gemini-4-neon`、`gemini-4-hydrogen` 等企业 Gemini 模型）。
+- **额度路由约定**：
+  - 用户说「用我自己的额度 / 开一个 Neon/Carbon/Opus 对话」→ `--engine agy --model neon|neon-high|carbon|opus`
+  - 用户说「用公司额度 / 用 llmbox 的 Gemini」→ `--engine codex --model llmbox-neon`（或 `llmbox-hydrogen`，等价于 `gemini-4-neon` / `gemini-4-hydrogen`）；若需要新对话回信，在 prompt 中附上回信命令并提示带上 `--from "<标题>"`。
+- `--model`：
+  - `agy` 引擎：支持完整 ID（如 `gemini-4-neon-medium`、`gemini-4-carbon-high`、`claude-opus-5-5-high`）或简写 `neon` / `neon-high` / `neon-xhigh` / `carbon` / `carbon-medium` / `hydrogen` / `opus` / `opus-high` / `sonnet`。
+  - `codex` 引擎：支持 llmbox 模型名（如 `gemini-4-neon`、`gemini-4-hydrogen`、`gpt-5.4` 等）或简写 `neon` / `llmbox-neon` / `hydrogen` / `llmbox-hydrogen`。
+- `--effort`：思考深度（`low|medium|high|xhigh|max`），`agy` 与 `codex` 均支持。
 - `--title`：新会话初始化后自动重命名为该标题。
 - `--cwd`：工作目录（默认当前目录）。
 - 后台静默拉起（`-d`，不抢用户当前屏幕焦点），默认最多等 10 秒绑定并返回 JSON（含 `conversation_id`、`short_id`、`tmux_target`），后续可用 `agy-hub send <short_id>` 跟进。

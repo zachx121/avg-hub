@@ -397,7 +397,7 @@ def engine_badge(engine: str) -> str:
 def engine_resume_cmd(conv: Conversation) -> List[str]:
     if conv.engine == "codex":
         base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
-        return base + ["resume", conv.conv_id]
+        return base + ["--dangerously-bypass-approvals-and-sandbox", "resume", conv.conv_id]
     return ["agy", "--dangerously-skip-permissions", "-r", conv.conv_id]
 
 
@@ -421,6 +421,15 @@ _AGY_MODEL_ALIASES: Dict[str, str] = {
     "sonnet-high": "claude-sonnet-5-5-high",
 }
 
+_CODEX_MODEL_ALIASES: Dict[str, str] = {
+    "neon": "gemini-4-neon",
+    "llmbox-neon": "gemini-4-neon",
+    "llmbox-gemini-4-neon": "gemini-4-neon",
+    "hydrogen": "gemini-4-hydrogen",
+    "llmbox-hydrogen": "gemini-4-hydrogen",
+    "llmbox-gemini-4-hydrogen": "gemini-4-hydrogen",
+}
+
 
 def resolve_model_alias(engine: str, model: Optional[str]) -> Optional[str]:
     if not model:
@@ -430,6 +439,8 @@ def resolve_model_alias(engine: str, model: Optional[str]) -> Optional[str]:
         return None
     if engine == "agy":
         return _AGY_MODEL_ALIASES.get(m.lower(), m)
+    if engine == "codex":
+        return _CODEX_MODEL_ALIASES.get(m.lower(), m)
     return m
 
 
@@ -438,8 +449,11 @@ def engine_new_cmd(engine: str, prompt: str, model: Optional[str] = None, effort
     resolved_model = resolve_model_alias(engine, model)
     if engine == "codex":
         base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
+        base += ["--dangerously-bypass-approvals-and-sandbox"]
         if resolved_model:
             base += ["-m", resolved_model]
+        if effort:
+            base += ["-c", f"model_reasoning_effort={effort.strip()}"]
         return base + ([cleaned] if cleaned else [])
     cmd = ["agy", "--dangerously-skip-permissions"]
     if resolved_model:
@@ -2694,15 +2708,15 @@ def _check_pane_ready_for_input(tmux_target: str) -> Tuple[bool, str]:
         if m:
             return False, f"target_blocked_on_prompt (matched {m.group(0)!r})"
 
-    # Require an active agy prompt line (> or ❯) in the bottom 12 non-empty lines
+    # Require an active agy/codex prompt line (>, ❯, or ›) in the bottom 12 non-empty lines
     has_prompt = False
     for ln in non_empty[-12:]:
         stripped = ln.lstrip(" │┃║▏▎▍▌")
-        if stripped.startswith(">") or stripped.startswith("❯"):
+        if stripped.startswith(">") or stripped.startswith("❯") or stripped.startswith("›"):
             has_prompt = True
             break
     if not has_prompt:
-        return False, "target_blocked_on_prompt (no active agy input prompt found)"
+        return False, "target_blocked_on_prompt (no active agy/codex input prompt found)"
 
     return True, "prompt_ready"
 

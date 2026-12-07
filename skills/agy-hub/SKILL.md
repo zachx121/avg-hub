@@ -2,12 +2,20 @@
 name: agy-hub
 description: >-
   使用 agy-hub 在多个并行运行的 Antigravity (agy) / Codex 对话及常驻飞书信使 Abox信使(Agy) 之间发现彼此、互发消息、拉起独立新对话或更新 agy-hub 本身。
+  注意：若当前是 Claude Code (cc) 对话，找 cc 对话或 cc 信使（飞书信使 / Abox信使(cc)）默认先用 cc 自带的 ListAgents + SendMessage，不走本 skill；只有目标是 agy / codex 对话或 Abox信使(Agy) 时才用 agy-hub。
   当用户要求「查一下当前在线的其他对话」「给某个对话或信使发消息 / 通知另一个对话 / 问一下 xxx 对话的进展」「让信使/新开一个 Neon/Carbon/Opus/Codex 独立对话去做某件事」「更新 agy-hub」，或当前对话收到 `【来自 <标题> (<short_id>)】` 格式的跨对话来信需要回复时触发。
 ---
 
 # agy-hub 多会话协作与管理
 
 通过 `agy-hub` CLI 与本机其他在线 `agy` / `codex` 对话及常驻 `Abox信使(Agy)` 协作。
+
+## 0. Claude Code 对话先查 cc 自己的会话列表
+
+`agy-hub list` **只列 agy / codex 对话和 Abox信使(Agy)，不含 Claude Code 会话**。若当前是 Claude Code 对话：
+
+- 用户说「cc 信使」「信使」（未特指 Agy）或要找某个 cc 会话 → 先用 cc 自带的 `ListAgents` 列会话，用 `SendMessage` 发消息（cc 信使在列表里叫「飞书信使」，即 Abox信使(cc)）。
+- 只有目标明确是 agy / codex 对话或 `Abox信使(Agy)`，或 `ListAgents` 里找不到目标时，才用下面的 `agy-hub` 命令。
 
 ## 1. 查看在线会话
 

@@ -297,6 +297,16 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 }
 .sess-item.pick-focus .pick-hint { display: inline; }
 .sess-item.pick-focus .si-time { display: none; }
+.sess-item.preparing {
+  opacity: .52;
+  pointer-events: none;
+  cursor: default;
+  background: var(--surface);
+  border: 1px dashed var(--line2);
+  position: relative;
+}
+.sess-item.preparing .si-sub { color: var(--acc); }
+.sess-item.preparing .st-dot { background: var(--acc); animation: pulse 1.3s infinite; }
 
 .si-row1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .st-dot {
@@ -1345,6 +1355,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     activity: { busy: false, label: '' },
     attachments: [],
     pendingSends: {}, // convId -> [{id, text, ts, busyWhenSent}]
+    launchingSessions: [], // [{tempId, engine, title, updated_at}]
     stepsHideTimer: null,
     newEngine: 'agy',
     newModel: 'neon',
@@ -1552,15 +1563,52 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       return true;
     });
 
+    const isWorking = s => Boolean(
+      s.has_tmux ||
+      s.status === 'working' ||
+      s.status === 'STARTING' ||
+      s.status === 'CASCADE_RUN_STATUS_RUNNING' ||
+      s.conv_id.startsWith('pending-')
+    );
     const byRecent = (a, b) => (b.updated_at || 0) - (a.updated_at || 0);
     const pinned = list.filter(s => s.pinned).sort(byRecent);
-    const working = list.filter(s => !s.pinned && s.status === 'working').sort(byRecent);
-    const completed = list.filter(s => !s.pinned && s.status !== 'working').sort(byRecent);
+    const preparingItems = state.launchingSessions
+      .filter(p => state.engineFilter === 'all' || p.engine === state.engineFilter)
+      .map(p => ({
+        conv_id: p.tempId,
+        short_id: '...',
+        engine: p.engine,
+        title: p.title,
+        summary: '正在启动会话，准备中…',
+        status: 'STARTING',
+        pinned: false,
+        is_resident: false,
+        has_tmux: true,
+        updated_at: p.updated_at,
+        _preparing: true,
+      }));
+    const working = [...preparingItems, ...list.filter(s => !s.pinned && isWorking(s)).sort(byRecent)];
+    const completed = list.filter(s => !s.pinned && !isWorking(s)).sort(byRecent);
 
     const renderItems = arr => arr.map(s => {
+      if (s._preparing) {
+        const badge = s.engine === 'codex' ? '<span class="badge">CDX</span>' : '<span class="badge">AGY</span>';
+        return `
+          <div class="sess-item preparing" aria-disabled="true">
+            <div class="si-row1">
+              <span class="st-dot working"></span>
+              <span class="si-title">${esc(s.title)}</span>
+              <span class="si-time">准备中</span>
+            </div>
+            <div class="si-row2">
+              ${badge}
+              <span class="si-sub">${esc(s.summary)}</span>
+            </div>
+          </div>`;
+      }
       const active = s.conv_id === state.selectedId ? ' active' : '';
       const picked = s.conv_id === state.pickId ? ' pick-focus' : '';
-      const dotCls = s.is_resident ? 'bot' : (s.status === 'working' ? 'working' : '');
+      const dotCls = s.is_resident ? 'bot' : (isWorking(s) ? 'working' : '');
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge">CDX</span>' : '<span class="badge">AGY</span>');
       const sub = s.is_resident ? (s.resident_state || 'headless') : (s.summary || s.short_id);
@@ -2638,7 +2686,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   };
 
   function visibleSessionIds() {
-    return $$('#sessList .sess-item').map(el => el.dataset.id).filter(Boolean);
+    return $$('#sessList .sess-item:not(.preparing)').map(el => el.dataset.id).filter(Boolean);
   }
   function setPickId(id, scrollInto = true) {
     state.pickId = id || null;
@@ -2930,34 +2978,43 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#cancelNewBtn').onclick = closeNewModal;
   $('#newModal').addEventListener('click', e => { if (e.target === $('#newModal')) closeNewModal(); });
 
-  $('#createSessBtn').onclick = async () => {
-    const btn = $('#createSessBtn');
-    btn.disabled = true;
-    btn.textContent = '启动中…';
-    try {
-      const res = await api('api/sessions/new', {
-        method: 'POST',
-        body: JSON.stringify({
-          engine: state.newEngine,
-          model: state.newModel,
-          effort: state.newEffort,
-          title: $('#newTitle').value.trim(),
-          cwd: $('#newCwd').value.trim(),
-          prompt: $('#newPrompt').value.trim(),
-        }),
-      });
-      closeNewModal();
-      $('#newTitle').value = '';
-      $('#newPrompt').value = '';
-      toast('新对话已启动');
+  $('#createSessBtn').onclick = () => {
+    const engine = state.newEngine;
+    const model = state.newModel;
+    const effort = state.newEffort;
+    const title = $('#newTitle').value.trim();
+    const cwd = $('#newCwd').value.trim();
+    const prompt = $('#newPrompt').value.trim();
+
+    const tempId = 'launching-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+    const modelObj = ((state.meta?.models?.[engine]) || []).find(m => m.id === model);
+    const placeholderTitle = title || (prompt ? prompt.slice(0, 24) : (modelObj?.label || (engine === 'codex' ? '新 Codex 对话' : '新 AGY 对话')));
+
+    // Immediately close modal, show translucent non-clickable preparing card under Working, and reveal drawer on mobile
+    closeNewModal();
+    $('#newTitle').value = '';
+    $('#newPrompt').value = '';
+    state.launchingSessions.unshift({
+      tempId,
+      engine,
+      title: placeholderTitle,
+      updated_at: Date.now() / 1000,
+    });
+    renderSessions();
+    if (NARROW.matches) openDrawer();
+
+    // Launch asynchronously in the background; remove placeholder once ready
+    api('api/sessions/new', {
+      method: 'POST',
+      body: JSON.stringify({ engine, model, effort, title, cwd, prompt }),
+    }).then(async () => {
+      state.launchingSessions = state.launchingSessions.filter(p => p.tempId !== tempId);
       await loadSessions();
-      if (res.session?.conv_id) selectSession(res.session.conv_id, 'chat');
-    } catch (e) {
+    }).catch(e => {
+      state.launchingSessions = state.launchingSessions.filter(p => p.tempId !== tempId);
+      renderSessions();
       toast('创建失败: ' + e.message, true);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = '创建并进入';
-    }
+    });
   };
 
   // --- Bootstrap ---

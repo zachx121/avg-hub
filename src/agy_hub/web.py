@@ -1292,7 +1292,14 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             for c in convs:
                 if not show_arch and c.archived and not c.resident_info:
                     continue
-                if not show_arch and c.step_count == 0 and c.status != "working" and not c.resident_info and not c.pinned:
+                if (
+                    not show_arch
+                    and c.step_count == 0
+                    and not c.tmux_window_id
+                    and c.status not in ("working", "STARTING", "CASCADE_RUN_STATUS_RUNNING")
+                    and not c.resident_info
+                    and not c.pinned
+                ):
                     continue
                 if not all_ws and not c.resident_info and c.workspace:
                     if os.path.normpath(c.workspace) != cwd_norm:

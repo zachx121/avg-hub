@@ -577,6 +577,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   font-variant-numeric: tabular-nums;
 }
 .msg.user .msg-meta { justify-content: flex-end; padding-right: 4px; }
+.msg.user.queued .msg-user-bubble {
+  opacity: .78;
+  border-style: dashed;
+  border-color: var(--acc);
+}
+.queued-tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: var(--acc); font-weight: 500;
+}
+.queued-tag i {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--acc); display: inline-block;
+  animation: wbounce 1.2s infinite ease-in-out;
+}
 
 /* Live working / busy indicator at bottom of chat stream */
 .working-pill {
@@ -1263,6 +1277,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     currentCtx: null,
     activity: { busy: false, label: '' },
     attachments: [],
+    pendingSends: {}, // convId -> [{id, text, ts, busyWhenSent}]
     stepsHideTimer: null,
     newEngine: 'agy',
     newModel: 'neon',
@@ -1774,7 +1789,19 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         updateHeader();
       }
       const msgs = data.messages || [];
-      const sig = msgs.length + ':' + (msgs.length ? `${msgs[msgs.length - 1].id}:${msgs[msgs.length - 1].text.length}:${msgs[msgs.length - 1].tools.length}` : 'empty');
+      // Reconcile optimistic pending/queued sends against server-persisted user messages
+      const qList = state.pendingSends[id] || [];
+      if (qList.length) {
+        const recentUserTexts = msgs.slice(-12).filter(m => m.role === 'user').map(m => m.text.trim());
+        const nowMs = Date.now();
+        state.pendingSends[id] = qList.filter(p => {
+          if (nowMs - p.ts > 120000) return false;
+          const needle = p.text.trim().slice(0, 60);
+          return !recentUserTexts.some(t => t === p.text.trim() || (needle.length >= 4 && t.includes(needle)));
+        });
+      }
+      const activeQueued = state.pendingSends[id] || [];
+      const sig = msgs.length + ':' + activeQueued.length + ':' + (msgs.length ? `${msgs[msgs.length - 1].id}:${msgs[msgs.length - 1].text.length}:${msgs[msgs.length - 1].tools.length}` : 'empty');
       if (sig === state.lastMsgSig && !forceScroll) {
         renderPromptCard(data.pending_prompt || null);
         return;
@@ -1785,10 +1812,16 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const sc = $('#chatScroll');
       const stick = forceScroll || isNearBottom(sc);
 
-      if (!msgs.length) {
+      if (!msgs.length && !activeQueued.length) {
         $('#chatInner').innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">暂无可展示的对话记录。你可以直接在下方发消息，或切到「终端」查看实时输出。</div>`;
         return;
       }
+
+      const queuedHtml = activeQueued.map(p => {
+        const tStr = fmtMsgTime(new Date(p.ts).toISOString());
+        const statusTxt = (state.activity.busy || p.busyWhenSent) ? '排队中，等待当前步骤完成' : '已发送，等待处理';
+        return `<div class="msg user queued"><div class="msg-user-bubble">${esc(p.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
+      }).join('');
 
       $('#chatInner').innerHTML = msgs.map(m => {
         const tStr = fmtMsgTime(m.ts);
@@ -1811,7 +1844,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         const metaParts = [m.model, tStr].filter(Boolean);
         const metaHtml = metaParts.length ? `<div class="msg-meta"><span>${esc(metaParts.join(' · '))}</span></div>` : '';
         return `<div class="msg assistant"><div class="msg-asst-wrap">${traceHtml}${bodyHtml}${metaHtml}</div></div>`;
-      }).join('');
+      }).join('') + queuedHtml;
 
       if (stick) {
         sc.scrollTop = sc.scrollHeight;
@@ -2119,8 +2152,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       state.attachments = [];
       renderAttachments();
       if (MOBILE.matches) ta.blur();
-      toast(msg.startsWith('!') ? '已注入对话执行 Shell 命令' : (msg.startsWith('/') ? '已发送指令 ' + msg.split(' ')[0] : '已发送'));
-      setTimeout(() => { loadMessages(true); loadSessions(); }, 700);
+      // Optimistically render queued/pending user message immediately so it never "vanishes"
+      if (!msg.startsWith('/')) {
+        if (!state.pendingSends[s.conv_id]) state.pendingSends[s.conv_id] = [];
+        state.pendingSends[s.conv_id].push({
+          id: 'q-' + Date.now(),
+          text: msg,
+          ts: Date.now(),
+          busyWhenSent: state.activity.busy,
+        });
+        state.lastMsgSig = '';
+        loadMessages(true);
+      }
+      toast(msg.startsWith('!') ? '已注入对话执行 Shell 命令' : (msg.startsWith('/') ? '已发送指令 ' + msg.split(' ')[0] : (state.activity.busy ? '已加入排队，等待当前步骤完成' : '已发送')));
+      setTimeout(() => { loadMessages(false); loadSessions(); }, 700);
     } catch (e) {
       toast('发送失败: ' + e.message, true);
     } finally {

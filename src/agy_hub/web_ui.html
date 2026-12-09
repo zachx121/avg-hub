@@ -2780,13 +2780,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     } catch {}
     await Promise.all([loadSessions(), loadQuota()]);
 
+    // Restore from hash #<id>/<mode> only if it matches a real conversation
     const h = location.hash.replace(/^#/, '');
     if (h) {
       const [hid, hmode] = h.split('/');
       const found = state.sessions.find(s => s.conv_id === hid || s.short_id === hid);
       if (found) selectSession(found.conv_id, hmode === 'term' ? 'term' : 'chat');
-    } else if (state.sessions.length) {
-      selectSession(state.sessions[0].conv_id, 'chat');
     }
 
     setInterval(loadSessions, 4000);

@@ -473,6 +473,141 @@ def _ensure_conv_tmux_window(conv: _hub.Conversation, session: str) -> Optional[
     return None
 
 
+def _send_keys_literal_command(win_id: str, text: str) -> Tuple[bool, Dict[str, Any]]:
+    """Type a slash (/...) or bang (!...) command literally into tmux so agy/codex TUI parses it natively."""
+    ready, reason = _hub._check_pane_ready_for_input(win_id)
+    if not ready:
+        return False, {"ok": False, "error": "target_not_ready", "detail": reason}
+    try:
+        subprocess.run(
+            ["tmux", "send-keys", "-t", win_id, "-l", text],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            timeout=3.0,
+            check=True,
+        )
+        time.sleep(0.14)
+        subprocess.run(
+            ["tmux", "send-keys", "-t", win_id, "Enter"],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            timeout=3.0,
+            check=True,
+        )
+        return True, {"ok": True, "mode": "tmux-literal", "sent": text}
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        return False, {"ok": False, "error": "send_keys_failed", "detail": str(e)}
+
+
+def _detect_interactive_prompt(win_id: str) -> Optional[Dict[str, Any]]:
+    """Inspect bottom 24 lines of tmux pane to detect ask_question or permission approval menus."""
+    if not win_id:
+        return None
+    try:
+        captured = subprocess.check_output(
+            ["tmux", "capture-pane", "-p", "-t", win_id, "-S", "-24"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.2,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return None
+
+    raw_lines = [ln.rstrip() for ln in captured.splitlines()]
+    non_empty = [ln for ln in raw_lines if ln.strip()]
+    if not non_empty:
+        return None
+    tail = non_empty[-18:]
+    tail_text = "\n".join(tail)
+
+    # Check if pane has a normal idle input prompt without any approval/choice menu
+    is_blocked = any(pat.search(tail_text) for pat in _hub._BLOCKED_PROMPT_PATTERNS)
+    option_re = re.compile(r"^\s*(?:[›❯>●○*]\s*)?(\d+)\.\s+(.+)$")
+    options: List[Dict[str, Any]] = []
+    first_opt_idx = -1
+    for idx, ln in enumerate(tail):
+        m = option_re.match(ln)
+        if m:
+            num = int(m.group(1))
+            lbl = m.group(2).strip()
+            if lbl and 1 <= num <= 12:
+                if first_opt_idx < 0:
+                    first_opt_idx = idx
+                low_lbl = lbl.lower()
+                is_other = low_lbl.startswith("other") or "自定义" in lbl or "其他" in lbl
+                options.append({"index": num, "label": lbl, "is_other": is_other})
+
+    # Detect ask_question / selection menu (needs >=2 numbered options AND navigation hint or blocked state)
+    has_nav_hint = bool(re.search(r"enter\s+to\s+select|use\s+arrow|↑/↓|navigate|select\s+all|approve|allow|deny|permission", tail_text, re.I))
+    if len(options) >= 2 and (is_blocked or has_nav_hint):
+        # Extract question title from non-empty lines just above first option
+        title_lines: List[str] = []
+        if first_opt_idx > 0:
+            for ln in reversed(tail[:first_opt_idx]):
+                s = ln.strip()
+                if not s or set(s) <= set("─━═-_=·•│ "):
+                    if title_lines:
+                        break
+                    continue
+                title_lines.append(s)
+                if len(title_lines) >= 3:
+                    break
+        title = " ".join(reversed(title_lines)).strip() or "需要你的确认或选择"
+        kind = "approval" if is_blocked and re.search(r"allow|deny|approve|permission|confirm", tail_text, re.I) else "choice"
+        return {
+            "kind": kind,
+            "title": title[:240],
+            "options": options,
+            "raw_tail": "\n".join(tail[-10:]),
+        }
+
+    # Detect simple Y/N approval prompt without numbered options
+    if is_blocked:
+        return {
+            "kind": "approval",
+            "title": tail[-2] if len(tail) >= 2 else tail[-1],
+            "options": [
+                {"index": 1, "label": "允许 / 确认 (y)", "key": "y", "is_other": False},
+                {"index": 2, "label": "拒绝 / 取消 (n)", "key": "n", "is_other": False},
+            ],
+            "raw_tail": "\n".join(tail[-8:]),
+        }
+    return None
+
+
+def _reply_interactive_prompt(win_id: str, option_index: Optional[int], custom_text: str, raw_key: str = "") -> Tuple[bool, Dict[str, Any]]:
+    """Submit a selection or custom text answer to an active TUI choice/approval prompt."""
+    if not win_id:
+        return False, {"ok": False, "error": "no_active_terminal"}
+    try:
+        if raw_key in ("y", "n", "Escape"):
+            subprocess.run(["tmux", "send-keys", "-t", win_id, raw_key], stderr=subprocess.DEVNULL, timeout=2.0)
+            if raw_key in ("y", "n"):
+                time.sleep(0.08)
+                subprocess.run(["tmux", "send-keys", "-t", win_id, "Enter"], stderr=subprocess.DEVNULL, timeout=2.0)
+            return True, {"ok": True}
+
+        if option_index is not None and option_index >= 1:
+            # Type the option number directly (supported by agy/codex numbered menus)
+            subprocess.run(["tmux", "send-keys", "-t", win_id, "-l", str(option_index)], stderr=subprocess.DEVNULL, timeout=2.0)
+            time.sleep(0.12)
+            if custom_text:
+                subprocess.run(["tmux", "send-keys", "-t", win_id, "-l", custom_text], stderr=subprocess.DEVNULL, timeout=2.0)
+                time.sleep(0.1)
+            subprocess.run(["tmux", "send-keys", "-t", win_id, "Enter"], stderr=subprocess.DEVNULL, timeout=2.0)
+            return True, {"ok": True}
+
+        if custom_text:
+            subprocess.run(["tmux", "send-keys", "-t", win_id, "-l", custom_text], stderr=subprocess.DEVNULL, timeout=2.0)
+            time.sleep(0.1)
+            subprocess.run(["tmux", "send-keys", "-t", win_id, "Enter"], stderr=subprocess.DEVNULL, timeout=2.0)
+            return True, {"ok": True}
+
+        return False, {"ok": False, "error": "empty_reply"}
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        return False, {"ok": False, "error": "prompt_reply_failed", "detail": str(e)}
+
+
 def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[bool, Dict[str, Any]]:
     text = message.strip()
     if not text:
@@ -514,6 +649,11 @@ def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[
             if ready:
                 break
             time.sleep(0.35)
+
+    # Single-line slash (/...) or bang (!...) commands must be typed literally (not bracketed-pasted)
+    # so agy/codex TUI triggers native slash command / shell execution inside the conversation context.
+    if "\n" not in text and (text.startswith("/") or text.startswith("!")):
+        return _send_keys_literal_command(win_id, text)
 
     # Deliver using agy-hub send --raw --stdin so user sees their exact prompt (no cross-agent envelope)
     hub_script = str(_THIS_DIR / "hub.py")
@@ -936,11 +1076,15 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 msgs, total = parse_codex_messages(conv.conv_id, limit=limit)
             else:
                 msgs, total = parse_agy_messages(conv.conv_id, limit=limit)
+            pending_prompt = None
+            if not conv.resident_info and conv.tmux_window_id:
+                pending_prompt = _detect_interactive_prompt(conv.tmux_window_id)
             self._send_json({
                 "ok": True,
                 "session": _serialize_conv(conv),
                 "messages": msgs,
                 "total": total,
+                "pending_prompt": pending_prompt,
             })
             return
 
@@ -1023,7 +1167,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             })
             return
 
-        m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|rename|pin|archive|ensure-tmux|keys)", path)
+        m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|rename|pin|archive|ensure-tmux|keys|prompt-reply)", path)
         if m_act:
             conv_id = urllib.parse.unquote(m_act.group(1))
             action = m_act.group(2)
@@ -1074,6 +1218,21 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         stdout=subprocess.DEVNULL,
                     )
                 self._send_json({"ok": ok, "archived": archived})
+                return
+
+            if action == "prompt-reply":
+                if conv.resident_info or not conv.tmux_window_id:
+                    self._send_json({"ok": False, "error": "no_active_terminal"}, status=400)
+                    return
+                opt_idx = body.get("option_index")
+                opt_int = int(opt_idx) if opt_idx is not None and str(opt_idx).isdigit() else None
+                ok, res = _reply_interactive_prompt(
+                    conv.tmux_window_id,
+                    opt_int,
+                    str(body.get("custom_text") or "").strip(),
+                    str(body.get("key") or "").strip(),
+                )
+                self._send_json(res, status=200 if ok else 400)
                 return
 
             if action == "keys":

@@ -573,6 +573,70 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 }
 .jump-btn.show { display: inline-flex; }
 
+/* Slash command autocomplete popover above composer */
+.slash-menu {
+  max-width: 820px; margin: 0 auto 8px;
+  background: var(--surface); border: 1px solid var(--line2);
+  border-radius: 11px; box-shadow: var(--shadow);
+  padding: 5px; display: none; flex-direction: column; gap: 2px;
+  max-height: 240px; overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+.slash-menu.open { display: flex; }
+.slash-item {
+  width: 100%; text-align: left;
+  padding: 7px 10px; border-radius: 7px;
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  font-size: 13px;
+}
+.slash-item:hover, .slash-item:active { background: var(--hover); }
+.slash-cmd { font-family: var(--mono); font-weight: 600; color: var(--acc); flex-shrink: 0; }
+.slash-desc { font-size: 12px; color: var(--ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Interactive approval / choice prompt card above composer */
+.prompt-card {
+  max-width: 820px; margin: 0 auto 8px;
+  background: var(--surface); border: 1px solid var(--acc);
+  border-radius: 12px; box-shadow: var(--shadow);
+  padding: 12px 14px;
+  display: none; flex-direction: column; gap: 10px;
+}
+.prompt-card.open { display: flex; }
+.pc-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.pc-badge {
+  font-size: 11px; font-weight: 600; color: var(--acc);
+  background: var(--acc-soft); padding: 2px 7px; border-radius: 5px;
+}
+.pc-term-link { font-size: 11.5px; color: var(--ink2); padding: 2px 6px; border-radius: 5px; }
+.pc-term-link:hover { background: var(--hover); color: var(--ink); }
+.pc-title { font-size: 13.5px; font-weight: 550; color: var(--ink); line-height: 1.45; }
+.pc-opts { display: flex; flex-direction: column; gap: 6px; }
+.pc-opt {
+  width: 100%; text-align: left;
+  padding: 8px 11px; border-radius: 8px;
+  border: 1px solid var(--line2); background: var(--bg);
+  font-size: 13px; color: var(--ink);
+  display: flex; align-items: center; gap: 8px;
+  transition: border-color .15s, background .15s;
+}
+.pc-opt:hover, .pc-opt:active { border-color: var(--acc); background: var(--acc-soft); }
+.pc-num {
+  width: 20px; height: 20px; border-radius: 5px; flex-shrink: 0;
+  background: var(--surface2); color: var(--ink2);
+  font-family: var(--mono); font-size: 11px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.pc-custom {
+  display: flex; gap: 6px; align-items: center;
+}
+.pc-custom input {
+  flex: 1 1 auto; height: 34px; padding: 0 10px;
+  border-radius: 8px; border: 1px solid var(--line2);
+  background: var(--bg); font-size: 13.5px; outline: none;
+}
+.pc-custom input:focus { border-color: var(--acc); }
+
 /* Chat Composer */
 .composer-wrap {
   flex-shrink: 0;
@@ -750,8 +814,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   .md { font-size: 14.5px; line-height: 1.65; }
   .md pre code { font-size: 12px; padding: 10px 11px; }
 
-  /* 16px input font prevents iOS Safari auto-zoom on focus */
-  .composer-wrap { padding: 8px 10px max(10px, env(safe-area-inset-bottom)); }
+  /* 16px input font prevents iOS Safari auto-zoom on focus; tight bottom padding sits flush above home indicator */
+  .composer-wrap { padding: 6px 10px 6px; }
+  .pc-custom input { font-size: 16px; height: 38px; }
   .composer {
     flex-direction: row; align-items: flex-end; gap: 8px;
     padding: 7px 7px 7px 12px; border-radius: 16px;
@@ -887,8 +952,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       </div>
       <button class="jump-btn" id="jumpBtn">↓ 回到最新</button>
       <div class="composer-wrap">
+        <div class="prompt-card" id="promptCard"></div>
+        <div class="slash-menu" id="slashMenu"></div>
         <div class="composer">
-          <textarea id="msgInput" rows="1" placeholder="输入消息发送给当前对话…"></textarea>
+          <textarea id="msgInput" rows="1" placeholder="输入消息、/指令 或 !命令…"></textarea>
           <div class="composer-foot">
             <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行</span>
             <button class="send-btn" id="sendBtn">发送</button>
@@ -1028,6 +1095,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     allWorkspaces: localStorage.getItem('agyhub.allWs') !== '0',
     search: '',
     lastMsgSig: '',
+    lastPromptSig: '',
+    pendingPrompt: null,
     newEngine: 'agy',
     newModel: 'neon',
     newEffort: 'medium',
@@ -1430,8 +1499,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       if (state.selectedId !== id) return;
       const msgs = data.messages || [];
       const sig = msgs.length + ':' + (msgs.length ? `${msgs[msgs.length - 1].id}:${msgs[msgs.length - 1].text.length}:${msgs[msgs.length - 1].tools.length}` : 'empty');
-      if (sig === state.lastMsgSig && !forceScroll) return;
+      if (sig === state.lastMsgSig && !forceScroll) {
+        renderPromptCard(data.pending_prompt || null);
+        return;
+      }
       state.lastMsgSig = sig;
+      renderPromptCard(data.pending_prompt || null);
 
       const sc = $('#chatScroll');
       const stick = forceScroll || isNearBottom(sc);
@@ -1485,12 +1558,148 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     setTimeout(() => btn.textContent = '复制', 1200);
   });
 
+  // --- Slash command autocomplete & Interactive Prompt Card ---
+  const SLASH_COMMANDS = [
+    { cmd: '/compact', desc: '压缩当前对话上下文', immediate: true },
+    { cmd: '/usage', desc: '查询账户额度并刷新状态栏', immediate: true },
+    { cmd: '/plan', desc: '复杂任务先分步规划再执行', immediate: false },
+    { cmd: '/goal', desc: '长程自主目标模式（彻底完成再停）', immediate: false },
+    { cmd: '/grill-me', desc: '通过互动访谈对齐设计决策', immediate: false },
+    { cmd: '/boost', desc: '深度思考、多视角与严格验证', immediate: false },
+    { cmd: '/teamwork', desc: '多 Agent 协作完成大任务', immediate: false },
+    { cmd: '/learn', desc: '把本次经验沉淀为 skill / rule', immediate: false },
+    { cmd: '/model', desc: '在终端模式打开模型切换菜单', openTerm: true },
+    { cmd: '/effort', desc: '在终端模式切换思考深度', openTerm: true },
+  ];
+
+  function updateSlashMenu() {
+    const val = $('#msgInput').value;
+    const menu = $('#slashMenu');
+    const s = currentSession();
+    if (!s || s.is_resident || !val.startsWith('/') || val.includes('\n') || val.includes(' ')) {
+      menu.classList.remove('open');
+      return;
+    }
+    const q = val.toLowerCase();
+    const hits = SLASH_COMMANDS.filter(x => x.cmd.startsWith(q) || x.desc.toLowerCase().includes(q.slice(1)));
+    if (!hits.length) { menu.classList.remove('open'); return; }
+    menu.innerHTML = hits.map(x => `
+      <button type="button" class="slash-item" data-scmd="${esc(x.cmd)}" data-imm="${x.immediate ? 1 : 0}" data-term="${x.openTerm ? 1 : 0}">
+        <span class="slash-cmd">${esc(x.cmd)}</span>
+        <span class="slash-desc">${esc(x.desc)}</span>
+      </button>`).join('');
+    menu.classList.add('open');
+  }
+
+  $('#slashMenu').addEventListener('click', async e => {
+    const btn = e.target.closest('.slash-item');
+    if (!btn) return;
+    const cmd = btn.dataset.scmd;
+    const openTerm = btn.dataset.term === '1';
+    const imm = btn.dataset.imm === '1';
+    $('#slashMenu').classList.remove('open');
+    if (openTerm) {
+      $('#msgInput').value = '';
+      const s = currentSession();
+      if (s && !s.is_resident) {
+        setMode('term');
+        setTimeout(() => {
+          api(`api/sessions/${encodeURIComponent(s.conv_id)}/send`, {
+            method: 'POST', body: JSON.stringify({ message: cmd }),
+          }).catch(() => {});
+        }, 450);
+      }
+      return;
+    }
+    $('#msgInput').value = imm ? cmd : (cmd + ' ');
+    $('#msgInput').focus();
+    if (imm) sendMessage();
+  });
+
+  function renderPromptCard(pp) {
+    const card = $('#promptCard');
+    const sig = pp ? JSON.stringify([pp.kind, pp.title, (pp.options || []).map(o => o.label)]) : '';
+    if (sig === state.lastPromptSig) return;
+    state.lastPromptSig = sig;
+    state.pendingPrompt = pp;
+    if (!pp) {
+      card.classList.remove('open');
+      card.innerHTML = '';
+      return;
+    }
+    const badge = pp.kind === 'approval' ? '权限确认' : '需要选择';
+    const opts = pp.options || [];
+    const otherOpt = opts.find(o => o.is_other);
+    card.innerHTML = `
+      <div class="pc-hdr">
+        <span class="pc-badge">${badge}</span>
+        <button type="button" class="pc-term-link" id="pcGoTerm">切到终端处理 →</button>
+      </div>
+      <div class="pc-title">${esc(pp.title)}</div>
+      <div class="pc-opts">
+        ${opts.filter(o => !o.is_other).map(o => `
+          <button type="button" class="pc-opt" data-pidx="${o.index}" data-pkey="${esc(o.key || '')}">
+            <span class="pc-num">${o.index}</span>
+            <span>${esc(o.label)}</span>
+          </button>`).join('')}
+      </div>
+      ${otherOpt ? `
+      <div class="pc-custom">
+        <input id="pcCustomInput" type="text" placeholder="或输入其他回复…">
+        <button type="button" class="btn-primary" id="pcCustomSend" data-pidx="${otherOpt.index}">提交</button>
+      </div>` : ''}
+    `;
+    card.classList.add('open');
+  }
+
+  $('#promptCard').addEventListener('click', async e => {
+    const s = currentSession();
+    if (!s) return;
+    if (e.target.closest('#pcGoTerm')) { setMode('term'); return; }
+    const optBtn = e.target.closest('.pc-opt');
+    if (optBtn) {
+      optBtn.disabled = true;
+      try {
+        await api(`api/sessions/${encodeURIComponent(s.conv_id)}/prompt-reply`, {
+          method: 'POST',
+          body: JSON.stringify({ option_index: Number(optBtn.dataset.pidx), key: optBtn.dataset.pkey || '' }),
+        });
+        toast('已提交选择');
+        renderPromptCard(null);
+        setTimeout(() => loadMessages(true), 600);
+      } catch (err) {
+        toast('提交失败: ' + err.message, true);
+        optBtn.disabled = false;
+      }
+      return;
+    }
+    const custBtn = e.target.closest('#pcCustomSend');
+    if (custBtn) {
+      const txt = ($('#pcCustomInput')?.value || '').trim();
+      if (!txt) return;
+      custBtn.disabled = true;
+      try {
+        await api(`api/sessions/${encodeURIComponent(s.conv_id)}/prompt-reply`, {
+          method: 'POST',
+          body: JSON.stringify({ option_index: Number(custBtn.dataset.pidx), custom_text: txt }),
+        });
+        toast('已提交自定义回复');
+        renderPromptCard(null);
+        setTimeout(() => loadMessages(true), 600);
+      } catch (err) {
+        toast('提交失败: ' + err.message, true);
+        custBtn.disabled = false;
+      }
+    }
+  });
+
   // --- Send message ---
   async function sendMessage() {
     const s = currentSession();
     const ta = $('#msgInput');
     const msg = ta.value.trim();
     if (!s || !msg) return;
+    $('#slashMenu').classList.remove('open');
     $('#sendBtn').disabled = true;
     $('#sendBtn').textContent = '发送中';
     try {
@@ -1501,8 +1710,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       ta.value = '';
       ta.style.height = 'auto';
       if (MOBILE.matches) ta.blur();
-      toast('已发送');
-      setTimeout(() => { loadMessages(true); loadSessions(); }, 600);
+      toast(msg.startsWith('!') ? '已注入对话执行 Shell 命令' : (msg.startsWith('/') ? '已发送指令 ' + msg.split(' ')[0] : '已发送'));
+      setTimeout(() => { loadMessages(true); loadSessions(); }, 700);
     } catch (e) {
       toast('发送失败: ' + e.message, true);
     } finally {
@@ -1515,6 +1724,14 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const ta = e.target;
     ta.style.height = 'auto';
     ta.style.height = Math.min(MOBILE.matches ? 120 : 160, ta.scrollHeight) + 'px';
+    updateSlashMenu();
+    if (ta.value.startsWith('!')) {
+      $('#compHint').textContent = 'Shell 模式：直接交给当前对话执行（输出进入对话上下文）';
+    } else if (ta.value.startsWith('/')) {
+      $('#compHint').textContent = 'Slash 指令：原生键入触发当前会话指令';
+    } else {
+      updateHeader();
+    }
   });
   $('#msgInput').addEventListener('keydown', e => {
     // On mobile touch keyboards, Enter inserts newline (tap Send button to submit); on desktop, Enter submits

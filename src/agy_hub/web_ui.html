@@ -114,6 +114,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   min-width: 0;
   overflow: hidden;
   z-index: 30;
+  padding-top: env(safe-area-inset-top);
 }
 
 .rail-top {
@@ -337,6 +338,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   display: flex; flex-direction: column;
   height: 100%; min-width: 0; overflow: hidden;
   background: var(--bg);
+  padding-top: env(safe-area-inset-top);
 }
 
 .stage-hdr {
@@ -749,7 +751,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   .md pre code { font-size: 12px; padding: 10px 11px; }
 
   /* 16px input font prevents iOS Safari auto-zoom on focus */
-  .composer-wrap { padding: 8px 10px 10px; }
+  .composer-wrap { padding: 8px 10px max(10px, env(safe-area-inset-bottom)); }
   .composer {
     flex-direction: row; align-items: flex-end; gap: 8px;
     padding: 7px 7px 7px 12px; border-radius: 16px;

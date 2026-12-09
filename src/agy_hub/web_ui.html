@@ -605,6 +605,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   content: ''; flex: 1 1 auto; height: 1px; background: var(--line);
 }
 .msg-sys-divider span { white-space: nowrap; }
+.load-older-bar {
+  display: flex; justify-content: center;
+  padding: 2px 0 6px;
+}
+.load-older-btn {
+  height: 28px; padding: 0 12px; border-radius: 99px;
+  border: 1px solid var(--line); background: var(--rail);
+  font-size: 11.5px; color: var(--ink2);
+  transition: border-color .15s, color .15s, background .15s;
+}
+.load-older-btn:hover, .load-older-btn:active {
+  border-color: var(--acc); color: var(--acc); background: var(--acc-soft);
+}
+.load-older-btn:disabled { opacity: .6; cursor: default; }
 .msg.user.queued .msg-user-bubble {
   opacity: .78;
   border-style: dashed;
@@ -1298,6 +1312,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   }
   window.addEventListener('resize', syncViewportHeight);
 
+  const MSG_PAGE_SIZE = 10;
   const state = {
     meta: null,
     sessions: [],
@@ -1308,6 +1323,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     completedOpen: false,
     pickId: null,
     search: '',
+    msgLimit: MSG_PAGE_SIZE,
+    msgTotal: 0,
+    renderedMsgCount: 0,
+    loadingOlder: false,
+    lastOlderLoadAt: 0,
+    sessionReadyAt: 0,
     lastMsgSig: '',
     lastPromptSig: '',
     lastStepsSig: '',
@@ -1736,6 +1757,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const changed = state.selectedId !== convId;
     state.selectedId = convId;
     if (changed) {
+      state.msgLimit = MSG_PAGE_SIZE;
+      state.msgTotal = 0;
+      state.renderedMsgCount = 0;
+      state.loadingOlder = false;
+      state.sessionReadyAt = Date.now() + 350;
       state.lastMsgSig = '';
       state.lastStepsSig = '';
       state.currentCtx = null;
@@ -1823,11 +1849,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
   }
 
-  async function loadMessages(forceScroll = false) {
+  async function loadMessages(forceScroll = false, preserveAnchor = false) {
     const id = state.selectedId;
     if (!id || state.mode !== 'chat') return;
     try {
-      const data = await api(`api/sessions/${encodeURIComponent(id)}/messages?limit=80`);
+      const data = await api(`api/sessions/${encodeURIComponent(id)}/messages?limit=${state.msgLimit}`);
       if (state.selectedId !== id) return;
       renderWorkingPill(data.activity || { busy: false, label: '' });
       renderSteps(data.steps || [], Number(data.steps_updated_at || 0), Number(data.now || 0));
@@ -1837,6 +1863,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         updateHeader();
       }
       const msgs = data.messages || [];
+      state.msgTotal = Number(data.total || msgs.length);
+      state.renderedMsgCount = msgs.length;
       // Reconcile optimistic pending/queued sends against server-persisted user messages
       const qList = state.pendingSends[id] || [];
       if (qList.length) {
@@ -1849,8 +1877,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         });
       }
       const activeQueued = state.pendingSends[id] || [];
-      const sig = msgs.length + ':' + activeQueued.length + ':' + (msgs.length ? `${msgs[msgs.length - 1].id}:${msgs[msgs.length - 1].text.length}:${msgs[msgs.length - 1].tools.length}` : 'empty');
-      if (sig === state.lastMsgSig && !forceScroll) {
+      const firstId = msgs.length ? msgs[0].id : 'empty';
+      const lastPart = msgs.length ? `${msgs[msgs.length - 1].id}:${msgs[msgs.length - 1].text.length}:${msgs[msgs.length - 1].tools.length}` : 'empty';
+      const sig = `${state.msgTotal}:${msgs.length}:${activeQueued.length}:${firstId}:${lastPart}:${state.loadingOlder ? 1 : 0}`;
+      if (sig === state.lastMsgSig && !forceScroll && !preserveAnchor) {
         renderPromptCard(data.pending_prompt || null);
         return;
       }
@@ -1858,12 +1888,19 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       renderPromptCard(data.pending_prompt || null);
 
       const sc = $('#chatScroll');
-      const stick = forceScroll || isNearBottom(sc);
+      const stick = !preserveAnchor && (forceScroll || isNearBottom(sc));
+      const prevScrollH = sc.scrollHeight;
+      const prevScrollTop = sc.scrollTop;
 
       if (!msgs.length && !activeQueued.length) {
         $('#chatInner').innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">暂无可展示的对话记录。你可以直接在下方发消息，或切到「终端」查看实时输出。</div>`;
         return;
       }
+
+      const remOlder = Math.max(0, state.msgTotal - msgs.length);
+      const olderBarHtml = remOlder > 0
+        ? `<div class="load-older-bar"><button type="button" class="load-older-btn" id="loadOlderBtn" ${state.loadingOlder ? 'disabled' : ''}>${state.loadingOlder ? '正在加载更早的消息…' : `↑ 下拉加载更早 ${Math.min(MSG_PAGE_SIZE, remOlder)} 条（还有 ${remOlder} 条）`}</button></div>`
+        : (state.msgTotal > MSG_PAGE_SIZE ? `<div class="msg-sys-divider"><span>已到对话最早消息</span></div>` : '');
 
       const queuedHtml = activeQueued.map(p => {
         const tStr = fmtMsgTime(new Date(p.ts).toISOString());
@@ -1874,7 +1911,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         return `<div class="msg user queued"><div class="msg-user-bubble">${esc(p.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
       }).join('');
 
-      $('#chatInner').innerHTML = msgs.map(m => {
+      $('#chatInner').innerHTML = olderBarHtml + msgs.map(m => {
         const tStr = fmtMsgTime(m.ts);
         if (m.role === 'system') {
           const lbl = tStr ? `${m.text} · ${tStr}` : m.text;
@@ -1901,7 +1938,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         return `<div class="msg assistant"><div class="msg-asst-wrap">${traceHtml}${bodyHtml}${metaHtml}</div></div>`;
       }).join('') + queuedHtml;
 
-      if (stick) {
+      if (preserveAnchor) {
+        const deltaH = sc.scrollHeight - prevScrollH;
+        sc.scrollTop = Math.max(0, prevScrollTop + deltaH);
+        $('#jumpBtn').classList.toggle('show', !isNearBottom(sc));
+      } else if (stick) {
         sc.scrollTop = sc.scrollHeight;
         $('#jumpBtn').classList.remove('show');
       } else {
@@ -1910,13 +1951,67 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     } catch {}
   }
 
+  async function loadOlderMessages() {
+    if (state.loadingOlder || !state.selectedId || state.mode !== 'chat') return;
+    if (state.renderedMsgCount >= state.msgTotal) return;
+    if (Date.now() - state.lastOlderLoadAt < 400) return;
+    state.loadingOlder = true;
+    state.lastOlderLoadAt = Date.now();
+    const btn = $('#loadOlderBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '正在加载更早的消息…'; }
+    state.msgLimit += MSG_PAGE_SIZE;
+    try {
+      await loadMessages(false, true);
+    } finally {
+      state.loadingOlder = false;
+      state.lastOlderLoadAt = Date.now();
+      const b2 = $('#loadOlderBtn');
+      if (b2) {
+        const rem = Math.max(0, state.msgTotal - state.renderedMsgCount);
+        b2.disabled = false;
+        b2.textContent = `↑ 下拉加载更早 ${Math.min(MSG_PAGE_SIZE, rem)} 条（还有 ${rem} 条）`;
+      }
+    }
+  }
+
   $('#chatScroll').addEventListener('scroll', () => {
-    $('#jumpBtn').classList.toggle('show', !isNearBottom($('#chatScroll')));
-  });
+    const sc = $('#chatScroll');
+    $('#jumpBtn').classList.toggle('show', !isNearBottom(sc));
+    if (
+      Date.now() > state.sessionReadyAt &&
+      sc.scrollTop <= 36 &&
+      sc.scrollHeight > sc.clientHeight + 20 &&
+      state.renderedMsgCount < state.msgTotal &&
+      !state.loadingOlder
+    ) {
+      loadOlderMessages();
+    }
+  }, { passive: true });
+
+  // Pull-down gesture at the top of chatScroll to load older messages (works even when content fits in 1 screen)
+  let chatPullStartY = null;
+  $('#chatScroll').addEventListener('touchstart', e => {
+    if (e.touches.length !== 1) return;
+    chatPullStartY = $('#chatScroll').scrollTop <= 2 ? e.touches[0].clientY : null;
+  }, { passive: true });
+  $('#chatScroll').addEventListener('touchmove', e => {
+    if (chatPullStartY === null || e.touches.length !== 1) return;
+    const dy = e.touches[0].clientY - chatPullStartY;
+    if (dy > 44 && $('#chatScroll').scrollTop <= 2 && state.renderedMsgCount < state.msgTotal && !state.loadingOlder) {
+      chatPullStartY = null;
+      loadOlderMessages();
+    }
+  }, { passive: true });
+  $('#chatScroll').addEventListener('touchend', () => { chatPullStartY = null; }, { passive: true });
+
   $('#jumpBtn').onclick = () => {
     $('#chatScroll').scrollTo({ top: $('#chatScroll').scrollHeight, behavior: 'smooth' });
   };
   $('#chatInner').addEventListener('click', e => {
+    if (e.target.closest('#loadOlderBtn')) {
+      loadOlderMessages();
+      return;
+    }
     const btn = e.target.closest('[data-copy]');
     if (!btn) return;
     const code = btn.closest('pre')?.querySelector('code')?.textContent || '';

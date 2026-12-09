@@ -57,33 +57,37 @@ _SNIPPET_CACHE: Dict[str, Tuple[int, int, str]] = {}
 _SNIPPET_CACHE_LOCK = threading.Lock()
 
 
-def _tail_latest_snippet(conv: _hub.Conversation) -> str:
-    """Fast O(1) tail read of the last 24KB of transcript to get the true latest message snippet."""
-    if conv.resident_info:
-        return ""
+def _conv_transcript_path(conv: _hub.Conversation) -> Optional[pathlib.Path]:
     if conv.engine == "codex":
-        path = _find_codex_rollout_file(conv.conv_id)
-    else:
-        logs_dir = _hub.APP_DATA_DIR / "brain" / conv.conv_id / ".system_generated" / "logs"
-        full_p = logs_dir / "transcript_full.jsonl"
-        comp_p = logs_dir / "transcript.jsonl"
-        path = full_p if full_p.is_file() else (comp_p if comp_p.is_file() else None)
+        return _find_codex_rollout_file(conv.conv_id)
+    logs_dir = _hub.APP_DATA_DIR / "brain" / conv.conv_id / ".system_generated" / "logs"
+    full_p = logs_dir / "transcript_full.jsonl"
+    comp_p = logs_dir / "transcript.jsonl"
+    return full_p if full_p.is_file() else (comp_p if comp_p.is_file() else None)
+
+
+def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float]:
+    """Fast O(1) tail read of transcript to get the latest user message snippet and live mtime."""
+    path = _conv_transcript_path(conv)
     if not path or not path.is_file():
-        return ""
+        return "", 0.0
     try:
         st = path.stat()
+        mtime = float(st.st_mtime)
+        if conv.resident_info:
+            return "", mtime
         key = str(path)
         with _SNIPPET_CACHE_LOCK:
             cached = _SNIPPET_CACHE.get(key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-                return cached[2]
+                return cached[2], mtime
         read_size = min(st.st_size, 131072)
         with open(path, "rb") as f:
             if st.st_size > read_size:
                 f.seek(st.st_size - read_size)
             chunk = f.read(read_size).decode("utf-8", errors="replace")
     except OSError:
-        return ""
+        return "", 0.0
 
     snippet = ""
     lines = chunk.splitlines()
@@ -134,7 +138,7 @@ def _tail_latest_snippet(conv: _hub.Conversation) -> str:
         if len(_SNIPPET_CACHE) > 256:
             _SNIPPET_CACHE.clear()
         _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet)
-    return snippet
+    return snippet, mtime
 
 
 def _infer_agy_context_window(model: str) -> int:
@@ -569,8 +573,9 @@ def _to_epoch(val: Any) -> float:
 
 def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
     is_resident = bool(c.resident_info)
-    live_snip = _tail_latest_snippet(c)
+    live_snip, live_mtime = _tail_latest_snippet_and_mtime(c)
     summary = live_snip or (_hub.sanitize_one_line(c.summary)[:140] if c.summary else "")
+    updated_at = max(_to_epoch(c.last_modified), live_mtime)
     return {
         "conv_id": c.conv_id,
         "short_id": c.conv_id[:8],
@@ -581,7 +586,7 @@ def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
         "pinned": bool(c.pinned),
         "archived": bool(c.archived),
         "workspace": c.workspace or "",
-        "updated_at": _to_epoch(c.last_modified),
+        "updated_at": updated_at,
         "model_label": c.model_label or "",
         "step_count": int(c.step_count or 0),
         "tmux_window_id": c.tmux_window_id or "",

@@ -1523,9 +1523,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       return true;
     });
 
-    const pinned = list.filter(s => s.pinned);
-    const working = list.filter(s => !s.pinned && s.status === 'working');
-    const completed = list.filter(s => !s.pinned && s.status !== 'working');
+    const byRecent = (a, b) => (b.updated_at || 0) - (a.updated_at || 0);
+    const pinned = list.filter(s => s.pinned).sort(byRecent);
+    const working = list.filter(s => !s.pinned && s.status === 'working').sort(byRecent);
+    const completed = list.filter(s => !s.pinned && s.status !== 'working').sort(byRecent);
 
     const renderItems = arr => arr.map(s => {
       const active = s.conv_id === state.selectedId ? ' active' : '';

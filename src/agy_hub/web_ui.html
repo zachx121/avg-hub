@@ -254,6 +254,14 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   letter-spacing: .04em; color: var(--ink3);
 }
 .sec-hdr:first-child { padding-top: 2px; }
+.sec-hdr.collapsible {
+  cursor: pointer; border-radius: 6px; user-select: none;
+  padding: 8px 8px 6px;
+}
+.sec-hdr.collapsible:hover { background: var(--hover); color: var(--ink2); }
+.sec-hdr-r { display: inline-flex; align-items: center; gap: 5px; }
+.sec-chev { display: inline-block; transition: transform .15s; font-size: 10px; }
+.sec-hdr.open .sec-chev { transform: rotate(90deg); }
 
 .sess-item {
   position: relative;
@@ -1240,12 +1248,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
   // --- Viewport / keyboard handling (avoid shrinking inside wsh iframe where iOS scrolls parent) ---
   const IN_IFRAME = window.self !== window.top;
+  function scrollChatToBottom() {
+    if (state.mode !== 'chat') return;
+    const sc = $('#chatScroll');
+    if (sc) sc.scrollTop = sc.scrollHeight;
+  }
   function syncViewportHeight() {
     if (!IN_IFRAME && window.visualViewport) {
       const vv = window.visualViewport;
       document.body.style.height = Math.round(vv.height) + 'px';
       document.body.style.top = Math.round(vv.offsetTop) + 'px';
       window.scrollTo(0, 0);
+    }
+    if (document.activeElement === $('#msgInput')) {
+      scrollChatToBottom();
     }
     if (state.mode === 'term' && state.fitAddon) {
       try {
@@ -1269,6 +1285,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     mode: 'chat',
     engineFilter: 'all',
     allWorkspaces: localStorage.getItem('agyhub.allWs') !== '0',
+    completedOpen: false,
     search: '',
     lastMsgSig: '',
     lastPromptSig: '',
@@ -1489,40 +1506,47 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const working = list.filter(s => !s.pinned && s.status === 'working');
     const completed = list.filter(s => !s.pinned && s.status !== 'working');
 
-    const renderGroup = (label, arr) => {
+    const renderItems = arr => arr.map(s => {
+      const active = s.conv_id === state.selectedId ? ' active' : '';
+      const dotCls = s.is_resident ? 'bot' : (s.status === 'working' ? 'working' : '');
+      const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
+        : (s.engine === 'codex' ? '<span class="badge">CDX</span>' : '<span class="badge">AGY</span>');
+      const sub = s.is_resident ? (s.resident_state || 'headless') : (s.summary || s.short_id);
+      return `
+        <div class="sess-item${active}" data-id="${esc(s.conv_id)}">
+          <div class="si-row1">
+            <span class="st-dot ${dotCls}"></span>
+            <span class="si-title">${esc(s.title)}</span>
+            <span class="si-time">${esc(relTime(s.updated_at))}</span>
+          </div>
+          <div class="si-row2">
+            ${badge}
+            <span class="si-sub">${esc(sub)}</span>
+          </div>
+          <div class="si-acts">
+            <button class="si-act ${s.pinned ? 'pin-on' : ''}" data-act="pin" title="${s.pinned ? '取消置顶' : '置顶'}">
+              <svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+            </button>
+            <button class="si-act" data-act="rename" title="重命名">
+              <svg viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+            </button>
+            ${s.is_resident ? '' : `<button class="si-act" data-act="archive" title="隐藏并关闭窗口"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>`}
+          </div>
+        </div>`;
+    }).join('');
+
+    const renderGroup = (label, arr, collapsible = false, isOpen = true) => {
       if (!arr.length) return '';
-      return `<div class="sec-hdr"><span>${label}</span><span>${arr.length}</span></div>` +
-        arr.map(s => {
-          const active = s.conv_id === state.selectedId ? ' active' : '';
-          const dotCls = s.is_resident ? 'bot' : (s.status === 'working' ? 'working' : '');
-          const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
-            : (s.engine === 'codex' ? '<span class="badge">CDX</span>' : '<span class="badge">AGY</span>');
-          const sub = s.is_resident ? (s.resident_state || 'headless') : (s.summary || s.short_id);
-          return `
-            <div class="sess-item${active}" data-id="${esc(s.conv_id)}">
-              <div class="si-row1">
-                <span class="st-dot ${dotCls}"></span>
-                <span class="si-title">${esc(s.title)}</span>
-                <span class="si-time">${esc(relTime(s.updated_at))}</span>
-              </div>
-              <div class="si-row2">
-                ${badge}
-                <span class="si-sub">${esc(sub)}</span>
-              </div>
-              <div class="si-acts">
-                <button class="si-act ${s.pinned ? 'pin-on' : ''}" data-act="pin" title="${s.pinned ? '取消置顶' : '置顶'}">
-                  <svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
-                </button>
-                <button class="si-act" data-act="rename" title="重命名">
-                  <svg viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
-                </button>
-                ${s.is_resident ? '' : `<button class="si-act" data-act="archive" title="隐藏并关闭窗口"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>`}
-              </div>
-            </div>`;
-        }).join('');
+      if (!collapsible) {
+        return `<div class="sec-hdr"><span>${label}</span><span>${arr.length}</span></div>` + renderItems(arr);
+      }
+      return `<div class="sec-hdr collapsible${isOpen ? ' open' : ''}" data-sec-toggle="completed">` +
+        `<span>${label}</span><span class="sec-hdr-r"><span>${arr.length}</span><span class="sec-chev">▸</span></span></div>` +
+        (isOpen ? renderItems(arr) : '');
     };
 
-    const html = renderGroup('Pinned', pinned) + renderGroup('Working', working) + renderGroup('Completed', completed);
+    const showCompleted = state.completedOpen || Boolean(q);
+    const html = renderGroup('Pinned', pinned) + renderGroup('Working', working) + renderGroup('Completed', completed, true, showCompleted);
     $('#sessList').innerHTML = html || `<div style="padding:24px 12px;text-align:center;font-size:12.5px;color:var(--ink3)">没有匹配的对话</div>`;
   }
 
@@ -2210,6 +2234,14 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       updateHeader();
     }
   });
+  $('#msgInput').addEventListener('focus', () => {
+    // Keep the latest agent reply visible above the keyboard when focusing composer on mobile
+    if (MOBILE.matches || TOUCH.matches) {
+      scrollChatToBottom();
+      setTimeout(scrollChatToBottom, 120);
+      setTimeout(scrollChatToBottom, 320);
+    }
+  });
   $('#msgInput').addEventListener('keydown', e => {
     // On mobile touch keyboards, Enter inserts newline (tap Send button to submit); on desktop, Enter submits
     if (!TOUCH.matches && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -2359,6 +2391,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#hdrTitle').onclick = () => { const s = currentSession(); if (s) promptRename(s); };
 
   $('#sessList').addEventListener('click', async e => {
+    const secToggle = e.target.closest('[data-sec-toggle="completed"]');
+    if (secToggle) {
+      state.completedOpen = !state.completedOpen;
+      renderSessions();
+      return;
+    }
     const item = e.target.closest('.sess-item');
     if (!item) return;
     const id = item.dataset.id;
@@ -2414,14 +2452,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#menuBtn').onclick = openDrawer;
   $('#scrim').onclick = closeDrawer;
 
-  // Interactive 1:1 finger-tracking drawer swipe (open from left edge, close from anywhere when open)
+  // Interactive 1:1 finger-tracking drawer swipe:
+  // - Right-swipe from anywhere on screen (one-handed friendly) opens drawer
+  // - Vertical swipe inside open drawer scrolls session list natively; left-swipe closes drawer
   let drag = null;
   document.addEventListener('touchstart', e => {
     if (!NARROW.matches || e.touches.length !== 1) return;
     if ($('#newModal').classList.contains('open')) return;
     const t = e.touches[0];
     const isOpen = $('#rail').classList.contains('open');
-    if (!isOpen && t.clientX > 36) return;
+    if (!isOpen) {
+      // Do not hijack horizontal scrolling inside code blocks, tables, terminal, or composer
+      if (state.mode === 'term') return;
+      if (e.target.closest && e.target.closest('pre, .tbl-wrap, .composer, .term-bar')) return;
+    }
     const w = $('#rail').getBoundingClientRect().width || Math.min(window.innerWidth * 0.86, 320);
     drag = {
       x0: t.clientX,

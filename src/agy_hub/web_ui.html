@@ -476,7 +476,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .msg-meta {
   display: flex; align-items: center; gap: 8px;
   font-size: 11px; color: var(--ink3);
+  font-variant-numeric: tabular-nums;
 }
+.msg.user .msg-meta { justify-content: flex-end; padding-right: 4px; }
 
 /* Collapsible thinking & tools trace */
 .trace {
@@ -929,16 +931,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         </div>
       </div>
       <div class="stage-hdr-r">
-        <div class="mode-seg" id="modeSeg" style="display:none">
-          <button data-m="chat" class="on">
-            <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            对话
-          </button>
-          <button data-m="term" id="termTabBtn">
-            <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-            终端
-          </button>
-        </div>
         <button class="icon-btn" id="moreBtn" style="display:none" title="会话操作">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
         </button>
@@ -1169,6 +1161,16 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (d < 86400) return Math.floor(d / 3600) + 'h';
     return Math.floor(d / 86400) + 'd';
   }
+  function fmtMsgTime(iso) {
+    if (!iso) return '';
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    const now = new Date();
+    const sameDay = dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && dt.getDate() === now.getDate();
+    const hm = `${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+    return sameDay ? hm : `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${hm}`;
+  }
   async function api(path, opts = {}) {
     const res = await fetch(path, {
       headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
@@ -1366,7 +1368,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       $('#hdrTitle').textContent = '选择一个对话';
       $('#hdrDot').className = 'st-dot';
       $('#hdrSub').innerHTML = '';
-      $('#modeSeg').style.display = 'none';
       $('#moreBtn').style.display = 'none';
       $('#emptyStage').style.display = 'flex';
       $('#chatPane').classList.add('hidden');
@@ -1374,12 +1375,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       return;
     }
     $('#emptyStage').style.display = 'none';
-    $('#modeSeg').style.display = 'inline-flex';
     $('#moreBtn').style.display = 'inline-flex';
     $('#hdrTitle').textContent = s.title;
     $('#hdrDot').className = 'st-dot ' + (s.is_resident ? 'bot' : (s.status === 'working' ? 'working' : ''));
-    const engLabel = s.is_resident ? 'Lark Bot' : (s.engine === 'codex' ? 'Codex · LLMBox' : 'AGY');
-    const stLabel = s.is_resident ? (s.resident_state || 'connected') : (s.status === 'working' ? '运行中' : (s.has_tmux ? '在线' : '历史'));
     const ctx = state.currentCtx;
     let ctxHtml = '';
     if (ctx && typeof ctx.used_pct === 'number') {
@@ -1391,13 +1389,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const tip = `Context: ${ctx.label} (${Math.round(pct)}%)`;
       ctxHtml = `<span class="ctx-ring ${cls}" id="ctxRing" title="${esc(tip)}"><svg viewBox="0 0 18 18"><circle class="trk" cx="9" cy="9" r="${r}"/><circle class="arc" cx="9" cy="9" r="${r}" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/></svg><span>${Math.round(pct)}%</span></span>`;
     }
-    $('#hdrSub').innerHTML = `<span>${esc(engLabel)} · ${esc(stLabel)}</span><span class="id-chip" id="copyIdChip" title="点击复制完整 ID">${esc(s.short_id)}</span>${ctxHtml}`;
+    $('#hdrSub').innerHTML = `<span class="id-chip" id="copyIdChip" title="点击复制完整 ID">${esc(s.short_id)}</span>${ctxHtml}`;
     const chip = $('#copyIdChip');
     if (chip) chip.onclick = () => { navigator.clipboard?.writeText(s.conv_id); toast('已复制 ID: ' + s.short_id); };
     const ring = $('#ctxRing');
     if (ring && ctx) ring.onclick = () => toast(`Context: ${ctx.label} (${Math.round(ctx.used_pct)}%)`);
 
-    $('#termTabBtn').disabled = s.is_resident;
     if (s.is_resident && state.mode === 'term') setMode('chat');
 
     if (s.is_resident) {
@@ -1417,7 +1414,17 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (!s) return;
     const menu = $('#moreMenu');
     if (menu.classList.contains('open')) { closeMoreMenu(); return; }
+    const modeToggleItem = s.is_resident ? '' : (state.mode === 'term'
+      ? `<button class="pop-item" data-mact="toggle_mode">
+          <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span>切换到对话视图</span>
+        </button>`
+      : `<button class="pop-item" data-mact="toggle_mode">
+          <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>切换到实时终端</span>
+        </button>`);
     menu.innerHTML = `
+      ${modeToggleItem}
       <button class="pop-item" data-mact="pin">
         <svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
         <span>${s.pinned ? '取消置顶' : '置顶对话'}</span>
@@ -1451,7 +1458,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (!s) return;
     const act = btn.dataset.mact;
     try {
-      if (act === 'pin') {
+      if (act === 'toggle_mode') {
+        setMode(state.mode === 'term' ? 'chat' : 'term');
+      } else if (act === 'pin') {
         await api(`api/sessions/${encodeURIComponent(s.conv_id)}/pin`, { method: 'POST', body: JSON.stringify({ pinned: !s.pinned }) });
         toast(s.pinned ? '已取消置顶' : '已置顶');
         loadSessions();
@@ -1486,7 +1495,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       return;
     }
     state.mode = m;
-    $$('#modeSeg button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
     $('#chatPane').classList.toggle('hidden', m !== 'chat');
     $('#termPane').classList.toggle('hidden', m !== 'term');
     syncHash();
@@ -1546,8 +1554,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       }
 
       $('#chatInner').innerHTML = msgs.map(m => {
+        const tStr = fmtMsgTime(m.ts);
         if (m.role === 'user') {
-          return `<div class="msg user"><div class="msg-user-bubble">${esc(m.text)}</div></div>`;
+          const uMeta = tStr ? `<div class="msg-meta"><span>${esc(tStr)}</span></div>` : '';
+          return `<div class="msg user"><div class="msg-user-bubble">${esc(m.text)}</div>${uMeta}</div>`;
         }
         const traceParts = [];
         if (m.thinking) traceParts.push('思考过程');
@@ -1561,7 +1571,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             </div>
           </details>` : '';
         const bodyHtml = m.text ? `<div class="md">${renderMd(m.text)}</div>` : '';
-        const metaHtml = m.model ? `<div class="msg-meta"><span>${esc(m.model)}</span></div>` : '';
+        const metaParts = [m.model, tStr].filter(Boolean);
+        const metaHtml = metaParts.length ? `<div class="msg-meta"><span>${esc(metaParts.join(' · '))}</span></div>` : '';
         return `<div class="msg assistant"><div class="msg-asst-wrap">${traceHtml}${bodyHtml}${metaHtml}</div></div>`;
       }).join('');
 
@@ -1962,8 +1973,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     syncWsBtn();
     loadSessions();
   };
-
-  $$('#modeSeg button').forEach(b => { b.onclick = () => setMode(b.dataset.m); });
 
   function openDrawer() { $('#rail').classList.add('open'); $('#scrim').classList.add('open'); }
   function closeDrawer() { $('#rail').classList.remove('open'); $('#scrim').classList.remove('open'); }

@@ -2143,12 +2143,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
   });
 
-  // --- Send message ---
+  // --- Send message (zero-latency optimistic render before network round-trip) ---
+  let sendingLock = false;
   async function sendMessage() {
     const s = currentSession();
     const ta = $('#msgInput');
     const rawMsg = ta.value.trim();
-    if (!s) return;
+    if (!s || sendingLock) return;
     if (state.attachments.some(a => a.uploading)) {
       toast('附件仍在上传中，请稍候…');
       return;
@@ -2162,43 +2163,74 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       msg = msg ? `${msg}\n\n${attLines}` : `请查看我上传的附件：\n${attLines}`;
     }
 
+    // 1. Snapshot for rollback on error, then update UI immediately in the same frame (0ms)
+    const convId = s.conv_id;
+    const savedAtts = state.attachments.slice();
+    const pendingItem = !msg.startsWith('/') ? {
+      id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      text: msg,
+      ts: Date.now(),
+      busyWhenSent: state.activity.busy,
+    } : null;
+
     $('#slashMenu').classList.remove('open');
-    $('#sendBtn').disabled = true;
-    $('#sendBtn').textContent = '发送中';
+    ta.value = '';
+    ta.style.height = 'auto';
+    state.attachments = [];
+    renderAttachments();
+
+    if (pendingItem) {
+      if (!state.pendingSends[convId]) state.pendingSends[convId] = [];
+      state.pendingSends[convId].push(pendingItem);
+      // Append bubble synchronously so it appears in the exact same frame as tap
+      const tStr = fmtMsgTime(new Date(pendingItem.ts).toISOString());
+      const statusTxt = pendingItem.busyWhenSent ? '排队中，等待当前步骤完成' : '已发送，等待处理';
+      const wrap = document.createElement('div');
+      wrap.className = 'msg user queued';
+      wrap.dataset.qid = pendingItem.id;
+      wrap.innerHTML = `<div class="msg-user-bubble">${esc(pendingItem.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div>`;
+      $('#chatInner').appendChild(wrap);
+      state.lastMsgSig = '';
+      scrollChatToBottom();
+    }
+
+    // Dismiss mobile keyboard right alongside the bubble appearing (not before!)
+    if (MOBILE.matches) {
+      requestAnimationFrame(() => ta.blur());
+    }
+
+    sendingLock = true;
     try {
-      await api(`api/sessions/${encodeURIComponent(s.conv_id)}/send`, {
+      await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
         method: 'POST',
         body: JSON.stringify({ message: msg }),
       });
-      ta.value = '';
-      ta.style.height = 'auto';
-      state.attachments.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
-      state.attachments = [];
-      renderAttachments();
-      if (MOBILE.matches) ta.blur();
-      // Optimistically render queued/pending user message immediately so it never "vanishes"
-      if (!msg.startsWith('/')) {
-        if (!state.pendingSends[s.conv_id]) state.pendingSends[s.conv_id] = [];
-        state.pendingSends[s.conv_id].push({
-          id: 'q-' + Date.now(),
-          text: msg,
-          ts: Date.now(),
-          busyWhenSent: state.activity.busy,
-        });
-        state.lastMsgSig = '';
-        loadMessages(true);
-      }
+      savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
       if (msg.startsWith('/')) {
         toast('已执行 ' + msg.split(' ')[0]);
       }
-      setTimeout(() => { loadMessages(false); loadSessions(); }, 700);
+      setTimeout(() => { loadMessages(false); loadSessions(); }, 600);
     } catch (e) {
+      // Rollback optimistic bubble & restore input so user never loses text
+      if (pendingItem && state.pendingSends[convId]) {
+        state.pendingSends[convId] = state.pendingSends[convId].filter(p => p.id !== pendingItem.id);
+        document.querySelector(`[data-qid="${pendingItem.id}"]`)?.remove();
+      }
+      if (!ta.value) {
+        ta.value = rawMsg;
+        ta.style.height = Math.min(MOBILE.matches ? 120 : 160, ta.scrollHeight) + 'px';
+      }
+      if (!state.attachments.length && savedAtts.length) {
+        state.attachments = savedAtts;
+        renderAttachments();
+      }
       toast('发送失败: ' + e.message, true);
     } finally {
-      $('#sendBtn').disabled = false;
-      $('#sendBtn').textContent = '发送';
+      sendingLock = false;
     }
   }
+  // Prevent tapping Send from blurring textarea (dismissing keyboard) before click runs
+  $('#sendBtn').addEventListener('pointerdown', e => { e.preventDefault(); });
   $('#sendBtn').onclick = sendMessage;
   $('#stopBtn').onclick = async () => {
     const s = currentSession();

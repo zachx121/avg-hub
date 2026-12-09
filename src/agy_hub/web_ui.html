@@ -2207,9 +2207,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       scrollChatToBottom();
     }
 
-    // Dismiss mobile keyboard slightly AFTER the optimistic bubble has painted (never before!)
+    // Dismiss mobile keyboard AFTER the optimistic bubble has clearly landed in view
     if (MOBILE.matches) {
-      setTimeout(() => ta.blur(), 60);
+      setTimeout(() => ta.blur(), 180);
     }
 
     sendingLock = true;

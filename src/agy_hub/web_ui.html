@@ -9,7 +9,6 @@
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
 :root {
-  --app-h: 100dvh;
   --bg: #ffffff;
   --rail: #f6f7f9;
   --surface: #ffffff;
@@ -84,7 +83,8 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
-  margin: 0; padding: 0; height: 100%; overflow: hidden;
+  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+  position: fixed; inset: 0;
   background: var(--bg); color: var(--ink);
   font-family: var(--font); font-size: 14px; line-height: 1.55;
   -webkit-font-smoothing: antialiased;
@@ -95,11 +95,11 @@ button, input, textarea { font-family: inherit; color: inherit; }
 button { cursor: pointer; border: none; background: transparent; padding: 0; }
 button:disabled { opacity: .42; cursor: not-allowed; }
 
-/* Shell layout: independent rail & stage scrolling, tracks visualViewport height */
+/* Shell layout: fills container 100% cleanly inside both standalone & wsh iframe */
 .app {
   display: grid;
   grid-template-columns: 296px minmax(0, 1fr);
-  height: var(--app-h);
+  height: 100%;
   width: 100%;
   overflow: hidden;
 }
@@ -108,13 +108,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .rail {
   display: flex;
   flex-direction: column;
-  height: var(--app-h);
+  height: 100%;
   background: var(--rail);
   border-right: 1px solid var(--line);
   min-width: 0;
   overflow: hidden;
   z-index: 30;
-  padding-top: env(safe-area-inset-top);
 }
 
 .rail-top {
@@ -336,9 +335,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 /* Main Workspace Stage */
 .stage {
   display: flex; flex-direction: column;
-  height: var(--app-h); min-width: 0; overflow: hidden;
+  height: 100%; min-width: 0; overflow: hidden;
   background: var(--bg);
-  padding-top: env(safe-area-inset-top);
 }
 
 .stage-hdr {
@@ -751,7 +749,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   .md pre code { font-size: 12px; padding: 10px 11px; }
 
   /* 16px input font prevents iOS Safari auto-zoom on focus */
-  .composer-wrap { padding: 8px 10px calc(10px + env(safe-area-inset-bottom)); }
+  .composer-wrap { padding: 8px 10px 10px; }
   .composer {
     flex-direction: row; align-items: flex-end; gap: 8px;
     padding: 7px 7px 7px 12px; border-radius: 16px;
@@ -995,10 +993,15 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   const MOBILE = matchMedia('(max-width: 640px)');
   const TOUCH = matchMedia('(hover: none) and (pointer: coarse)');
 
-  // --- VisualViewport height tracking (prevents iOS/mobile keyboard covering composer) ---
+  // --- Viewport / keyboard handling (avoid shrinking inside wsh iframe where iOS scrolls parent) ---
+  const IN_IFRAME = window.self !== window.top;
   function syncViewportHeight() {
-    const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-    document.documentElement.style.setProperty('--app-h', Math.round(h) + 'px');
+    if (!IN_IFRAME && window.visualViewport) {
+      const vv = window.visualViewport;
+      document.body.style.height = Math.round(vv.height) + 'px';
+      document.body.style.top = Math.round(vv.offsetTop) + 'px';
+      window.scrollTo(0, 0);
+    }
     if (state.mode === 'term' && state.fitAddon) {
       try {
         state.fitAddon.fit();
@@ -1010,6 +1013,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   }
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', syncViewportHeight);
+    window.visualViewport.addEventListener('scroll', syncViewportHeight);
   }
   window.addEventListener('resize', syncViewportHeight);
 
@@ -1117,6 +1121,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         return `\x00IC${codes.length - 1}\x00`;
       });
       t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+      t = t.replace(/\[([^\]]+)\]\((file:\/\/[^\s)]+)\)/g, '<code>$1</code>');
       t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
       t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
       t = t.replace(/\x00IC(\d+)\x00/g, (_, k) => codes[+k]);

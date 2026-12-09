@@ -68,6 +68,7 @@ def _strip_system_tags(text: str) -> str:
     ):
         cleaned = re.sub(rf"<{tag}>[\s\S]*?</{tag}>", "", cleaned)
     cleaned = re.sub(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", r"\1", cleaned)
+    cleaned = re.sub(r"</?user_message>", "", cleaned)
     return cleaned.strip()
 
 

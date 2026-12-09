@@ -53,6 +53,81 @@ _CODEX_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CODEX_FILE_CACHE_LOCK = threading.Lock()
 _AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _AGY_MSG_CACHE_LOCK = threading.Lock()
+_SNIPPET_CACHE: Dict[str, Tuple[int, int, str]] = {}
+_SNIPPET_CACHE_LOCK = threading.Lock()
+
+
+def _tail_latest_snippet(conv: _hub.Conversation) -> str:
+    """Fast O(1) tail read of the last 24KB of transcript to get the true latest message snippet."""
+    if conv.resident_info:
+        return ""
+    if conv.engine == "codex":
+        path = _find_codex_rollout_file(conv.conv_id)
+    else:
+        logs_dir = _hub.APP_DATA_DIR / "brain" / conv.conv_id / ".system_generated" / "logs"
+        full_p = logs_dir / "transcript_full.jsonl"
+        comp_p = logs_dir / "transcript.jsonl"
+        path = full_p if full_p.is_file() else (comp_p if comp_p.is_file() else None)
+    if not path or not path.is_file():
+        return ""
+    try:
+        st = path.stat()
+        key = str(path)
+        with _SNIPPET_CACHE_LOCK:
+            cached = _SNIPPET_CACHE.get(key)
+            if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                return cached[2]
+        read_size = min(st.st_size, 32768)
+        with open(path, "rb") as f:
+            if st.st_size > read_size:
+                f.seek(st.st_size - read_size)
+            chunk = f.read(read_size).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+    snippet = ""
+    lines = chunk.splitlines()
+    # Drop potentially split first line if we seeked mid-file
+    if st.st_size > 32768 and lines:
+        lines = lines[1:]
+    for ln in reversed(lines):
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            obj = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if conv.engine == "codex":
+            if obj.get("type") == "response_item" and isinstance(obj.get("payload"), dict):
+                pl = obj["payload"]
+                if pl.get("type") == "message" and pl.get("role") in ("user", "assistant"):
+                    items = pl.get("content")
+                    parts = [it.get("text", "") for it in items if isinstance(it, dict)] if isinstance(items, list) else ([items] if isinstance(items, str) else [])
+                    txt = " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
+                    if txt and not txt.startswith(("# AGENTS.md", "<environment_context>", "<permissions instructions>")):
+                        snippet = _hub.sanitize_one_line(txt)[:120]
+                        break
+        else:
+            stype = str(obj.get("type") or "").upper()
+            if stype in ("USER_INPUT", "USER_MESSAGE", "USER"):
+                txt = _extract_agy_user_text(obj)
+                if txt:
+                    snippet = _hub.sanitize_one_line(txt)[:120]
+                    break
+            elif stype == "PLANNER_RESPONSE":
+                txt = str(obj.get("content") or obj.get("response") or obj.get("modified_response") or obj.get("text") or "").strip()
+                if txt:
+                    snippet = _hub.sanitize_one_line(txt)[:120]
+                    break
+
+    with _SNIPPET_CACHE_LOCK:
+        if len(_SNIPPET_CACHE) > 256:
+            _SNIPPET_CACHE.clear()
+        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet)
+    return snippet
 
 
 def _infer_agy_context_window(model: str) -> int:
@@ -472,12 +547,14 @@ def _to_epoch(val: Any) -> float:
 
 def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
     is_resident = bool(c.resident_info)
+    live_snip = _tail_latest_snippet(c)
+    summary = live_snip or (_hub.sanitize_one_line(c.summary)[:140] if c.summary else "")
     return {
         "conv_id": c.conv_id,
         "short_id": c.conv_id[:8],
         "engine": c.engine,
         "title": c.title or "(untitled)",
-        "summary": _hub.sanitize_one_line(c.summary)[:140] if c.summary else "",
+        "summary": summary,
         "status": c.status,
         "pinned": bool(c.pinned),
         "archived": bool(c.archived),

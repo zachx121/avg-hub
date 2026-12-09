@@ -1639,10 +1639,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         </div>`;
     }).join('');
 
-    const renderGroup = (label, arr, collapsible = false, isOpen = true) => {
-      if (!arr.length) return '';
+    const renderGroup = (label, arr, collapsible = false, isOpen = true, alwaysShow = false) => {
+      if (!arr.length && !alwaysShow) return '';
       if (!collapsible) {
-        return `<div class="sec-hdr"><span>${label}</span><span>${arr.length}</span></div>` + renderItems(arr);
+        const body = arr.length
+          ? renderItems(arr)
+          : `<div style="padding:6px 10px 8px;font-size:11.5px;color:var(--ink3)">暂无运行中的对话</div>`;
+        return `<div class="sec-hdr"><span>${label}</span><span>${arr.length}</span></div>` + body;
       }
       return `<div class="sec-hdr collapsible${isOpen ? ' open' : ''}" data-sec-toggle="completed">` +
         `<span>${label}</span><span class="sec-hdr-r"><span>${arr.length}</span><span class="sec-chev">▸</span></span></div>` +
@@ -1650,7 +1653,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     };
 
     const showCompleted = state.completedOpen || Boolean(q);
-    const html = renderGroup('Pinned', pinned) + renderGroup('Working', working) + renderGroup('Completed', completed, true, showCompleted);
+    const html = renderGroup('Pinned', pinned) + renderGroup('Working', working, false, true, !q) + renderGroup('Completed', completed, true, showCompleted);
     $('#sessList').innerHTML = html || `<div style="padding:24px 12px;text-align:center;font-size:12.5px;color:var(--ink3)">没有匹配的对话</div>`;
   }
 

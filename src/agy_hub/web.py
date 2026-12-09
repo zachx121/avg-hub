@@ -1058,7 +1058,10 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 key_map = {
                     "ctrl_c": ["C-c"],
                     "esc": ["Escape"],
+                    "tab": ["Tab"],
                     "shift_tab": ["BTab"],
+                    "up": ["Up"],
+                    "down": ["Down"],
                     "enter": ["Enter"],
                 }
                 if key == "usage":

@@ -77,7 +77,7 @@ def _tail_latest_snippet(conv: _hub.Conversation) -> str:
             cached = _SNIPPET_CACHE.get(key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
                 return cached[2]
-        read_size = min(st.st_size, 32768)
+        read_size = min(st.st_size, 131072)
         with open(path, "rb") as f:
             if st.st_size > read_size:
                 f.seek(st.st_size - read_size)
@@ -88,7 +88,7 @@ def _tail_latest_snippet(conv: _hub.Conversation) -> str:
     snippet = ""
     lines = chunk.splitlines()
     # Drop potentially split first line if we seeked mid-file
-    if st.st_size > 32768 and lines:
+    if st.st_size > 131072 and lines:
         lines = lines[1:]
     for ln in reversed(lines):
         ln = ln.strip()
@@ -103,11 +103,11 @@ def _tail_latest_snippet(conv: _hub.Conversation) -> str:
         if conv.engine == "codex":
             if obj.get("type") == "response_item" and isinstance(obj.get("payload"), dict):
                 pl = obj["payload"]
-                if pl.get("type") == "message" and pl.get("role") in ("user", "assistant"):
+                if pl.get("type") == "message" and pl.get("role") == "user":
                     items = pl.get("content")
                     parts = [it.get("text", "") for it in items if isinstance(it, dict)] if isinstance(items, list) else ([items] if isinstance(items, str) else [])
                     txt = " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
-                    if txt and not txt.startswith(("# AGENTS.md", "<environment_context>", "<permissions instructions>")):
+                    if txt and not txt.startswith(("# AGENTS.md", "<environment_context>", "<permissions instructions>", "<collaboration_mode>", "<turn_aborted>")):
                         snippet = _hub.sanitize_one_line(txt)[:120]
                         break
         else:
@@ -117,11 +117,14 @@ def _tail_latest_snippet(conv: _hub.Conversation) -> str:
                 if txt:
                     snippet = _hub.sanitize_one_line(txt)[:120]
                     break
-            elif stype == "PLANNER_RESPONSE":
-                txt = str(obj.get("content") or obj.get("response") or obj.get("modified_response") or obj.get("text") or "").strip()
-                if txt:
-                    snippet = _hub.sanitize_one_line(txt)[:120]
-                    break
+            elif stype == "GENERIC":
+                src = str(obj.get("source") or "").upper()
+                content = obj.get("content")
+                if isinstance(content, str) and ("<USER_REQUEST>" in content or src == "USER"):
+                    txt = _strip_system_tags(content)
+                    if txt and not txt.startswith("[Message] timestamp="):
+                        snippet = _hub.sanitize_one_line(txt)[:120]
+                        break
 
     with _SNIPPET_CACHE_LOCK:
         if len(_SNIPPET_CACHE) > 256:

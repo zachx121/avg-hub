@@ -2207,9 +2207,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       scrollChatToBottom();
     }
 
-    // Dismiss mobile keyboard right alongside the bubble appearing (not before!)
+    // Dismiss mobile keyboard slightly AFTER the optimistic bubble has painted (never before!)
     if (MOBILE.matches) {
-      requestAnimationFrame(() => ta.blur());
+      setTimeout(() => ta.blur(), 60);
     }
 
     sendingLock = true;
@@ -2242,9 +2242,19 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       sendingLock = false;
     }
   }
-  // Prevent tapping Send from blurring textarea (dismissing keyboard) before click runs
-  $('#sendBtn').addEventListener('pointerdown', e => { e.preventDefault(); });
-  $('#sendBtn').onclick = sendMessage;
+  // On iOS Safari, blur happens on touchstart (before pointerdown/click).
+  // Intercept touchstart directly so the bubble paints immediately BEFORE keyboard dismisses.
+  let lastTouchSendAt = 0;
+  $('#sendBtn').addEventListener('touchstart', e => {
+    e.preventDefault();
+    lastTouchSendAt = Date.now();
+    sendMessage();
+  }, { passive: false });
+  $('#sendBtn').addEventListener('mousedown', e => { e.preventDefault(); });
+  $('#sendBtn').onclick = () => {
+    if (Date.now() - lastTouchSendAt < 450) return;
+    sendMessage();
+  };
   $('#stopBtn').onclick = async () => {
     const s = currentSession();
     if (!s || s.is_resident) return;
@@ -2580,9 +2590,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const stepDy = t.clientY - drag.lastY;
 
     if (!drag.locked) {
-      if (Math.hypot(dx, dy) < 9) return;
+      if (Math.hypot(dx, dy) < 6) return;
       if (!drag.isOpen) {
-        if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 0.85) {
           drag.locked = 'open';
           $('#rail').classList.add('dragging');
           $('#scrim').classList.add('dragging');
@@ -2596,7 +2606,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         // - Vertical swipe -> step-select highlighted session
         // - Left swipe -> slide drawer closed
         // - Right swipe -> confirm & enter highlighted session
-        if (Math.abs(dy) >= Math.abs(dx) * 0.9) {
+        if (Math.abs(dy) >= Math.abs(dx) * 1.15) {
           drag.locked = 'pick';
           if (!state.pickId) {
             const ids = visibleSessionIds();
@@ -2667,13 +2677,17 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     scrim.style.opacity = '';
     scrim.style.display = '';
 
-    if (d.locked === 'open' || d.locked === 'close') {
-      const shouldOpen = d.vx > 0.35 || (d.vx > -0.35 && d.progress > 0.38);
+    if (d.locked === 'open') {
+      const shouldOpen = d.vx > 0.18 || (d.vx > -0.25 && d.progress > 0.22);
       if (shouldOpen) openDrawer();
       else closeDrawer();
+    } else if (d.locked === 'close') {
+      const shouldClose = d.vx < -0.18 || (d.vx < 0.25 && d.progress < 0.78);
+      if (shouldClose) closeDrawer();
+      else openDrawer();
     } else if (d.locked === 'confirm') {
       const dx = d.lastX - d.x0;
-      if ((dx > 42 || d.vx > 0.35) && state.pickId) {
+      if ((dx > 28 || d.vx > 0.22) && state.pickId) {
         const targetId = state.pickId;
         closeDrawer();
         selectSession(targetId);

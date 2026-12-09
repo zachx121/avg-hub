@@ -49,8 +49,27 @@ WEB_VENDOR_DIR = _THIS_DIR / "web_vendor"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _CODEX_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CODEX_FILE_CACHE_LOCK = threading.Lock()
-_AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int]] = {}
+_AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]]]] = {}
 _AGY_MSG_CACHE_LOCK = threading.Lock()
+
+
+def _infer_agy_context_window(model: str) -> int:
+    low = (model or "").lower()
+    if "claude" in low or "opus" in low or "sonnet" in low or "haiku" in low:
+        return 200_000
+    return 1_000_000
+
+
+def _build_context_info(used_tokens: int, max_tokens: int) -> Optional[Dict[str, Any]]:
+    if used_tokens <= 0 or max_tokens <= 0:
+        return None
+    pct = min(100.0, max(0.0, (used_tokens / max_tokens) * 100.0))
+    return {
+        "used_tokens": int(used_tokens),
+        "max_tokens": int(max_tokens),
+        "used_pct": round(pct, 1),
+        "label": f"{_statusline.format_tokens(used_tokens)}/{_statusline.format_tokens(max_tokens)}",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -132,13 +151,13 @@ def _summarize_tool_call(tc: Any) -> Dict[str, str]:
     return {"name": name, "summary": summary}
 
 
-def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int]:
+def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int, Optional[Dict[str, Any]]]:
     logs_dir = _hub.APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs"
     full_path = logs_dir / "transcript_full.jsonl"
     compact_path = logs_dir / "transcript.jsonl"
     transcript = full_path if full_path.is_file() else compact_path
     if not transcript.is_file():
-        return [], 0
+        return [], 0, None
 
     try:
         st = transcript.stat()
@@ -146,12 +165,13 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
         with _AGY_MSG_CACHE_LOCK:
             cached = _AGY_MSG_CACHE.get(cache_key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == limit:
-                return cached[3], cached[4]
+                return cached[3], cached[4], cached[5]
         raw_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return [], 0
+        return [], 0, None
 
     messages: List[Dict[str, Any]] = []
+    latest_ctx: Optional[Dict[str, Any]] = None
     # Merge consecutive assistant thinking/tool steps before final response or keep distinct turns cleanly
     for idx, line in enumerate(raw_lines):
         line = line.strip()
@@ -181,6 +201,10 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
                     "ts": ts,
                 })
         elif stype == "PLANNER_RESPONSE":
+            in_tok = int(obj.get("input_tokens") or 0)
+            cache_tok = int(obj.get("cache_read_tokens") or 0)
+            if in_tok + cache_tok > 0:
+                latest_ctx = _build_context_info(in_tok + cache_tok, _infer_agy_context_window(str(obj.get("model") or "")))
             resp_text = str(
                 obj.get("content")
                 or obj.get("response")
@@ -246,8 +270,8 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
     with _AGY_MSG_CACHE_LOCK:
         if len(_AGY_MSG_CACHE) > 32:
             _AGY_MSG_CACHE.clear()
-        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total)
-    return messages, total
+        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total, latest_ctx)
+    return messages, total, latest_ctx
 
 
 def _find_codex_rollout_file(conv_id: str) -> Optional[pathlib.Path]:
@@ -269,18 +293,19 @@ def _find_codex_rollout_file(conv_id: str) -> Optional[pathlib.Path]:
     return best
 
 
-def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int]:
+def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int, Optional[Dict[str, Any]]]:
     rollout = _find_codex_rollout_file(conv_id)
     if not rollout:
-        return [], 0
+        return [], 0, None
 
     try:
         raw_lines = rollout.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return [], 0
+        return [], 0, None
 
     messages: List[Dict[str, Any]] = []
     cur_model = ""
+    latest_ctx: Optional[Dict[str, Any]] = None
 
     for idx, line in enumerate(raw_lines):
         line = line.strip()
@@ -301,6 +326,17 @@ def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, 
             m = payload.get("model")
             if isinstance(m, str) and m:
                 cur_model = m
+            continue
+
+        if rtype == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count":
+            info = payload.get("info")
+            if isinstance(info, dict):
+                max_w = int(info.get("model_context_window") or 0)
+                last_u = info.get("last_token_usage")
+                if isinstance(last_u, dict) and max_w > 0:
+                    used = int(last_u.get("input_tokens") or 0)
+                    if used > 0:
+                        latest_ctx = _build_context_info(used, max_w)
             continue
 
         if rtype != "response_item" or not isinstance(payload, dict):
@@ -392,11 +428,7 @@ def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, 
     total = len(messages)
     if limit > 0 and total > limit:
         messages = messages[-limit:]
-    with _AGY_MSG_CACHE_LOCK:
-        if len(_AGY_MSG_CACHE) > 32:
-            _AGY_MSG_CACHE.clear()
-        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total)
-    return messages, total
+    return messages, total, latest_ctx
 
 
 # ---------------------------------------------------------------------------
@@ -1092,9 +1124,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "not_found"}, status=404)
                 return
             if conv.engine == "codex":
-                msgs, total = parse_codex_messages(conv.conv_id, limit=limit)
+                msgs, total, ctx_info = parse_codex_messages(conv.conv_id, limit=limit)
             else:
-                msgs, total = parse_agy_messages(conv.conv_id, limit=limit)
+                msgs, total, ctx_info = parse_agy_messages(conv.conv_id, limit=limit)
             pending_prompt = None
             if not conv.resident_info and conv.tmux_window_id:
                 pending_prompt = _detect_interactive_prompt(conv.tmux_window_id)
@@ -1103,6 +1135,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "session": _serialize_conv(conv),
                 "messages": msgs,
                 "total": total,
+                "context": ctx_info,
                 "pending_prompt": pending_prompt,
             })
             return

@@ -45,11 +45,13 @@ from agy_hub import statusline as _statusline  # noqa: E402
 
 WEB_UI_PATH = _THIS_DIR / "web_ui.html"
 WEB_VENDOR_DIR = _THIS_DIR / "web_vendor"
+UPLOAD_ROOT_DIR = pathlib.Path("/tmp/agy-hub-uploads")
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _CODEX_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CODEX_FILE_CACHE_LOCK = threading.Lock()
-_AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]]]] = {}
+_AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _AGY_MSG_CACHE_LOCK = threading.Lock()
 
 
@@ -151,13 +153,13 @@ def _summarize_tool_call(tc: Any) -> Dict[str, str]:
     return {"name": name, "summary": summary}
 
 
-def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]]]:
+def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]:
     logs_dir = _hub.APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs"
     full_path = logs_dir / "transcript_full.jsonl"
     compact_path = logs_dir / "transcript.jsonl"
     transcript = full_path if full_path.is_file() else compact_path
     if not transcript.is_file():
-        return [], 0, None, []
+        return [], 0, None, [], 0.0
 
     try:
         st = transcript.stat()
@@ -165,14 +167,15 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
         with _AGY_MSG_CACHE_LOCK:
             cached = _AGY_MSG_CACHE.get(cache_key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == limit:
-                return cached[3], cached[4], cached[5], cached[6]
+                return cached[3], cached[4], cached[5], cached[6], cached[7]
         raw_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return [], 0, None, []
+        return [], 0, None, [], 0.0
 
     messages: List[Dict[str, Any]] = []
     latest_ctx: Optional[Dict[str, Any]] = None
     latest_steps: List[Dict[str, str]] = []
+    latest_steps_ts: float = 0.0
     # Merge consecutive assistant thinking/tool steps before final response or keep distinct turns cleanly
     for idx, line in enumerate(raw_lines):
         line = line.strip()
@@ -235,6 +238,8 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
                                     })
                             if parsed_steps:
                                 latest_steps = parsed_steps
+                                parsed_ts = _statusline.parse_iso_timestamp(ts) if ts else None
+                                latest_steps_ts = float(parsed_ts or 0.0)
                     tools.append(_summarize_tool_call(tc))
             if not resp_text and not thinking and not tools:
                 continue
@@ -289,8 +294,8 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
     with _AGY_MSG_CACHE_LOCK:
         if len(_AGY_MSG_CACHE) > 32:
             _AGY_MSG_CACHE.clear()
-        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total, latest_ctx, latest_steps)
-    return messages, total, latest_ctx, latest_steps
+        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total, latest_ctx, latest_steps, latest_steps_ts)
+    return messages, total, latest_ctx, latest_steps, latest_steps_ts
 
 
 def _find_codex_rollout_file(conv_id: str) -> Optional[pathlib.Path]:
@@ -1040,12 +1045,12 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json_body(self) -> Dict[str, Any]:
+    def _read_json_body(self, max_bytes: int = 2 * 1024 * 1024) -> Dict[str, Any]:
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             return {}
-        if length <= 0 or length > 2 * 1024 * 1024:
+        if length <= 0 or length > max_bytes:
             return {}
         raw = self.rfile.read(length)
         try:
@@ -1083,6 +1088,29 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             self.connection.sendall(resp)
             self.close_connection = True
             _bridge_ws_pty(self.connection, conv_id, server.tmux_session, cols, rows)
+            return
+
+        # Uploaded preview assets (only within UPLOAD_ROOT_DIR)
+        if path.startswith("/api/uploads/"):
+            rel = urllib.parse.unquote(path[len("/api/uploads/"):]).lstrip("/")
+            try:
+                target = (UPLOAD_ROOT_DIR / rel).resolve()
+                root = UPLOAD_ROOT_DIR.resolve()
+                if not str(target).startswith(str(root) + os.sep) or not target.is_file():
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                ext = target.suffix.lower()
+                ctype = {
+                    ".png": "image/png",
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                    ".webp": "image/webp",
+                    ".gif": "image/gif",
+                    ".pdf": "application/pdf",
+                }.get(ext, "application/octet-stream")
+                self._send_bytes(target.read_bytes(), ctype, cache_control="public, max-age=3600")
+            except OSError:
+                self.send_error(HTTPStatus.NOT_FOUND)
             return
 
         # Static vendor assets (xterm.js, css, addons)
@@ -1162,8 +1190,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             if conv.engine == "codex":
                 msgs, total, ctx_info = parse_codex_messages(conv.conv_id, limit=limit)
                 steps_list: List[Dict[str, str]] = []
+                steps_ts = 0.0
             else:
-                msgs, total, ctx_info, steps_list = parse_agy_messages(conv.conv_id, limit=limit)
+                msgs, total, ctx_info, steps_list, steps_ts = parse_agy_messages(conv.conv_id, limit=limit)
             pending_prompt = None
             activity: Dict[str, Any] = {"busy": False, "label": ""}
             if not conv.resident_info and conv.tmux_window_id:
@@ -1175,6 +1204,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "total": total,
                 "context": ctx_info,
                 "steps": steps_list,
+                "steps_updated_at": steps_ts,
+                "now": time.time(),
                 "pending_prompt": pending_prompt,
                 "activity": activity,
             })
@@ -1186,6 +1217,43 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         server: AgyHubWebServer = self.server  # type: ignore[assignment]
+
+        if path == "/api/upload":
+            body = self._read_json_body(max_bytes=int(MAX_UPLOAD_BYTES * 1.45))
+            b64 = str(body.get("data_base64") or "").strip()
+            if not b64:
+                self._send_json({"ok": False, "error": "empty_file"}, status=400)
+                return
+            if "," in b64 and b64.startswith("data:"):
+                b64 = b64.split(",", 1)[1]
+            try:
+                raw = base64.b64decode(b64, validate=False)
+            except Exception:
+                self._send_json({"ok": False, "error": "invalid_base64"}, status=400)
+                return
+            if len(raw) > MAX_UPLOAD_BYTES:
+                self._send_json({"ok": False, "error": "file_too_large", "detail": "文件超过 20MB 上限"}, status=413)
+                return
+            orig_name = os.path.basename(str(body.get("name") or "upload.bin")).strip() or "upload.bin"
+            safe_name = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+", "_", orig_name)[:80]
+            mime = str(body.get("mime") or "").lower()
+            day = datetime.datetime.now().strftime("%Y%m%d")
+            dest_dir = UPLOAD_ROOT_DIR / day
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            uid = f"{int(time.time() * 1000)}_{random.randint(1000, 9999)}"
+            dest = dest_dir / f"{uid}_{safe_name}"
+            dest.write_bytes(raw)
+            is_img = mime.startswith("image/") or dest.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic")
+            self._send_json({
+                "ok": True,
+                "path": str(dest),
+                "name": orig_name,
+                "size": len(raw),
+                "is_image": is_img,
+                "url": f"api/uploads/{day}/{urllib.parse.quote(dest.name)}",
+            })
+            return
+
         body = self._read_json_body()
 
         if path == "/api/quota/refresh":

@@ -437,22 +437,24 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .empty-stage h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink2); }
 .empty-stage p { margin: 0; font-size: 13px; max-width: 340px; }
 
-/* Collapsible Task Steps bar */
-.steps-bar {
-  display: none; flex-shrink: 0;
-  border-bottom: 1px solid var(--line);
+/* Inline Task Steps card below Agent response (auto-hides 15s after all done) */
+.steps-card {
+  display: none;
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   background: var(--rail);
+  overflow: hidden;
 }
-.steps-bar.show { display: block; }
-.steps-bar details { max-width: 860px; margin: 0 auto; }
-.steps-bar summary {
+.steps-card.show { display: block; }
+.steps-card summary {
   list-style: none; cursor: pointer;
-  padding: 7px 18px; font-size: 12px; color: var(--ink2);
+  padding: 8px 12px; font-size: 12px; color: var(--ink2);
   display: flex; align-items: center; gap: 8px;
   user-select: none;
 }
-.steps-bar summary::-webkit-details-marker { display: none; }
-.steps-bar summary:hover { color: var(--ink); }
+.steps-card summary::-webkit-details-marker { display: none; }
+.steps-card summary:hover { color: var(--ink); }
 .steps-cnt {
   font-family: var(--mono); font-size: 11px; font-weight: 600;
   color: var(--acc); background: var(--acc-soft);
@@ -464,7 +466,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .steps-list {
-  padding: 4px 18px 10px;
+  padding: 6px 12px 10px;
   display: flex; flex-direction: column; gap: 5px;
   border-top: 1px solid var(--line);
 }
@@ -477,6 +479,61 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .step-row.done .step-ico { color: var(--ok); }
 .step-row.in_progress .step-ico { color: var(--acc); }
 .step-row.failed .step-ico { color: var(--err); }
+
+/* Drag & drop overlay */
+.drop-overlay {
+  position: absolute; inset: 10px; z-index: 20;
+  border-radius: 14px; border: 2px dashed var(--acc);
+  background: var(--surface); opacity: .94;
+  display: none; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 600; color: var(--acc);
+  pointer-events: none;
+}
+.chat-pane.dragover .drop-overlay { display: flex; }
+
+/* Attachment thumbnails inside composer (top-left) */
+.attach-bar {
+  display: none; flex-wrap: wrap; gap: 8px;
+  padding: 2px 0 6px;
+}
+.attach-bar.has { display: flex; }
+.att-item {
+  position: relative;
+  display: inline-flex; align-items: center; gap: 6px;
+  border-radius: 9px; border: 1px solid var(--line2);
+  background: var(--rail); overflow: visible;
+}
+.att-item.img { width: 50px; height: 50px; padding: 0; }
+.att-item.img img {
+  width: 100%; height: 100%; object-fit: cover; border-radius: 8px; display: block;
+}
+.att-item.file {
+  height: 36px; padding: 0 26px 0 9px; max-width: 210px;
+  font-size: 12px; color: var(--ink2);
+}
+.att-fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-item.uploading { opacity: .55; }
+.att-rm {
+  position: absolute; top: -6px; right: -6px;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: var(--ink); color: var(--bg);
+  font-size: 11px; line-height: 18px; text-align: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .25);
+}
+.att-rm:hover { opacity: .85; }
+
+.composer-row {
+  display: flex; align-items: flex-end; gap: 8px; width: 100%;
+}
+.attach-btn {
+  width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0;
+  border: 1px solid var(--line2); background: var(--rail);
+  color: var(--ink2);
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.attach-btn:hover, .attach-btn:active { border-color: var(--acc); color: var(--acc); background: var(--acc-soft); }
+.attach-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; }
 
 /* Chat View */
 .chat-pane {
@@ -743,9 +800,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   box-shadow: 0 0 0 3px var(--acc-soft);
 }
 .composer textarea {
-  width: 100%; border: none; outline: none; resize: none;
+  flex: 1 1 auto; width: 100%; border: none; outline: none; resize: none;
   background: transparent; font-size: 14px; line-height: 1.5;
-  min-height: 24px; max-height: 160px;
+  min-height: 24px; max-height: 160px; overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .composer textarea::placeholder { color: var(--ink3); }
 .composer-foot {
@@ -760,6 +818,17 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   flex-shrink: 0;
 }
 .send-btn:hover { opacity: .9; }
+.stop-btn {
+  display: none; align-items: center; justify-content: center;
+  width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0;
+  border: 1px solid rgba(220, 38, 38, .35);
+  background: rgba(220, 38, 38, .10);
+  color: var(--err);
+  transition: background .15s, border-color .15s;
+}
+.stop-btn.show { display: inline-flex; }
+.stop-btn:hover, .stop-btn:active { background: rgba(220, 38, 38, .18); border-color: var(--err); }
+.stop-btn svg { width: 13px; height: 13px; fill: currentColor; }
 
 /* Terminal View */
 .term-pane {
@@ -903,13 +972,14 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   .composer-wrap { padding: 6px 10px 6px; }
   .pc-custom input { font-size: 16px; height: 38px; }
   .composer {
-    flex-direction: row; align-items: flex-end; gap: 8px;
-    padding: 7px 7px 7px 12px; border-radius: 16px;
+    flex-direction: column; align-items: stretch; gap: 6px;
+    padding: 7px 8px 7px 10px; border-radius: 16px;
   }
-  .composer textarea { font-size: 16px; line-height: 1.4; max-height: 120px; padding: 3px 0; }
-  .composer-foot { flex-shrink: 0; }
-  .comp-hint { display: none; }
-  .send-btn { height: 36px; padding: 0 14px; border-radius: 11px; font-size: 13.5px; }
+  .composer textarea { font-size: 16px; line-height: 1.4; max-height: 120px; padding: 4px 0; }
+  .attach-btn { width: 34px; height: 34px; }
+  .composer-foot { display: none; }
+  .send-btn { height: 34px; padding: 0 13px; border-radius: 10px; font-size: 13px; }
+  .stop-btn { width: 34px; height: 34px; border-radius: 10px; }
 
   .search-box input { height: 36px; font-size: 16px; }
   .field input, .field textarea { font-size: 16px; padding: 10px 12px; }
@@ -1021,11 +1091,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     <!-- Chat Mode -->
     <section class="chat-pane hidden" id="chatPane">
-      <div class="steps-bar" id="stepsBar"></div>
+      <div class="drop-overlay">松开以上传图片或文件</div>
       <div class="chat-scroll" id="chatScroll">
         <div class="chat-inner" id="chatInner"></div>
-        <div class="chat-inner" style="margin-top:12px">
-          <div class="working-pill" id="workingPill">
+        <div class="chat-inner">
+          <div class="steps-card" id="stepsCard"></div>
+          <div class="working-pill" id="workingPill" style="margin-top:10px">
             <span class="w-dots"><i></i><i></i><i></i></span>
             <span class="w-lbl" id="workingLabel">Working…</span>
           </div>
@@ -1036,10 +1107,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         <div class="prompt-card" id="promptCard"></div>
         <div class="slash-menu" id="slashMenu"></div>
         <div class="composer">
-          <textarea id="msgInput" rows="1" placeholder="输入消息、/指令 或 !命令…"></textarea>
-          <div class="composer-foot">
-            <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行</span>
+          <div class="attach-bar" id="attachBar"></div>
+          <div class="composer-row">
+            <button type="button" class="attach-btn" id="attachBtn" title="上传图片或文件">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <input type="file" id="filePicker" multiple style="display:none">
+            <textarea id="msgInput" rows="1" placeholder="输入消息、/指令 或 !命令…"></textarea>
+            <button type="button" class="stop-btn" id="stopBtn" title="停止 / 打断当前执行 (Esc)">
+              <svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>
+            </button>
             <button class="send-btn" id="sendBtn">发送</button>
+          </div>
+          <div class="composer-foot">
+            <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行 · 支持拖拽/粘贴图片</span>
           </div>
         </div>
       </div>
@@ -1181,6 +1262,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     pendingPrompt: null,
     currentCtx: null,
     activity: { busy: false, label: '' },
+    attachments: [],
+    stepsHideTimer: null,
     newEngine: 'agy',
     newModel: 'neon',
     newEffort: 'medium',
@@ -1610,23 +1693,30 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     return el.scrollHeight - el.scrollTop - el.clientHeight < 90;
   }
 
-  function renderSteps(steps) {
+  function renderSteps(steps, updatedAt, serverNow) {
     const arr = Array.isArray(steps) ? steps : [];
-    const sig = JSON.stringify(arr);
+    const doneCount = arr.filter(x => x.status === 'done' || x.status === 'skipped').length;
+    const allDone = arr.length > 0 && doneCount === arr.length;
+    const nowSec = serverNow || (Date.now() / 1000);
+    const ageSecs = (allDone && updatedAt > 0) ? (nowSec - updatedAt) : 0;
+    const expired = allDone && updatedAt > 0 && ageSecs >= 15;
+
+    const sig = expired ? 'HIDDEN' : JSON.stringify([arr, allDone]);
     if (sig === state.lastStepsSig) return;
     state.lastStepsSig = sig;
-    const bar = $('#stepsBar');
-    if (!arr.length) {
-      bar.classList.remove('show');
-      bar.innerHTML = '';
+    clearTimeout(state.stepsHideTimer);
+
+    const card = $('#stepsCard');
+    if (!arr.length || expired) {
+      card.classList.remove('show');
+      card.innerHTML = '';
       return;
     }
-    const doneCount = arr.filter(x => x.status === 'done' || x.status === 'skipped').length;
-    const allDone = doneCount === arr.length;
+
     const active = arr.find(x => x.status === 'in_progress') || arr.find(x => x.status === 'pending') || arr[arr.length - 1];
     const ico = st => st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
-    const wasOpen = bar.querySelector('details')?.open ?? (!allDone);
-    bar.innerHTML = `
+    const wasOpen = card.querySelector('details')?.open ?? (!allDone);
+    card.innerHTML = `
       <details ${wasOpen ? 'open' : ''}>
         <summary>
           <span class="steps-cnt ${allDone ? 'done' : ''}">${doneCount}/${arr.length}</span>
@@ -1637,7 +1727,16 @@ button:disabled { opacity: .42; cursor: not-allowed; }
           ${arr.map(x => `<div class="step-row ${esc(x.status)}"><span class="step-ico">${ico(x.status)}</span><span>${esc(x.title)}</span></div>`).join('')}
         </div>
       </details>`;
-    bar.classList.add('show');
+    card.classList.add('show');
+
+    if (allDone && updatedAt > 0 && ageSecs < 15) {
+      const remMs = Math.max(200, Math.round((15 - ageSecs) * 1000));
+      state.stepsHideTimer = setTimeout(() => {
+        card.classList.remove('show');
+        card.innerHTML = '';
+        state.lastStepsSig = 'HIDDEN';
+      }, remMs);
+    }
   }
 
   function renderWorkingPill(act) {
@@ -1654,6 +1753,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (s && !s.is_resident) {
       $('#hdrDot').className = 'st-dot ' + (busy ? 'working' : '');
     }
+    const stopBtn = $('#stopBtn');
+    if (stopBtn) stopBtn.classList.toggle('show', Boolean(busy && s && !s.is_resident));
     if (busy && !wasBusy && isNearBottom($('#chatScroll'))) {
       $('#chatScroll').scrollTop = $('#chatScroll').scrollHeight;
     }
@@ -1666,7 +1767,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const data = await api(`api/sessions/${encodeURIComponent(id)}/messages?limit=80`);
       if (state.selectedId !== id) return;
       renderWorkingPill(data.activity || { busy: false, label: '' });
-      renderSteps(data.steps || []);
+      renderSteps(data.steps || [], Number(data.steps_updated_at || 0), Number(data.now || 0));
       const newCtx = data.context || null;
       if (JSON.stringify(newCtx) !== JSON.stringify(state.currentCtx)) {
         state.currentCtx = newCtx;
@@ -1871,12 +1972,139 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
   });
 
+  // --- Attachments (file picker, drag & drop, clipboard paste) ---
+  function renderAttachments() {
+    const bar = $('#attachBar');
+    if (!state.attachments.length) {
+      bar.classList.remove('has');
+      bar.innerHTML = '';
+      return;
+    }
+    bar.innerHTML = state.attachments.map((a, idx) => {
+      const upCls = a.uploading ? ' uploading' : '';
+      if (a.is_image && a.previewUrl) {
+        return `<div class="att-item img${upCls}" title="${esc(a.name)}"><img src="${esc(a.previewUrl)}" alt="${esc(a.name)}"><button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
+      }
+      return `<div class="att-item file${upCls}" title="${esc(a.name)}"><span class="att-fname">${esc(a.name)}</span><button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
+    }).join('');
+    bar.classList.add('has');
+  }
+
+  $('#attachBar').addEventListener('click', e => {
+    const rm = e.target.closest('[data-rm]');
+    if (!rm) return;
+    const idx = Number(rm.dataset.rm);
+    const removed = state.attachments.splice(idx, 1)[0];
+    if (removed && removed.blobUrl) {
+      try { URL.revokeObjectURL(removed.blobUrl); } catch {}
+    }
+    renderAttachments();
+  });
+
+  async function uploadFiles(fileList) {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    for (const file of files) {
+      if (file.size > 20 * 1024 * 1024) {
+        toast(`${file.name} 超过 20MB 上限`, true);
+        continue;
+      }
+      const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|heic)$/i.test(file.name);
+      const blobUrl = isImg ? URL.createObjectURL(file) : '';
+      const rec = { name: file.name || 'image.png', is_image: isImg, previewUrl: blobUrl, blobUrl, uploading: true, path: '' };
+      state.attachments.push(rec);
+      renderAttachments();
+      try {
+        const b64 = await new Promise((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => resolve(String(fr.result || ''));
+          fr.onerror = () => reject(new Error('读取文件失败'));
+          fr.readAsDataURL(file);
+        });
+        const res = await api('api/upload', {
+          method: 'POST',
+          body: JSON.stringify({ name: rec.name, mime: file.type || '', data_base64: b64 }),
+        });
+        rec.uploading = false;
+        rec.path = res.path;
+        rec.is_image = res.is_image;
+        if (!rec.previewUrl && res.is_image && res.url) rec.previewUrl = res.url;
+        renderAttachments();
+      } catch (err) {
+        const i = state.attachments.indexOf(rec);
+        if (i >= 0) state.attachments.splice(i, 1);
+        renderAttachments();
+        toast('上传失败: ' + err.message, true);
+      }
+    }
+  }
+
+  $('#attachBtn').onclick = () => $('#filePicker').click();
+  $('#filePicker').addEventListener('change', e => {
+    uploadFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  // Drag & drop files anywhere onto chat pane
+  let dragDepth = 0;
+  const chatPaneEl = $('#chatPane');
+  chatPaneEl.addEventListener('dragenter', e => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepth++;
+    chatPaneEl.classList.add('dragover');
+  });
+  chatPaneEl.addEventListener('dragover', e => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+  });
+  chatPaneEl.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) chatPaneEl.classList.remove('dragover');
+  });
+  chatPaneEl.addEventListener('drop', e => {
+    e.preventDefault();
+    dragDepth = 0;
+    chatPaneEl.classList.remove('dragover');
+    if (e.dataTransfer?.files?.length) uploadFiles(e.dataTransfer.files);
+  });
+
+  // Paste image directly into composer
+  $('#msgInput').addEventListener('paste', e => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files = [];
+    for (const it of items) {
+      if (it.kind === 'file') {
+        const f = it.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length) {
+      e.preventDefault();
+      uploadFiles(files);
+    }
+  });
+
   // --- Send message ---
   async function sendMessage() {
     const s = currentSession();
     const ta = $('#msgInput');
-    const msg = ta.value.trim();
-    if (!s || !msg) return;
+    const rawMsg = ta.value.trim();
+    if (!s) return;
+    if (state.attachments.some(a => a.uploading)) {
+      toast('附件仍在上传中，请稍候…');
+      return;
+    }
+    const readyAtts = state.attachments.filter(a => a.path);
+    if (!rawMsg && !readyAtts.length) return;
+
+    let msg = rawMsg;
+    if (readyAtts.length) {
+      const attLines = readyAtts.map(a => `[已上传${a.is_image ? '图片' : '文件'}: ${a.path}]`).join('\n');
+      msg = msg ? `${msg}\n\n${attLines}` : `请查看我上传的附件：\n${attLines}`;
+    }
+
     $('#slashMenu').classList.remove('open');
     $('#sendBtn').disabled = true;
     $('#sendBtn').textContent = '发送中';
@@ -1887,6 +2115,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       });
       ta.value = '';
       ta.style.height = 'auto';
+      state.attachments.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
+      state.attachments = [];
+      renderAttachments();
       if (MOBILE.matches) ta.blur();
       toast(msg.startsWith('!') ? '已注入对话执行 Shell 命令' : (msg.startsWith('/') ? '已发送指令 ' + msg.split(' ')[0] : '已发送'));
       setTimeout(() => { loadMessages(true); loadSessions(); }, 700);
@@ -1898,10 +2129,33 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
   }
   $('#sendBtn').onclick = sendMessage;
+  $('#stopBtn').onclick = async () => {
+    const s = currentSession();
+    if (!s || s.is_resident) return;
+    $('#stopBtn').disabled = true;
+    try {
+      await api(`api/sessions/${encodeURIComponent(s.conv_id)}/keys`, {
+        method: 'POST', body: JSON.stringify({ key: 'esc' }),
+      });
+      toast('已发送中断信号 (Esc)');
+      setTimeout(() => loadMessages(false), 500);
+    } catch (e) {
+      toast('中断失败: ' + e.message, true);
+    } finally {
+      $('#stopBtn').disabled = false;
+    }
+  };
   $('#msgInput').addEventListener('input', e => {
     const ta = e.target;
     ta.style.height = 'auto';
-    ta.style.height = Math.min(MOBILE.matches ? 120 : 160, ta.scrollHeight) + 'px';
+    const maxH = MOBILE.matches ? 120 : 160;
+    ta.style.height = Math.min(maxH, ta.scrollHeight) + 'px';
+    // Keep cursor & newly typed newlines visible at bottom when textarea hits max-height
+    requestAnimationFrame(() => {
+      if (ta.selectionStart >= ta.value.length - 1) {
+        ta.scrollTop = ta.scrollHeight;
+      }
+    });
     updateSlashMenu();
     if (ta.value.startsWith('!')) {
       $('#compHint').textContent = 'Shell 模式：直接交给当前对话执行（输出进入对话上下文）';

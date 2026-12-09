@@ -49,6 +49,8 @@ WEB_VENDOR_DIR = _THIS_DIR / "web_vendor"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _CODEX_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CODEX_FILE_CACHE_LOCK = threading.Lock()
+_AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int]] = {}
+_AGY_MSG_CACHE_LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------------------
@@ -131,11 +133,20 @@ def _summarize_tool_call(tc: Any) -> Dict[str, str]:
 
 
 def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int]:
-    transcript = _hub.APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    logs_dir = _hub.APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs"
+    full_path = logs_dir / "transcript_full.jsonl"
+    compact_path = logs_dir / "transcript.jsonl"
+    transcript = full_path if full_path.is_file() else compact_path
     if not transcript.is_file():
         return [], 0
 
     try:
+        st = transcript.stat()
+        cache_key = str(transcript)
+        with _AGY_MSG_CACHE_LOCK:
+            cached = _AGY_MSG_CACHE.get(cache_key)
+            if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == limit:
+                return cached[3], cached[4]
         raw_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return [], 0
@@ -232,6 +243,10 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
     total = len(messages)
     if limit > 0 and total > limit:
         messages = messages[-limit:]
+    with _AGY_MSG_CACHE_LOCK:
+        if len(_AGY_MSG_CACHE) > 32:
+            _AGY_MSG_CACHE.clear()
+        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total)
     return messages, total
 
 
@@ -377,6 +392,10 @@ def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, 
     total = len(messages)
     if limit > 0 and total > limit:
         messages = messages[-limit:]
+    with _AGY_MSG_CACHE_LOCK:
+        if len(_AGY_MSG_CACHE) > 32:
+            _AGY_MSG_CACHE.clear()
+        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total)
     return messages, total
 
 

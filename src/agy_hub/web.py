@@ -652,8 +652,65 @@ def _ensure_conv_tmux_window(conv: _hub.Conversation, session: str) -> Optional[
     return None
 
 
+def _dismiss_codex_update_prompt(win_id: str) -> None:
+    """If Codex is paused on its 'Update available ... esc skip' modal, press Escape to skip it."""
+    if not win_id:
+        return
+    try:
+        cap = subprocess.check_output(
+            ["tmux", "capture-pane", "-p", "-t", win_id, "-S", "-20"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        )
+        if "Update available" in cap and ("esc skip" in cap.lower() or "Skip until next version" in cap):
+            subprocess.run(["tmux", "send-keys", "-t", win_id, "Escape"], stderr=subprocess.DEVNULL, timeout=1.5)
+            time.sleep(0.8)
+    except (subprocess.SubprocessError, FileNotFoundError):
+        pass
+
+
+def _paste_text_to_tmux_window(win_id: str, text: str) -> Tuple[bool, Dict[str, Any]]:
+    """Deliver raw text directly into a tmux window via bracketed paste + Enter (used for pending-@XX sessions)."""
+    _dismiss_codex_update_prompt(win_id)
+    ready, reason = _hub._check_pane_ready_for_input(win_id)
+    if not ready:
+        return False, {"ok": False, "error": "target_not_ready", "detail": reason}
+    buf_name = f"agy-web-{os.getpid()}-{random.randint(1000, 9999)}"
+    try:
+        subprocess.run(
+            ["tmux", "load-buffer", "-b", buf_name, "-"],
+            input=text,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            timeout=3.0,
+            check=True,
+        )
+        subprocess.run(
+            ["tmux", "paste-buffer", "-p", "-b", buf_name, "-t", win_id, "-d"],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            timeout=3.0,
+            check=True,
+        )
+        time.sleep(0.18)
+        subprocess.run(
+            ["tmux", "send-keys", "-t", win_id, "Enter"],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            timeout=3.0,
+            check=True,
+        )
+        return True, {"ok": True, "mode": "tmux-pending"}
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        subprocess.run(["tmux", "delete-buffer", "-b", buf_name], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        return False, {"ok": False, "error": "tmux_paste_failed", "detail": str(e)}
+
+
 def _send_keys_literal_command(win_id: str, text: str) -> Tuple[bool, Dict[str, Any]]:
     """Type a slash (/...) or bang (!...) command literally into tmux so agy/codex TUI parses it natively."""
+    _dismiss_codex_update_prompt(win_id)
     ready, reason = _hub._check_pane_ready_for_input(win_id)
     if not ready:
         return False, {"ok": False, "error": "target_not_ready", "detail": reason}
@@ -841,15 +898,38 @@ def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[
         # Wait briefly for agy/codex TUI prompt to appear before pasting
         deadline = time.time() + 8.0
         while time.time() < deadline:
+            _dismiss_codex_update_prompt(win_id)
             ready, _ = _hub._check_pane_ready_for_input(win_id)
             if ready:
                 break
             time.sleep(0.35)
+    else:
+        _dismiss_codex_update_prompt(win_id)
 
     # Single-line slash (/...) or bang (!...) commands must be typed literally (not bracketed-pasted)
     # so agy/codex TUI triggers native slash command / shell execution inside the conversation context.
     if "\n" not in text and (text.startswith("/") or text.startswith("!")):
         return _send_keys_literal_command(win_id, text)
+
+    # Fresh blank Codex/AGY sessions have conv_id='pending-@XX' until their first message creates a rollout/transcript.
+    # Paste directly into their live tmux window and wait briefly for the real conv_id to bind.
+    if conv.conv_id.startswith("pending-"):
+        ok, res = _paste_text_to_tmux_window(win_id, text)
+        if not ok:
+            return False, res
+        bound_id = ""
+        deadline = time.time() + 4.0
+        while time.time() < deadline:
+            for c in _hub.load_conversations(session):
+                if c.tmux_window_id == win_id and not c.conv_id.startswith("pending-"):
+                    bound_id = c.conv_id
+                    break
+            if bound_id:
+                break
+            time.sleep(0.35)
+        if bound_id:
+            res["new_conv_id"] = bound_id
+        return True, res
 
     # Deliver using agy-hub send --raw --stdin so user sees their exact prompt (no cross-agent envelope)
     hub_script = str(_THIS_DIR / "hub.py")
@@ -1435,6 +1515,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             matched: Optional[_hub.Conversation] = None
             deadline = time.time() + 10.0
             while time.time() <= deadline:
+                if engine == "codex":
+                    _dismiss_codex_update_prompt(win_id)
                 for c in _hub.load_conversations(server.tmux_session):
                     if c.tmux_window_id == win_id and not c.conv_id.startswith("pending-"):
                         matched = c

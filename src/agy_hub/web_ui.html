@@ -1661,6 +1661,21 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     try {
       const data = await api(`api/sessions?all_workspaces=${state.allWorkspaces ? 1 : 0}`);
       state.sessions = data.sessions || [];
+      // If user is viewing a pending-@XX session that just bound to a real conv_id, migrate seamlessly
+      if (state.selectedId && state.selectedId.startsWith('pending-')) {
+        const winId = state.selectedId.slice('pending-'.length);
+        const bound = state.sessions.find(s => !s.conv_id.startsWith('pending-') && s.tmux_window_id === winId);
+        if (bound) {
+          if (state.pendingSends[state.selectedId]) {
+            state.pendingSends[bound.conv_id] = (state.pendingSends[bound.conv_id] || []).concat(state.pendingSends[state.selectedId]);
+            delete state.pendingSends[state.selectedId];
+          }
+          state.selectedId = bound.conv_id;
+          state.lastMsgSig = '';
+          syncHash();
+          loadMessages(true);
+        }
+      }
       renderSessions();
       updateHeader();
     } catch {}
@@ -2418,11 +2433,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     sendingLock = true;
     try {
-      await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
+      const sendRes = await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
         method: 'POST',
         body: JSON.stringify({ message: msg }),
       });
       savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
+      if (sendRes && sendRes.new_conv_id && state.selectedId === convId) {
+        if (state.pendingSends[convId]) {
+          state.pendingSends[sendRes.new_conv_id] = (state.pendingSends[sendRes.new_conv_id] || []).concat(state.pendingSends[convId]);
+          delete state.pendingSends[convId];
+        }
+        state.selectedId = sendRes.new_conv_id;
+        state.lastMsgSig = '';
+        syncHash();
+      }
       if (tuiOnlySlash) {
         toast('已执行 ' + msg.split(' ')[0]);
       }

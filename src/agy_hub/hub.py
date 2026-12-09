@@ -397,7 +397,7 @@ def engine_badge(engine: str) -> str:
 def engine_resume_cmd(conv: Conversation) -> List[str]:
     if conv.engine == "codex":
         base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
-        return base + ["--dangerously-bypass-approvals-and-sandbox", "resume", conv.conv_id]
+        return base + ["--dangerously-bypass-approvals-and-sandbox", "-c", "check_for_update_on_startup=false", "resume", conv.conv_id]
     return ["agy", "--dangerously-skip-permissions", "-r", conv.conv_id]
 
 
@@ -460,7 +460,7 @@ def engine_new_cmd(engine: str, prompt: str, model: Optional[str] = None, effort
     resolved_model = resolve_model_alias(engine, model)
     if engine == "codex":
         base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
-        base += ["--dangerously-bypass-approvals-and-sandbox"]
+        base += ["--dangerously-bypass-approvals-and-sandbox", "-c", "check_for_update_on_startup=false"]
         if resolved_model:
             base += ["-m", resolved_model]
         eff = (effort or "medium").strip()

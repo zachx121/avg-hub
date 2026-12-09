@@ -595,6 +595,16 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   font-variant-numeric: tabular-nums;
 }
 .msg.user .msg-meta { justify-content: flex-end; padding-right: 4px; }
+.msg-sys-divider {
+  display: flex; align-items: center; gap: 10px;
+  margin: 2px 0;
+  font-size: 11px; color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+.msg-sys-divider::before, .msg-sys-divider::after {
+  content: ''; flex: 1 1 auto; height: 1px; background: var(--line);
+}
+.msg-sys-divider span { white-space: nowrap; }
 .msg.user.queued .msg-user-bubble {
   opacity: .78;
   border-style: dashed;
@@ -1856,12 +1866,19 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
       const queuedHtml = activeQueued.map(p => {
         const tStr = fmtMsgTime(new Date(p.ts).toISOString());
-        const statusTxt = (state.activity.busy || p.busyWhenSent) ? '排队中，等待当前步骤完成' : '已发送，等待处理';
+        const isCompact = /^\/compact(\s|$)/i.test(p.text.trim());
+        const statusTxt = (state.activity.busy || p.busyWhenSent)
+          ? '排队中，等待当前步骤完成'
+          : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');
         return `<div class="msg user queued"><div class="msg-user-bubble">${esc(p.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
       }).join('');
 
       $('#chatInner').innerHTML = msgs.map(m => {
         const tStr = fmtMsgTime(m.ts);
+        if (m.role === 'system') {
+          const lbl = tStr ? `${m.text} · ${tStr}` : m.text;
+          return `<div class="msg-sys-divider"><span>${esc(lbl)}</span></div>`;
+        }
         if (m.role === 'user') {
           const uMeta = tStr ? `<div class="msg-meta"><span>${esc(tStr)}</span></div>` : '';
           return `<div class="msg user"><div class="msg-user-bubble">${esc(m.text)}</div>${uMeta}</div>`;
@@ -2179,7 +2196,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     // 1. Snapshot for rollback on error, then update UI immediately in the same frame (0ms)
     const convId = s.conv_id;
     const savedAtts = state.attachments.slice();
-    const pendingItem = !msg.startsWith('/') ? {
+    const tuiOnlySlash = /^\/(usage|model|effort)(\s|$)/i.test(msg);
+    const pendingItem = !tuiOnlySlash ? {
       id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
       text: msg,
       ts: Date.now(),
@@ -2197,7 +2215,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       state.pendingSends[convId].push(pendingItem);
       // Append bubble synchronously so it appears in the exact same frame as tap
       const tStr = fmtMsgTime(new Date(pendingItem.ts).toISOString());
-      const statusTxt = pendingItem.busyWhenSent ? '排队中，等待当前步骤完成' : '已发送，等待处理';
+      const isCompact = /^\/compact(\s|$)/i.test(pendingItem.text.trim());
+      const statusTxt = pendingItem.busyWhenSent
+        ? '排队中，等待当前步骤完成'
+        : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');
       const wrap = document.createElement('div');
       wrap.className = 'msg user queued';
       wrap.dataset.qid = pendingItem.id;
@@ -2219,7 +2240,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         body: JSON.stringify({ message: msg }),
       });
       savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
-      if (msg.startsWith('/')) {
+      if (tuiOnlySlash) {
         toast('已执行 ' + msg.split(' ')[0]);
       }
       setTimeout(() => { loadMessages(false); loadSessions(); }, 600);

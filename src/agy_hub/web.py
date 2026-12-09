@@ -120,7 +120,11 @@ def _tail_latest_snippet(conv: _hub.Conversation) -> str:
             elif stype == "GENERIC":
                 src = str(obj.get("source") or "").upper()
                 content = obj.get("content")
-                if isinstance(content, str) and ("<USER_REQUEST>" in content or src == "USER"):
+                if (
+                    isinstance(content, str)
+                    and src in ("USER", "USER_EXPLICIT")
+                    and not content.startswith("Created At:")
+                ):
                     txt = _strip_system_tags(content)
                     if txt and not txt.startswith("[Message] timestamp="):
                         snippet = _hub.sanitize_one_line(txt)[:120]
@@ -349,11 +353,26 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
                     "model": model,
                     "ts": ts,
                 })
+        elif stype == "CHECKPOINT":
+            messages.append({
+                "id": f"c-{step_id}",
+                "role": "system",
+                "kind": "compact",
+                "text": "上下文已压缩",
+                "thinking": "",
+                "tools": [],
+                "model": "",
+                "ts": ts,
+            })
         elif stype in ("GENERIC",):
-            # Some resident / injected user turns appear as GENERIC with source=USER or <USER_REQUEST>
+            # Only treat GENERIC as user input when explicitly sourced from USER (never MODEL tool output)
             src = str(obj.get("source") or "").upper()
             content = obj.get("content")
-            if isinstance(content, str) and ("<USER_REQUEST>" in content or src == "USER"):
+            if (
+                isinstance(content, str)
+                and src in ("USER", "USER_EXPLICIT")
+                and not content.startswith("Created At:")
+            ):
                 txt = _strip_system_tags(content)
                 if txt and not txt.startswith("[Message] timestamp="):
                     messages.append({

@@ -1774,7 +1774,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const s = currentSession();
     const nextMode = preferredMode || (s && s.is_resident ? 'chat' : state.mode);
     setMode(nextMode);
-    if (nextMode === 'chat') loadMessages(true);
   }
 
   // --- Chat Messages ---
@@ -1945,6 +1944,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       } else if (stick) {
         sc.scrollTop = sc.scrollHeight;
         $('#jumpBtn').classList.remove('show');
+        if (forceScroll) {
+          requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
+          setTimeout(() => {
+            if (state.selectedId === id) sc.scrollTop = sc.scrollHeight;
+          }, 90);
+        }
       } else {
         $('#jumpBtn').classList.add('show');
       }
@@ -2327,9 +2332,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       scrollChatToBottom();
     }
 
-    // Dismiss mobile keyboard AFTER the optimistic bubble has clearly landed in view
+    // Dismiss mobile keyboard in the exact same frame as the optimistic bubble
     if (MOBILE.matches) {
-      setTimeout(() => ta.blur(), 180);
+      ta.blur();
     }
 
     sendingLock = true;
@@ -2674,25 +2679,74 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   //    - Right-swipe again -> enter highlighted session & close drawer
   //    - Left-swipe -> cancel & close drawer
   let drag = null;
+  let lastSelectionChangeAt = 0;
+  function hasActiveSelection() {
+    if (Date.now() - lastSelectionChangeAt < 450) return true;
+    const sel = window.getSelection ? window.getSelection() : null;
+    return Boolean(sel && !sel.isCollapsed && sel.toString().length > 0);
+  }
+  function hasHorizScrollAncestor(el) {
+    let cur = el && el.nodeType === 1 ? el : el?.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (cur.id === 'chatScroll' || cur.id === 'sessList') break;
+      if (cur.scrollWidth > cur.clientWidth + 2) {
+        const ox = getComputedStyle(cur).overflowX;
+        if (ox === 'auto' || ox === 'scroll') return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+  function cancelDrawerDrag() {
+    if (!drag) return;
+    const wasOpen = drag.isOpen;
+    drag = null;
+    const rail = $('#rail');
+    const scrim = $('#scrim');
+    rail.classList.remove('dragging');
+    scrim.classList.remove('dragging');
+    rail.style.transform = '';
+    scrim.style.opacity = '';
+    scrim.style.display = '';
+    if (wasOpen) openDrawer();
+    else closeDrawer();
+  }
+  document.addEventListener('selectionchange', () => {
+    lastSelectionChangeAt = Date.now();
+    if (drag && !drag.isOpen) cancelDrawerDrag();
+  });
+
   document.addEventListener('touchstart', e => {
-    if (!NARROW.matches || e.touches.length !== 1) return;
-    if ($('#newModal').classList.contains('open')) return;
+    if (!NARROW.matches) return;
+    if (e.touches.length !== 1) {
+      if (drag) cancelDrawerDrag();
+      return;
+    }
+    if (
+      $('#newModal').classList.contains('open') ||
+      $('#moreMenu').classList.contains('open') ||
+      $('#slashMenu').classList.contains('open')
+    ) return;
     const t = e.touches[0];
     const isOpen = $('#rail').classList.contains('open');
     if (!isOpen) {
       if (state.mode === 'term') return;
-      if (e.target.closest && e.target.closest('pre, .tbl-wrap, .composer, .term-bar')) return;
+      if (hasActiveSelection()) return;
+      if (e.target.closest && e.target.closest('pre, .tbl-wrap, .composer, .term-bar, .attach-bar, .prompt-card, .slash-menu, .pop-menu, input, textarea, select, [contenteditable="true"]')) return;
+      if (hasHorizScrollAncestor(e.target)) return;
     } else {
       // Let search input / top controls behave normally
       if (e.target.closest && e.target.closest('.rail-top, .rail-ctl, .quota-card')) return;
     }
     const w = $('#rail').getBoundingClientRect().width || Math.min(window.innerWidth * 0.86, 320);
+    const now = performance.now();
     drag = {
       x0: t.clientX,
       y0: t.clientY,
+      t0: now,
       lastX: t.clientX,
       lastY: t.clientY,
-      lastT: performance.now(),
+      lastT: now,
       pickAccumY: 0,
       vx: 0,
       w,
@@ -2703,16 +2757,22 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   }, { passive: true });
 
   document.addEventListener('touchmove', e => {
-    if (!drag || e.touches.length !== 1) return;
+    if (!drag) return;
+    if (e.touches.length !== 1) { cancelDrawerDrag(); return; }
     const t = e.touches[0];
     const dx = t.clientX - drag.x0;
     const dy = t.clientY - drag.y0;
     const stepDy = t.clientY - drag.lastY;
 
     if (!drag.locked) {
-      if (Math.hypot(dx, dy) < 6) return;
+      if (Math.hypot(dx, dy) < 8) return;
       if (!drag.isOpen) {
-        if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 0.85) {
+        // Yield to text selection, selection handle dragging, or long-press-then-drag
+        if (hasActiveSelection() || (performance.now() - drag.t0) > 260) {
+          drag.locked = 'ignore';
+          return;
+        }
+        if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 0.9) {
           drag.locked = 'open';
           $('#rail').classList.add('dragging');
           $('#scrim').classList.add('dragging');

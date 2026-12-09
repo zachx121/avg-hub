@@ -1217,14 +1217,32 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self.send_error(HTTPStatus.NOT_FOUND)
             return
 
-        # Static vendor assets (xterm.js, css, addons)
+        # Root favicon / apple-touch-icon shortcuts
+        if path in ("/favicon.svg", "/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+            fname = "favicon.svg" if path.endswith(".svg") else "apple-touch-icon.png"
+            fpath = WEB_VENDOR_DIR / fname
+            if fpath.is_file():
+                ctype = "image/svg+xml" if fname.endswith(".svg") else "image/png"
+                self._send_bytes(fpath.read_bytes(), ctype, cache_control="public, max-age=86400")
+                return
+
+        # Static vendor assets (xterm.js, css, addons, icons)
         if "/vendor/" in path:
             fname = os.path.basename(path)
             fpath = WEB_VENDOR_DIR / fname
             if not fpath.is_file():
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
-            ctype = "text/css; charset=utf-8" if fname.endswith(".css") else "application/javascript; charset=utf-8"
+            if fname.endswith(".css"):
+                ctype = "text/css; charset=utf-8"
+            elif fname.endswith(".svg"):
+                ctype = "image/svg+xml"
+            elif fname.endswith(".png"):
+                ctype = "image/png"
+            elif fname.endswith(".ico"):
+                ctype = "image/x-icon"
+            else:
+                ctype = "application/javascript; charset=utf-8"
             self._send_bytes(fpath.read_bytes(), ctype, cache_control="public, max-age=86400")
             return
 

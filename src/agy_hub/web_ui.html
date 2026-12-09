@@ -6,6 +6,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>AGY Hub</title>
+<link rel="icon" type="image/svg+xml" href="vendor/favicon.svg" sizes="any">
+<link rel="icon" type="image/png" href="vendor/apple-touch-icon.png" sizes="180x180">
+<link rel="apple-touch-icon" href="vendor/apple-touch-icon.png" sizes="180x180">
+<link rel="apple-touch-icon-precomposed" href="vendor/apple-touch-icon.png" sizes="180x180">
 <script>
 if (!location.pathname.endsWith('/') && !location.pathname.endsWith('.html')) {
   location.replace(location.pathname + '/' + location.search + location.hash);
@@ -139,10 +143,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   font-size: 14.5px;
   letter-spacing: -.01em;
 }
-.brand-dot {
-  width: 8px; height: 8px; border-radius: 50%;
-  background: var(--acc);
-  box-shadow: 0 0 0 3px var(--acc-soft);
+.brand-logo {
+  width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0;
+  display: block; object-fit: contain;
 }
 .rail-top-actions { display: flex; align-items: center; gap: 4px; }
 
@@ -1073,7 +1076,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   <!-- Left Session Rail -->
   <aside class="rail" id="rail">
     <div class="rail-top">
-      <div class="brand"><span class="brand-dot"></span><span>AGY Hub</span></div>
+      <div class="brand"><img class="brand-logo" src="vendor/favicon.svg" alt="AGY Hub"><span>AGY Hub</span></div>
       <div class="rail-top-actions">
         <button class="icon-btn" id="themeBtn" title="切换浅色/深色主题">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>

@@ -6,6 +6,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>AGY Hub</title>
+<script>
+if (!location.pathname.endsWith('/') && !location.pathname.endsWith('.html')) {
+  location.replace(location.pathname + '/' + location.search + location.hash);
+}
+</script>
 <link rel="stylesheet" href="vendor/xterm.css">
 <style>
 :root {

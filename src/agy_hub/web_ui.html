@@ -796,7 +796,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         <button class="icon-btn" id="themeBtn" title="切换浅色/深色主题">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         </button>
-        <button class="btn-primary" id="newBtn" title="新建对话 (⌘K)">
+        <button class="btn-primary" id="newBtn" title="新建对话">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
           <span>新建</span>
         </button>
@@ -1308,7 +1308,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     } else if (!s.has_tmux) {
       $('#compHint').textContent = '历史会话未唤醒 · 发送时自动后台恢复并投递';
     } else {
-      $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行 · ⌘. 切换对话/终端';
+      $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行';
     }
   }
 
@@ -1867,17 +1867,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       btn.textContent = '创建并进入';
     }
   };
-
-  // --- Global shortcuts ---
-  window.addEventListener('keydown', e => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault(); openNewModal();
-    } else if ((e.metaKey || e.ctrlKey) && e.key === '.') {
-      e.preventDefault(); if (state.selectedId) setMode(state.mode === 'chat' ? 'term' : 'chat');
-    } else if (e.key === 'Escape' && $('#newModal').classList.contains('open')) {
-      closeNewModal();
-    }
-  });
 
   // --- Bootstrap ---
   async function init() {

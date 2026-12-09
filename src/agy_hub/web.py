@@ -58,9 +58,15 @@ _CODEX_FILE_CACHE_LOCK = threading.Lock()
 def _strip_system_tags(text: str) -> str:
     if not text:
         return ""
-    # Strip <CONTEXT_SUMMARY>...</CONTEXT_SUMMARY> and <ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>
-    cleaned = re.sub(r"<CONTEXT_SUMMARY>[\s\S]*?</CONTEXT_SUMMARY>", "", text)
-    cleaned = re.sub(r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>", "", cleaned)
+    cleaned = text
+    for tag in (
+        "CONTEXT_SUMMARY",
+        "ADDITIONAL_METADATA",
+        "USER_SETTINGS_CHANGE",
+        "SYSTEM_MESSAGE",
+        "EPHEMERAL_MESSAGE",
+    ):
+        cleaned = re.sub(rf"<{tag}>[\s\S]*?</{tag}>", "", cleaned)
     cleaned = re.sub(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", r"\1", cleaned)
     return cleaned.strip()
 
@@ -89,6 +95,18 @@ def _extract_agy_user_text(obj: Dict[str, Any]) -> str:
     return ""
 
 
+def _unquote_json_scalar(val: Any) -> str:
+    s = str(val).strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            unq = json.loads(s)
+            if isinstance(unq, str):
+                return unq.strip()
+        except Exception:
+            pass
+    return s
+
+
 def _summarize_tool_call(tc: Any) -> Dict[str, str]:
     if not isinstance(tc, dict):
         return {"name": "tool", "summary": str(tc)[:140]}
@@ -103,10 +121,11 @@ def _summarize_tool_call(tc: Any) -> Dict[str, str]:
     if isinstance(args, dict):
         for k in ("toolSummary", "CommandLine", "command", "cmd", "Path", "path", "query", "Description", "Prompt", "Message"):
             if k in args and args[k]:
-                summary = str(args[k]).strip().replace("\n", " ")[:180]
+                summary = _unquote_json_scalar(args[k]).replace("\n", " ")[:180]
                 break
         if not summary:
-            summary = json.dumps(args, ensure_ascii=False)[:160]
+            cleaned_args = {k: _unquote_json_scalar(v) for k, v in args.items()}
+            summary = json.dumps(cleaned_args, ensure_ascii=False)[:160]
     return {"name": name, "summary": summary}
 
 
@@ -150,7 +169,13 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
                     "ts": ts,
                 })
         elif stype == "PLANNER_RESPONSE":
-            resp_text = str(obj.get("response") or obj.get("modified_response") or obj.get("text") or "").strip()
+            resp_text = str(
+                obj.get("content")
+                or obj.get("response")
+                or obj.get("modified_response")
+                or obj.get("text")
+                or ""
+            ).strip()
             thinking = str(obj.get("thinking") or "").strip()
             raw_tcs = obj.get("tool_calls")
             tools: List[Dict[str, str]] = []

@@ -1958,29 +1958,18 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     menu.classList.add('open');
   }
 
-  $('#slashMenu').addEventListener('click', async e => {
+  $('#slashMenu').addEventListener('click', e => {
     const btn = e.target.closest('.slash-item');
     if (!btn) return;
     const cmd = btn.dataset.scmd;
-    const openTerm = btn.dataset.term === '1';
-    const imm = btn.dataset.imm === '1';
+    const standalone = btn.dataset.imm === '1' || btn.dataset.term === '1';
     $('#slashMenu').classList.remove('open');
-    if (openTerm) {
-      $('#msgInput').value = '';
-      const s = currentSession();
-      if (s && !s.is_resident) {
-        setMode('term');
-        setTimeout(() => {
-          api(`api/sessions/${encodeURIComponent(s.conv_id)}/send`, {
-            method: 'POST', body: JSON.stringify({ message: cmd }),
-          }).catch(() => {});
-        }, 450);
-      }
-      return;
-    }
-    $('#msgInput').value = imm ? cmd : (cmd + ' ');
-    $('#msgInput').focus();
-    if (imm) sendMessage();
+    const ta = $('#msgInput');
+    ta.value = standalone ? cmd : (cmd + ' ');
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(MOBILE.matches ? 120 : 160, ta.scrollHeight) + 'px';
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
   });
 
   function renderPromptCard(pp) {
@@ -2197,6 +2186,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     // 1. Snapshot for rollback on error, then update UI immediately in the same frame (0ms)
     const convId = s.conv_id;
     const savedAtts = state.attachments.slice();
+    const isTermMenuSlash = /^\/(model|effort)(\s|$)/i.test(msg);
+    if (isTermMenuSlash && !s.is_resident) {
+      $('#slashMenu').classList.remove('open');
+      ta.value = '';
+      ta.style.height = 'auto';
+      setMode('term');
+      setTimeout(() => {
+        api(`api/sessions/${encodeURIComponent(convId)}/send`, {
+          method: 'POST',
+          body: JSON.stringify({ message: msg }),
+        }).catch(() => {});
+      }, 450);
+      return;
+    }
     const tuiOnlySlash = /^\/(usage|model|effort)(\s|$)/i.test(msg);
     const pendingItem = !tuiOnlySlash ? {
       id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),

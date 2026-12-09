@@ -1456,7 +1456,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             })
             return
 
-        m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|rename|pin|archive|ensure-tmux|keys|prompt-reply)", path)
+        m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|rename|pin|archive|close|ensure-tmux|keys|prompt-reply)", path)
         if m_act:
             conv_id = urllib.parse.unquote(m_act.group(1))
             action = m_act.group(2)
@@ -1495,6 +1495,21 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 pinned = bool(body.get("pinned"))
                 ok = _hub.save_conv_pinned(conv, pinned)
                 self._send_json({"ok": ok, "pinned": pinned})
+                return
+
+            if action == "close":
+                if conv.resident_info:
+                    self._send_json({"ok": False, "error": "resident_cannot_close"}, status=400)
+                    return
+                closed = False
+                if conv.tmux_window_id:
+                    r = subprocess.run(
+                        ["tmux", "kill-window", "-t", conv.tmux_window_id],
+                        stderr=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                    )
+                    closed = (r.returncode == 0)
+                self._send_json({"ok": True, "closed": closed})
                 return
 
             if action == "archive":

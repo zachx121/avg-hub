@@ -1145,6 +1145,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         </div>
       </div>
       <div class="stage-hdr-r">
+        <button class="icon-btn" id="closeWorkBtn" style="display:none" title="关闭窗口（退出 Working）">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
         <button class="icon-btn" id="moreBtn" style="display:none" title="会话操作">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
         </button>
@@ -1670,6 +1673,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       $('#hdrTitle').textContent = '选择一个对话';
       $('#hdrDot').className = 'st-dot';
       $('#hdrSub').innerHTML = '';
+      $('#closeWorkBtn').style.display = 'none';
       $('#moreBtn').style.display = 'none';
       $('#emptyStage').style.display = 'flex';
       $('#chatPane').classList.add('hidden');
@@ -1677,6 +1681,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       return;
     }
     $('#emptyStage').style.display = 'none';
+    $('#closeWorkBtn').style.display = (!s.is_resident && s.has_tmux) ? 'inline-flex' : 'none';
     $('#moreBtn').style.display = 'inline-flex';
     $('#hdrTitle').textContent = s.title;
     $('#hdrDot').className = 'st-dot ' + (s.is_resident ? 'bot' : (state.activity.busy ? 'working' : ''));
@@ -1708,7 +1713,22 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
   }
 
-  // --- Header More Popover (Pin / Rename / Copy ID / Archive) ---
+  // --- Header Close (exit Working) & More Popover (Pin / Rename / Copy ID / Archive) ---
+  $('#closeWorkBtn').onclick = async () => {
+    const s = currentSession();
+    if (!s || s.is_resident || !s.has_tmux) return;
+    $('#closeWorkBtn').disabled = true;
+    try {
+      await api(`api/sessions/${encodeURIComponent(s.conv_id)}/close`, { method: 'POST', body: '{}' });
+      if (state.mode === 'term') setMode('chat');
+      toast('已关闭窗口，退出 Working');
+      await loadSessions();
+    } catch (e) {
+      toast('关闭失败: ' + e.message, true);
+    } finally {
+      $('#closeWorkBtn').disabled = false;
+    }
+  };
   function closeMoreMenu() { $('#moreMenu').classList.remove('open'); }
   $('#moreBtn').onclick = e => {
     e.stopPropagation();
@@ -2795,6 +2815,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       if (e.target.closest && e.target.closest('.rail-top, .rail-ctl, .quota-card')) return;
     }
     const w = $('#rail').getBoundingClientRect().width || Math.min(window.innerWidth * 0.86, 320);
+    const inRail = Boolean(e.target.closest && e.target.closest('#rail'));
     const now = performance.now();
     drag = {
       x0: t.clientX,
@@ -2807,6 +2828,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       vx: 0,
       w,
       isOpen,
+      inRail,
       locked: null, // 'open' | 'close' | 'confirm' | 'pick' | 'ignore'
       progress: isOpen ? 1 : 0,
     };
@@ -2837,8 +2859,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
           drag.locked = 'ignore';
           return;
         }
+      } else if (drag.inRail) {
+        // Finger is inside the open sidebar:
+        // - Vertical swipe -> native scroll of the session list (user taps to select)
+        // - Left swipe -> slide drawer closed
+        if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          drag.locked = 'close';
+          $('#rail').classList.add('dragging');
+          $('#scrim').classList.add('dragging');
+        } else {
+          drag.locked = 'ignore';
+          return;
+        }
       } else {
-        // Drawer is already open:
+        // Finger is on the scrim outside the open sidebar:
         // - Vertical swipe -> step-select highlighted session
         // - Left swipe -> slide drawer closed
         // - Right swipe -> confirm & enter highlighted session

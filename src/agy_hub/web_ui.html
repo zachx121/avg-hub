@@ -437,6 +437,47 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .empty-stage h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--ink2); }
 .empty-stage p { margin: 0; font-size: 13px; max-width: 340px; }
 
+/* Collapsible Task Steps bar */
+.steps-bar {
+  display: none; flex-shrink: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--rail);
+}
+.steps-bar.show { display: block; }
+.steps-bar details { max-width: 860px; margin: 0 auto; }
+.steps-bar summary {
+  list-style: none; cursor: pointer;
+  padding: 7px 18px; font-size: 12px; color: var(--ink2);
+  display: flex; align-items: center; gap: 8px;
+  user-select: none;
+}
+.steps-bar summary::-webkit-details-marker { display: none; }
+.steps-bar summary:hover { color: var(--ink); }
+.steps-cnt {
+  font-family: var(--mono); font-size: 11px; font-weight: 600;
+  color: var(--acc); background: var(--acc-soft);
+  padding: 1px 6px; border-radius: 5px; flex-shrink: 0;
+}
+.steps-cnt.done { color: var(--ok); background: rgba(22, 163, 74, .12); }
+.steps-cur {
+  flex: 1 1 auto; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.steps-list {
+  padding: 4px 18px 10px;
+  display: flex; flex-direction: column; gap: 5px;
+  border-top: 1px solid var(--line);
+}
+.step-row {
+  display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; color: var(--ink2);
+}
+.step-row.done { color: var(--ink3); }
+.step-row.in_progress { color: var(--ink); font-weight: 550; }
+.step-ico { width: 14px; text-align: center; flex-shrink: 0; font-size: 11.5px; }
+.step-row.done .step-ico { color: var(--ok); }
+.step-row.in_progress .step-ico { color: var(--acc); }
+.step-row.failed .step-ico { color: var(--err); }
+
 /* Chat View */
 .chat-pane {
   flex: 1 1 auto; display: flex; flex-direction: column;
@@ -479,6 +520,35 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   font-variant-numeric: tabular-nums;
 }
 .msg.user .msg-meta { justify-content: flex-end; padding-right: 4px; }
+
+/* Live working / busy indicator at bottom of chat stream */
+.working-pill {
+  display: none; align-items: center; gap: 9px;
+  padding: 8px 12px; border-radius: 10px;
+  background: var(--rail); border: 1px solid var(--line);
+  width: fit-content; max-width: 100%;
+  font-size: 12.5px; color: var(--ink2);
+  margin-top: 2px;
+}
+.working-pill.show { display: inline-flex; }
+.w-dots {
+  display: inline-flex; align-items: center; gap: 3.5px; flex-shrink: 0;
+}
+.w-dots i {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--acc); display: block;
+  animation: wbounce 1.2s infinite ease-in-out;
+}
+.w-dots i:nth-child(2) { animation-delay: .18s; }
+.w-dots i:nth-child(3) { animation-delay: .36s; }
+@keyframes wbounce {
+  0%, 80%, 100% { opacity: .28; transform: scale(.82); }
+  40% { opacity: 1; transform: scale(1.12); }
+}
+.w-lbl {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--mono); font-size: 11.5px; color: var(--ink2);
+}
 
 /* Collapsible thinking & tools trace */
 .trace {
@@ -951,8 +1021,15 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     <!-- Chat Mode -->
     <section class="chat-pane hidden" id="chatPane">
+      <div class="steps-bar" id="stepsBar"></div>
       <div class="chat-scroll" id="chatScroll">
         <div class="chat-inner" id="chatInner"></div>
+        <div class="chat-inner" style="margin-top:12px">
+          <div class="working-pill" id="workingPill">
+            <span class="w-dots"><i></i><i></i><i></i></span>
+            <span class="w-lbl" id="workingLabel">Working…</span>
+          </div>
+        </div>
       </div>
       <div class="composer-wrap">
         <button class="jump-btn" id="jumpBtn">↓ 回到最新</button>
@@ -1100,8 +1177,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     search: '',
     lastMsgSig: '',
     lastPromptSig: '',
+    lastStepsSig: '',
     pendingPrompt: null,
     currentCtx: null,
+    activity: { busy: false, label: '' },
     newEngine: 'agy',
     newModel: 'neon',
     newEffort: 'medium',
@@ -1377,7 +1456,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     $('#emptyStage').style.display = 'none';
     $('#moreBtn').style.display = 'inline-flex';
     $('#hdrTitle').textContent = s.title;
-    $('#hdrDot').className = 'st-dot ' + (s.is_resident ? 'bot' : (s.status === 'working' ? 'working' : ''));
+    $('#hdrDot').className = 'st-dot ' + (s.is_resident ? 'bot' : (state.activity.busy ? 'working' : ''));
     const ctx = state.currentCtx;
     let ctxHtml = '';
     if (ctx && typeof ctx.used_pct === 'number') {
@@ -1510,7 +1589,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   function selectSession(convId, preferredMode) {
     const changed = state.selectedId !== convId;
     state.selectedId = convId;
-    if (changed) { state.lastMsgSig = ''; state.currentCtx = null; }
+    if (changed) {
+      state.lastMsgSig = '';
+      state.lastStepsSig = '';
+      state.currentCtx = null;
+      renderSteps([]);
+      renderWorkingPill({ busy: false, label: '' });
+    }
     if (NARROW.matches) closeDrawer();
     renderSessions();
     updateHeader();
@@ -1525,12 +1610,63 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     return el.scrollHeight - el.scrollTop - el.clientHeight < 90;
   }
 
+  function renderSteps(steps) {
+    const arr = Array.isArray(steps) ? steps : [];
+    const sig = JSON.stringify(arr);
+    if (sig === state.lastStepsSig) return;
+    state.lastStepsSig = sig;
+    const bar = $('#stepsBar');
+    if (!arr.length) {
+      bar.classList.remove('show');
+      bar.innerHTML = '';
+      return;
+    }
+    const doneCount = arr.filter(x => x.status === 'done' || x.status === 'skipped').length;
+    const allDone = doneCount === arr.length;
+    const active = arr.find(x => x.status === 'in_progress') || arr.find(x => x.status === 'pending') || arr[arr.length - 1];
+    const ico = st => st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
+    const wasOpen = bar.querySelector('details')?.open ?? (!allDone);
+    bar.innerHTML = `
+      <details ${wasOpen ? 'open' : ''}>
+        <summary>
+          <span class="steps-cnt ${allDone ? 'done' : ''}">${doneCount}/${arr.length}</span>
+          <span class="steps-cur">${esc(allDone ? '全部步骤已完成' : (active?.title || ''))}</span>
+          <span class="trace-chev">▸</span>
+        </summary>
+        <div class="steps-list">
+          ${arr.map(x => `<div class="step-row ${esc(x.status)}"><span class="step-ico">${ico(x.status)}</span><span>${esc(x.title)}</span></div>`).join('')}
+        </div>
+      </details>`;
+    bar.classList.add('show');
+  }
+
+  function renderWorkingPill(act) {
+    const busy = Boolean(act && act.busy);
+    const label = (act && act.label) || 'Working…';
+    const wasBusy = state.activity.busy;
+    state.activity = { busy, label };
+    const pill = $('#workingPill');
+    if (pill) {
+      pill.classList.toggle('show', busy);
+      if (busy) $('#workingLabel').textContent = label;
+    }
+    const s = currentSession();
+    if (s && !s.is_resident) {
+      $('#hdrDot').className = 'st-dot ' + (busy ? 'working' : '');
+    }
+    if (busy && !wasBusy && isNearBottom($('#chatScroll'))) {
+      $('#chatScroll').scrollTop = $('#chatScroll').scrollHeight;
+    }
+  }
+
   async function loadMessages(forceScroll = false) {
     const id = state.selectedId;
     if (!id || state.mode !== 'chat') return;
     try {
       const data = await api(`api/sessions/${encodeURIComponent(id)}/messages?limit=80`);
       if (state.selectedId !== id) return;
+      renderWorkingPill(data.activity || { busy: false, label: '' });
+      renderSteps(data.steps || []);
       const newCtx = data.context || null;
       if (JSON.stringify(newCtx) !== JSON.stringify(state.currentCtx)) {
         state.currentCtx = newCtx;
@@ -2146,9 +2282,14 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     setInterval(loadSessions, 4000);
     setInterval(loadQuota, 30000);
-    setInterval(() => {
-      if (state.mode === 'chat' && state.selectedId) loadMessages(false);
-    }, 2000);
+    // Adaptive message polling: 1.2s when busy, 2.5s when idle
+    (function pollLoop() {
+      const delay = state.activity.busy ? 1200 : 2500;
+      setTimeout(async () => {
+        if (state.mode === 'chat' && state.selectedId) await loadMessages(false);
+        pollLoop();
+      }, delay);
+    })();
   }
 
   init();

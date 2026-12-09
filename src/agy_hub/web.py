@@ -49,7 +49,7 @@ WEB_VENDOR_DIR = _THIS_DIR / "web_vendor"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _CODEX_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CODEX_FILE_CACHE_LOCK = threading.Lock()
-_AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]]]] = {}
+_AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]]]] = {}
 _AGY_MSG_CACHE_LOCK = threading.Lock()
 
 
@@ -151,13 +151,13 @@ def _summarize_tool_call(tc: Any) -> Dict[str, str]:
     return {"name": name, "summary": summary}
 
 
-def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int, Optional[Dict[str, Any]]]:
+def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]]]:
     logs_dir = _hub.APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs"
     full_path = logs_dir / "transcript_full.jsonl"
     compact_path = logs_dir / "transcript.jsonl"
     transcript = full_path if full_path.is_file() else compact_path
     if not transcript.is_file():
-        return [], 0, None
+        return [], 0, None, []
 
     try:
         st = transcript.stat()
@@ -165,13 +165,14 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
         with _AGY_MSG_CACHE_LOCK:
             cached = _AGY_MSG_CACHE.get(cache_key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == limit:
-                return cached[3], cached[4], cached[5]
+                return cached[3], cached[4], cached[5], cached[6]
         raw_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return [], 0, None
+        return [], 0, None, []
 
     messages: List[Dict[str, Any]] = []
     latest_ctx: Optional[Dict[str, Any]] = None
+    latest_steps: List[Dict[str, str]] = []
     # Merge consecutive assistant thinking/tool steps before final response or keep distinct turns cleanly
     for idx, line in enumerate(raw_lines):
         line = line.strip()
@@ -216,7 +217,25 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
             raw_tcs = obj.get("tool_calls")
             tools: List[Dict[str, str]] = []
             if isinstance(raw_tcs, list):
-                tools = [_summarize_tool_call(tc) for tc in raw_tcs]
+                for tc in raw_tcs:
+                    if isinstance(tc, dict) and tc.get("name") == "update_steps":
+                        args = tc.get("args") or tc.get("arguments")
+                        if isinstance(args, str):
+                            try:
+                                args = json.loads(args)
+                            except Exception:
+                                args = None
+                        if isinstance(args, dict) and isinstance(args.get("steps"), list):
+                            parsed_steps: List[Dict[str, str]] = []
+                            for st_item in args["steps"]:
+                                if isinstance(st_item, dict) and st_item.get("title"):
+                                    parsed_steps.append({
+                                        "title": str(st_item.get("title")),
+                                        "status": str(st_item.get("status") or "pending"),
+                                    })
+                            if parsed_steps:
+                                latest_steps = parsed_steps
+                    tools.append(_summarize_tool_call(tc))
             if not resp_text and not thinking and not tools:
                 continue
             model = str(obj.get("model") or "")
@@ -270,8 +289,8 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
     with _AGY_MSG_CACHE_LOCK:
         if len(_AGY_MSG_CACHE) > 32:
             _AGY_MSG_CACHE.clear()
-        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total, latest_ctx)
-    return messages, total, latest_ctx
+        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total, latest_ctx, latest_steps)
+    return messages, total, latest_ctx, latest_steps
 
 
 def _find_codex_rollout_file(conv_id: str) -> Optional[pathlib.Path]:
@@ -550,10 +569,15 @@ def _send_keys_literal_command(win_id: str, text: str) -> Tuple[bool, Dict[str, 
         return False, {"ok": False, "error": "send_keys_failed", "detail": str(e)}
 
 
-def _detect_interactive_prompt(win_id: str) -> Optional[Dict[str, Any]]:
-    """Inspect bottom 24 lines of tmux pane to detect ask_question or permission approval menus."""
+_SPINNER_LINE_RE = re.compile(r"^\s*([⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷])\s+(.+)$")
+_BUSY_HINT_RE = re.compile(r"esc\s+to\s+interrupt|ctrl\+c\s+to\s+cancel", re.I)
+
+
+def _inspect_pane_state(win_id: str) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """Single tmux capture-pane pass returning (pending_prompt, activity)."""
+    idle_act: Dict[str, Any] = {"busy": False, "label": ""}
     if not win_id:
-        return None
+        return None, idle_act
     try:
         captured = subprocess.check_output(
             ["tmux", "capture-pane", "-p", "-t", win_id, "-S", "-24"],
@@ -562,16 +586,31 @@ def _detect_interactive_prompt(win_id: str) -> Optional[Dict[str, Any]]:
             timeout=1.2,
         )
     except (subprocess.SubprocessError, FileNotFoundError):
-        return None
+        return None, idle_act
 
     raw_lines = [ln.rstrip() for ln in captured.splitlines()]
     non_empty = [ln for ln in raw_lines if ln.strip()]
     if not non_empty:
-        return None
+        return None, idle_act
+
+    # 1. Detect active execution / spinner line (agy Braille spinner or codex 'esc to interrupt')
+    activity = idle_act
+    for ln in reversed(non_empty[-12:]):
+        m_sp = _SPINNER_LINE_RE.match(ln)
+        if m_sp:
+            lbl = m_sp.group(2).strip()
+            lbl = re.sub(r"\s*\([^)]*interrupt[^)]*\)\s*$", "", lbl, flags=re.I).strip()
+            activity = {"busy": True, "label": (lbl or "Working...")[:80]}
+            break
+        if _BUSY_HINT_RE.search(ln):
+            lbl = re.sub(r"[\s•·(]*esc\s+to\s+interrupt[\s)]*", "", ln, flags=re.I).strip(" │•·-")
+            activity = {"busy": True, "label": (lbl or "Working...")[:80]}
+            break
+
+    # 2. Detect interactive choice / permission approval menus
     tail = non_empty[-18:]
     tail_text = "\n".join(tail)
 
-    # Check if pane has a normal idle input prompt without any approval/choice menu
     is_blocked = any(pat.search(tail_text) for pat in _hub._BLOCKED_PROMPT_PATTERNS)
     option_re = re.compile(r"^\s*(?:[›❯>●○*]\s*)?(\d+)\.\s+(.+)$")
     options: List[Dict[str, Any]] = []
@@ -588,10 +627,8 @@ def _detect_interactive_prompt(win_id: str) -> Optional[Dict[str, Any]]:
                 is_other = low_lbl.startswith("other") or "自定义" in lbl or "其他" in lbl
                 options.append({"index": num, "label": lbl, "is_other": is_other})
 
-    # Detect ask_question / selection menu (needs >=2 numbered options AND navigation hint or blocked state)
     has_nav_hint = bool(re.search(r"enter\s+to\s+select|use\s+arrow|↑/↓|navigate|select\s+all|approve|allow|deny|permission", tail_text, re.I))
     if len(options) >= 2 and (is_blocked or has_nav_hint):
-        # Extract question title from non-empty lines just above first option
         title_lines: List[str] = []
         if first_opt_idx > 0:
             for ln in reversed(tail[:first_opt_idx]):
@@ -610,9 +647,8 @@ def _detect_interactive_prompt(win_id: str) -> Optional[Dict[str, Any]]:
             "title": title[:240],
             "options": options,
             "raw_tail": "\n".join(tail[-10:]),
-        }
+        }, activity
 
-    # Detect simple Y/N approval prompt without numbered options
     if is_blocked:
         return {
             "kind": "approval",
@@ -622,8 +658,8 @@ def _detect_interactive_prompt(win_id: str) -> Optional[Dict[str, Any]]:
                 {"index": 2, "label": "拒绝 / 取消 (n)", "key": "n", "is_other": False},
             ],
             "raw_tail": "\n".join(tail[-8:]),
-        }
-    return None
+        }, activity
+    return None, activity
 
 
 def _reply_interactive_prompt(win_id: str, option_index: Optional[int], custom_text: str, raw_key: str = "") -> Tuple[bool, Dict[str, Any]]:
@@ -1125,18 +1161,22 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 return
             if conv.engine == "codex":
                 msgs, total, ctx_info = parse_codex_messages(conv.conv_id, limit=limit)
+                steps_list: List[Dict[str, str]] = []
             else:
-                msgs, total, ctx_info = parse_agy_messages(conv.conv_id, limit=limit)
+                msgs, total, ctx_info, steps_list = parse_agy_messages(conv.conv_id, limit=limit)
             pending_prompt = None
+            activity: Dict[str, Any] = {"busy": False, "label": ""}
             if not conv.resident_info and conv.tmux_window_id:
-                pending_prompt = _detect_interactive_prompt(conv.tmux_window_id)
+                pending_prompt, activity = _inspect_pane_state(conv.tmux_window_id)
             self._send_json({
                 "ok": True,
                 "session": _serialize_conv(conv),
                 "messages": msgs,
                 "total": total,
                 "context": ctx_info,
+                "steps": steps_list,
                 "pending_prompt": pending_prompt,
+                "activity": activity,
             })
             return
 

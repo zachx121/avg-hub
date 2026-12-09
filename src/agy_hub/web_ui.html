@@ -710,7 +710,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .drawer-scrim {
   display: none; position: fixed; inset: 0;
   background: rgba(0, 0, 0, .45); z-index: 25;
+  opacity: 0; transition: opacity .24s ease;
 }
+.drawer-scrim.open { display: block; opacity: 1; }
 
 /* Tablet / Portrait / Narrow desktop (<= 960px) */
 @media (max-width: 960px) {
@@ -718,12 +720,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   .rail {
     position: fixed; left: 0; top: 0; bottom: 0;
     width: min(86vw, 320px);
-    transform: translateX(-104%);
+    transform: translate3d(-104%, 0, 0);
     transition: transform .24s cubic-bezier(.22, 1, .36, 1);
+    will-change: transform;
     box-shadow: var(--shadow);
   }
-  .rail.open { transform: translateX(0); }
-  .drawer-scrim.open { display: block; }
+  .rail.open { transform: translate3d(0, 0, 0); }
+  .rail.dragging, .drawer-scrim.dragging { transition: none !important; }
   .menu-btn { display: inline-flex; width: 36px; height: 36px; }
   .mob-new-btn { display: inline-flex; width: 34px; height: 34px; }
   .sess-item { padding: 11px 12px; }
@@ -1712,22 +1715,78 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#menuBtn').onclick = openDrawer;
   $('#scrim').onclick = closeDrawer;
 
-  // Touch edge swipe to open/close drawer on mobile
-  let touchX0 = 0, touchY0 = 0;
+  // Interactive 1:1 finger-tracking drawer swipe (open from left edge, close from anywhere when open)
+  let drag = null;
   document.addEventListener('touchstart', e => {
     if (!NARROW.matches || e.touches.length !== 1) return;
-    touchX0 = e.touches[0].clientX;
-    touchY0 = e.touches[0].clientY;
-  }, { passive: true });
-  document.addEventListener('touchend', e => {
-    if (!NARROW.matches || !e.changedTouches.length) return;
-    const dx = e.changedTouches[0].clientX - touchX0;
-    const dy = Math.abs(e.changedTouches[0].clientY - touchY0);
-    if (dy > 55) return;
+    if ($('#newModal').classList.contains('open')) return;
+    const t = e.touches[0];
     const isOpen = $('#rail').classList.contains('open');
-    if (!isOpen && touchX0 < 28 && dx > 60) openDrawer();
-    else if (isOpen && dx < -60) closeDrawer();
+    if (!isOpen && t.clientX > 36) return;
+    const w = $('#rail').getBoundingClientRect().width || Math.min(window.innerWidth * 0.86, 320);
+    drag = {
+      x0: t.clientX,
+      y0: t.clientY,
+      lastX: t.clientX,
+      lastT: performance.now(),
+      vx: 0,
+      w,
+      isOpen,
+      locked: null, // 'h' | 'v'
+      progress: isOpen ? 1 : 0,
+    };
   }, { passive: true });
+
+  document.addEventListener('touchmove', e => {
+    if (!drag || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - drag.x0;
+    const dy = t.clientY - drag.y0;
+    if (!drag.locked) {
+      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.15 && ((drag.isOpen && dx < 0) || (!drag.isOpen && dx > 0))) {
+        drag.locked = 'h';
+        $('#rail').classList.add('dragging');
+        $('#scrim').classList.add('dragging');
+        $('#scrim').style.display = 'block';
+      } else {
+        drag.locked = 'v';
+        return;
+      }
+    }
+    if (drag.locked !== 'h') return;
+    e.preventDefault();
+    const now = performance.now();
+    const dt = Math.max(1, now - drag.lastT);
+    drag.vx = (t.clientX - drag.lastX) / dt;
+    drag.lastX = t.clientX;
+    drag.lastT = now;
+
+    const base = drag.isOpen ? drag.w : 0;
+    const p = Math.max(0, Math.min(1, (base + dx) / drag.w));
+    drag.progress = p;
+    $('#rail').style.transform = `translate3d(${(p - 1) * drag.w}px, 0, 0)`;
+    $('#scrim').style.opacity = String(p);
+  }, { passive: false });
+
+  function endDrawerDrag() {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    if (d.locked !== 'h') return;
+    const rail = $('#rail');
+    const scrim = $('#scrim');
+    rail.classList.remove('dragging');
+    scrim.classList.remove('dragging');
+    rail.style.transform = '';
+    scrim.style.opacity = '';
+    scrim.style.display = '';
+    const shouldOpen = d.vx > 0.35 || (d.vx > -0.35 && d.progress > 0.38);
+    if (shouldOpen) openDrawer();
+    else closeDrawer();
+  }
+  document.addEventListener('touchend', endDrawerDrag, { passive: true });
+  document.addEventListener('touchcancel', endDrawerDrag, { passive: true });
 
   // --- New Session Modal ---
   function renderModelCards() {

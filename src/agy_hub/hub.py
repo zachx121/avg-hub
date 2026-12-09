@@ -3358,6 +3358,13 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "update":
         cmd_update()
         return
+    if len(sys.argv) > 1 and sys.argv[1] == "web":
+        _this_dir = pathlib.Path(__file__).resolve().parent
+        if str(_this_dir.parent) not in sys.path:
+            sys.path.insert(0, str(_this_dir.parent))
+        from agy_hub import web as _web
+        _web.main(sys.argv[2:])
+        return
 
     parser = argparse.ArgumentParser(description="Lightweight multi-conversation TUI switcher for Antigravity CLI (agy).")
     parser.add_argument("-u", "--update", action="store_true", help="Pull latest code, re-run setup.sh, and hot-reload live hub windows")

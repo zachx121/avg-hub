@@ -1,0 +1,1117 @@
+#!/usr/bin/env python3
+"""
+agy-hub WebApp backend: REST API + zero-dependency RFC 6455 WebSocket PTY terminal.
+
+Provides a complete browser-based control center for all AGY, Codex (llmbox),
+and headless resident (Lark Bot) sessions managed by agy-hub.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import pty
+import random
+import re
+import select
+import shlex
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import termios
+import threading
+import time
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Dict, List, Optional, Tuple
+
+# Ensure sibling import works whether invoked as module or script
+_THIS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_THIS_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(_THIS_DIR.parent))
+
+from agy_hub import hub as _hub  # noqa: E402
+from agy_hub import statusline as _statusline  # noqa: E402
+
+WEB_UI_PATH = _THIS_DIR / "web_ui.html"
+WEB_VENDOR_DIR = _THIS_DIR / "web_vendor"
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_CODEX_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
+_CODEX_FILE_CACHE_LOCK = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
+# Transcript parsers (AGY & Codex -> unified chat message schema)
+# ---------------------------------------------------------------------------
+
+def _strip_system_tags(text: str) -> str:
+    if not text:
+        return ""
+    # Strip <CONTEXT_SUMMARY>...</CONTEXT_SUMMARY> and <ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>
+    cleaned = re.sub(r"<CONTEXT_SUMMARY>[\s\S]*?</CONTEXT_SUMMARY>", "", text)
+    cleaned = re.sub(r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>", "", cleaned)
+    cleaned = re.sub(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>", r"\1", cleaned)
+    return cleaned.strip()
+
+
+def _extract_agy_user_text(obj: Dict[str, Any]) -> str:
+    for key in ("content", "text", "message", "user_input"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return _strip_system_tags(val)
+        if isinstance(val, list):
+            parts: List[str] = []
+            for item in val:
+                if isinstance(item, str):
+                    parts.append(item)
+                elif isinstance(item, dict):
+                    t = item.get("text") or item.get("content")
+                    if isinstance(t, str):
+                        parts.append(t)
+            joined = "\n".join(p for p in parts if p.strip())
+            if joined.strip():
+                return _strip_system_tags(joined)
+        if isinstance(val, dict):
+            t = val.get("text") or val.get("content")
+            if isinstance(t, str) and t.strip():
+                return _strip_system_tags(t)
+    return ""
+
+
+def _summarize_tool_call(tc: Any) -> Dict[str, str]:
+    if not isinstance(tc, dict):
+        return {"name": "tool", "summary": str(tc)[:140]}
+    name = str(tc.get("name") or tc.get("tool_name") or tc.get("function", {}).get("name") or "tool")
+    args = tc.get("arguments") or tc.get("args") or tc.get("input") or tc.get("function", {}).get("arguments")
+    summary = ""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except Exception:
+            summary = args.strip()[:160]
+    if isinstance(args, dict):
+        for k in ("toolSummary", "CommandLine", "command", "cmd", "Path", "path", "query", "Description", "Prompt", "Message"):
+            if k in args and args[k]:
+                summary = str(args[k]).strip().replace("\n", " ")[:180]
+                break
+        if not summary:
+            summary = json.dumps(args, ensure_ascii=False)[:160]
+    return {"name": name, "summary": summary}
+
+
+def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int]:
+    transcript = _hub.APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    if not transcript.is_file():
+        return [], 0
+
+    try:
+        raw_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return [], 0
+
+    messages: List[Dict[str, Any]] = []
+    # Merge consecutive assistant thinking/tool steps before final response or keep distinct turns cleanly
+    for idx, line in enumerate(raw_lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+
+        stype = str(obj.get("type") or "").upper()
+        ts = str(obj.get("created_at") or obj.get("timestamp") or "")
+        step_id = str(obj.get("step_index") if obj.get("step_index") is not None else idx)
+
+        if stype in ("USER_INPUT", "USER_MESSAGE", "USER"):
+            txt = _extract_agy_user_text(obj)
+            if txt:
+                messages.append({
+                    "id": f"u-{step_id}",
+                    "role": "user",
+                    "text": txt,
+                    "thinking": "",
+                    "tools": [],
+                    "model": "",
+                    "ts": ts,
+                })
+        elif stype == "PLANNER_RESPONSE":
+            resp_text = str(obj.get("response") or obj.get("modified_response") or obj.get("text") or "").strip()
+            thinking = str(obj.get("thinking") or "").strip()
+            raw_tcs = obj.get("tool_calls")
+            tools: List[Dict[str, str]] = []
+            if isinstance(raw_tcs, list):
+                tools = [_summarize_tool_call(tc) for tc in raw_tcs]
+            if not resp_text and not thinking and not tools:
+                continue
+            model = str(obj.get("model") or "")
+            # Group intermediate tool-only assistant steps into the previous assistant bubble if it had no final text
+            if (
+                messages
+                and messages[-1]["role"] == "assistant"
+                and not messages[-1]["text"]
+            ):
+                prev = messages[-1]
+                if thinking:
+                    prev["thinking"] = (prev["thinking"] + "\n\n" + thinking).strip() if prev["thinking"] else thinking
+                if tools:
+                    prev["tools"].extend(tools)
+                if resp_text:
+                    prev["text"] = resp_text
+                if model:
+                    prev["model"] = model
+                if ts:
+                    prev["ts"] = ts
+            else:
+                messages.append({
+                    "id": f"a-{step_id}",
+                    "role": "assistant",
+                    "text": resp_text,
+                    "thinking": thinking,
+                    "tools": tools,
+                    "model": model,
+                    "ts": ts,
+                })
+        elif stype in ("GENERIC",):
+            # Some resident / injected user turns appear as GENERIC with source=USER or <USER_REQUEST>
+            src = str(obj.get("source") or "").upper()
+            content = obj.get("content")
+            if isinstance(content, str) and ("<USER_REQUEST>" in content or src == "USER"):
+                txt = _strip_system_tags(content)
+                if txt and not txt.startswith("[Message] timestamp="):
+                    messages.append({
+                        "id": f"g-{step_id}",
+                        "role": "user",
+                        "text": txt,
+                        "thinking": "",
+                        "tools": [],
+                        "model": "",
+                        "ts": ts,
+                    })
+
+    total = len(messages)
+    if limit > 0 and total > limit:
+        messages = messages[-limit:]
+    return messages, total
+
+
+def _find_codex_rollout_file(conv_id: str) -> Optional[pathlib.Path]:
+    now = time.time()
+    with _CODEX_FILE_CACHE_LOCK:
+        cached = _CODEX_FILE_CACHE.get(conv_id)
+        if cached and (now - cached[0]) < 60.0 and cached[1].is_file():
+            return cached[1]
+
+    sessions_dir = _hub.CODEX_HOME / "sessions"
+    if not sessions_dir.is_dir():
+        return None
+    matches = list(sessions_dir.rglob(f"*{conv_id}*.jsonl"))
+    if not matches:
+        return None
+    best = max(matches, key=lambda p: p.stat().st_mtime)
+    with _CODEX_FILE_CACHE_LOCK:
+        _CODEX_FILE_CACHE[conv_id] = (now, best)
+    return best
+
+
+def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int]:
+    rollout = _find_codex_rollout_file(conv_id)
+    if not rollout:
+        return [], 0
+
+    try:
+        raw_lines = rollout.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return [], 0
+
+    messages: List[Dict[str, Any]] = []
+    cur_model = ""
+
+    for idx, line in enumerate(raw_lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+
+        rtype = obj.get("type")
+        payload = obj.get("payload")
+        ts = str(obj.get("timestamp") or "")
+
+        if rtype == "turn_context" and isinstance(payload, dict):
+            m = payload.get("model")
+            if isinstance(m, str) and m:
+                cur_model = m
+            continue
+
+        if rtype != "response_item" or not isinstance(payload, dict):
+            continue
+
+        ptype = payload.get("type")
+        if ptype == "message":
+            role = str(payload.get("role") or "")
+            if role not in ("user", "assistant"):
+                continue
+            content_items = payload.get("content")
+            parts: List[str] = []
+            if isinstance(content_items, list):
+                for item in content_items:
+                    if isinstance(item, dict):
+                        t = item.get("text")
+                        if isinstance(t, str) and t.strip():
+                            parts.append(t)
+            elif isinstance(content_items, str):
+                parts.append(content_items)
+            text = "\n".join(parts).strip()
+            if not text:
+                continue
+            # Skip Codex boilerplate instruction blocks injected as user messages
+            if role == "user" and (
+                text.startswith("# AGENTS.md instructions")
+                or text.startswith("<environment_context>")
+                or text.startswith("<permissions instructions>")
+                or text.startswith("<collaboration_mode>")
+                or text.startswith("<turn_aborted>")
+            ):
+                continue
+
+            if role == "assistant" and messages and messages[-1]["role"] == "assistant" and not messages[-1]["text"]:
+                messages[-1]["text"] = text
+                if ts:
+                    messages[-1]["ts"] = ts
+            else:
+                messages.append({
+                    "id": f"c-{idx}",
+                    "role": role,
+                    "text": text,
+                    "thinking": "",
+                    "tools": [],
+                    "model": cur_model if role == "assistant" else "",
+                    "ts": ts,
+                })
+        elif ptype == "reasoning":
+            summaries = payload.get("summary")
+            r_parts: List[str] = []
+            if isinstance(summaries, list):
+                for s in summaries:
+                    if isinstance(s, dict) and isinstance(s.get("text"), str):
+                        r_parts.append(s["text"])
+            r_text = "\n".join(r_parts).strip()
+            if not r_text:
+                continue
+            if messages and messages[-1]["role"] == "assistant" and not messages[-1]["text"]:
+                prev = messages[-1]
+                prev["thinking"] = (prev["thinking"] + "\n\n" + r_text).strip() if prev["thinking"] else r_text
+            else:
+                messages.append({
+                    "id": f"cr-{idx}",
+                    "role": "assistant",
+                    "text": "",
+                    "thinking": r_text,
+                    "tools": [],
+                    "model": cur_model,
+                    "ts": ts,
+                })
+        elif ptype in ("function_call", "custom_tool_call"):
+            tc = _summarize_tool_call({
+                "name": payload.get("name") or ptype,
+                "arguments": payload.get("arguments") or payload.get("input") or "",
+            })
+            if messages and messages[-1]["role"] == "assistant" and not messages[-1]["text"]:
+                messages[-1]["tools"].append(tc)
+            else:
+                messages.append({
+                    "id": f"ct-{idx}",
+                    "role": "assistant",
+                    "text": "",
+                    "thinking": "",
+                    "tools": [tc],
+                    "model": cur_model,
+                    "ts": ts,
+                })
+
+    total = len(messages)
+    if limit > 0 and total > limit:
+        messages = messages[-limit:]
+    return messages, total
+
+
+# ---------------------------------------------------------------------------
+# Session & tmux helpers
+# ---------------------------------------------------------------------------
+
+def _to_epoch(val: Any) -> float:
+    if val is None:
+        return 0.0
+    if isinstance(val, datetime.datetime):
+        return val.timestamp()
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
+    is_resident = bool(c.resident_info)
+    return {
+        "conv_id": c.conv_id,
+        "short_id": c.conv_id[:8],
+        "engine": c.engine,
+        "title": c.title or "(untitled)",
+        "summary": _hub.sanitize_one_line(c.summary)[:140] if c.summary else "",
+        "status": c.status,
+        "pinned": bool(c.pinned),
+        "archived": bool(c.archived),
+        "workspace": c.workspace or "",
+        "updated_at": _to_epoch(c.last_modified),
+        "model_label": c.model_label or "",
+        "step_count": int(c.step_count or 0),
+        "tmux_window_id": c.tmux_window_id or "",
+        "tmux_window_index": c.tmux_window_index,
+        "has_tmux": bool(c.tmux_window_id or c.tmux_window_index is not None),
+        "is_resident": is_resident,
+        "resident_state": (c.resident_info or {}).get("state", "") if is_resident else "",
+        "inject_socket": (c.resident_info or {}).get("inject_socket", "") if is_resident else "",
+    }
+
+
+def _find_conv_by_id(conv_id: str, session: str) -> Optional[_hub.Conversation]:
+    convs = _hub.load_conversations(session)
+    for c in convs:
+        if c.conv_id == conv_id or (len(conv_id) >= 6 and c.conv_id.startswith(conv_id)):
+            return c
+    return None
+
+
+def _ensure_conv_tmux_window(conv: _hub.Conversation, session: str) -> Optional[str]:
+    """Ensure a non-resident conversation has a live tmux window (detached). Returns window_id."""
+    if conv.resident_info:
+        return None
+    if conv.tmux_window_id:
+        return conv.tmux_window_id
+    if not _hub._ensure_base_tmux_session(session):
+        return None
+
+    cwd = conv.workspace if conv.workspace and os.path.isdir(conv.workspace) else os.getcwd()
+    prefix = "cdx:" if conv.engine == "codex" else ""
+    win_name = _hub.truncate_display(prefix + (_hub.sanitize_one_line(conv.title) or conv.engine), 24, ellipsis="…")
+    cmd_str = " ".join(shlex.quote(a) for a in _hub.engine_resume_cmd(conv))
+    try:
+        win_id = subprocess.check_output(
+            [
+                "tmux",
+                "new-window",
+                "-d",
+                "-t",
+                session,
+                "-c",
+                cwd,
+                "-n",
+                win_name,
+                "-P",
+                "-F",
+                "#{window_id}",
+                cmd_str,
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.0,
+        ).strip()
+        if win_id:
+            subprocess.run(
+                ["tmux", "set-window-option", "-t", win_id, "@agy_conv_id", conv.uid],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+            return win_id
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return None
+    return None
+
+
+def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[bool, Dict[str, Any]]:
+    text = message.strip()
+    if not text:
+        return False, {"ok": False, "error": "empty_message", "detail": "Message cannot be empty"}
+
+    # Headless resident (e.g. Lark Bot) -> inject via Unix socket directly
+    if conv.resident_info:
+        sock_path = conv.resident_info.get("inject_socket", "")
+        if not sock_path or not os.path.exists(sock_path):
+            return False, {"ok": False, "error": "inject_socket_missing", "detail": "Resident inject socket not available"}
+        try:
+            code, resp = _hub._call_unix_socket_json(
+                sock_path,
+                "POST",
+                "/inject",
+                {
+                    "text": text,
+                    "source": "agy-hub-web",
+                    "fromTitle": "AGY Hub Web",
+                },
+            )
+            if 200 <= code < 300 and resp.get("ok"):
+                return True, {"ok": True, "mode": "headless", "queued": True}
+            return False, {"ok": False, "error": "inject_failed", "detail": resp.get("error") or f"HTTP {code}"}
+        except Exception as e:
+            return False, {"ok": False, "error": "inject_error", "detail": str(e)}
+
+    # Interactive agy / codex: ensure tmux window exists, then deliver via agy-hub send --raw
+    just_launched = not bool(conv.tmux_window_id)
+    win_id = _ensure_conv_tmux_window(conv, session)
+    if not win_id:
+        return False, {"ok": False, "error": "tmux_launch_failed", "detail": "Failed to open tmux window for session"}
+
+    if just_launched:
+        # Wait briefly for agy/codex TUI prompt to appear before pasting
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            ready, _ = _hub._check_pane_ready_for_input(win_id)
+            if ready:
+                break
+            time.sleep(0.35)
+
+    # Deliver using agy-hub send --raw --stdin so user sees their exact prompt (no cross-agent envelope)
+    hub_script = str(_THIS_DIR / "hub.py")
+    try:
+        proc = subprocess.run(
+            [sys.executable, hub_script, "send", conv.conv_id, "--raw", "--stdin", "--session", session],
+            input=text,
+            text=True,
+            capture_output=True,
+            timeout=15.0,
+            check=False,
+        )
+        out = (proc.stdout or "").strip() or (proc.stderr or "").strip()
+        try:
+            data = json.loads(out)
+        except json.JSONDecodeError:
+            data = {"ok": proc.returncode == 0, "raw": out}
+        return (proc.returncode == 0 and bool(data.get("ok"))), data
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, {"ok": False, "error": "send_subprocess_error", "detail": str(e)}
+
+
+def _read_quota_summary() -> Dict[str, Any]:
+    now = time.time()
+    cache = _statusline._read_quota_cache_unlocked(_statusline._quota_cache_path())
+    buckets = cache.get("buckets", {}) if isinstance(cache, dict) else {}
+    out: Dict[str, Any] = {
+        "updated_at": float(cache.get("updated_at") or 0.0),
+        "last_usage_refresh_at": float(cache.get("last_usage_refresh_at") or 0.0),
+        "buckets": {},
+    }
+    for k, v in buckets.items():
+        if not isinstance(v, dict):
+            continue
+        rts = v.get("reset_ts")
+        if isinstance(rts, (int, float)) and rts <= now:
+            continue
+        rsecs = max(0.0, float(rts) - now) if isinstance(rts, (int, float)) else None
+        out["buckets"][k] = {
+            "used_pct": round(float(v.get("used_pct", 0.0)), 1),
+            "reset_secs": int(rsecs) if rsecs is not None else None,
+            "reset_label": _statusline.format_duration(rsecs) if rsecs is not None else "",
+            "source": v.get("source", ""),
+        }
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Zero-dependency RFC 6455 WebSocket helpers
+# ---------------------------------------------------------------------------
+
+def _ws_accept_key(sec_key: str) -> str:
+    digest = hashlib.sha1((sec_key.strip() + _WS_GUID).encode("ascii")).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+def _ws_send_frame(sock: socket.socket, payload: bytes, opcode: int = 0x1) -> None:
+    header = bytearray()
+    header.append(0x80 | (opcode & 0x0F))
+    n = len(payload)
+    if n < 126:
+        header.append(n)
+    elif n < 65536:
+        header.append(126)
+        header.extend(struct.pack("!H", n))
+    else:
+        header.append(127)
+        header.extend(struct.pack("!Q", n))
+    sock.sendall(bytes(header) + payload)
+
+
+def _recv_exact(sock: socket.socket, n: int) -> Optional[bytes]:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _ws_read_frame(sock: socket.socket) -> Optional[Tuple[int, bytes]]:
+    hdr = _recv_exact(sock, 2)
+    if hdr is None:
+        return None
+    b1, b2 = hdr[0], hdr[1]
+    opcode = b1 & 0x0F
+    masked = bool(b2 & 0x80)
+    length = b2 & 0x7F
+    if length == 126:
+        ext = _recv_exact(sock, 2)
+        if ext is None:
+            return None
+        length = struct.unpack("!H", ext)[0]
+    elif length == 127:
+        ext = _recv_exact(sock, 8)
+        if ext is None:
+            return None
+        length = struct.unpack("!Q", ext)[0]
+    if length > 4 * 1024 * 1024:
+        return None
+    mask_key = _recv_exact(sock, 4) if masked else None
+    if masked and mask_key is None:
+        return None
+    payload = _recv_exact(sock, length) if length > 0 else b""
+    if payload is None:
+        return None
+    if masked and mask_key is not None and payload:
+        payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+    return opcode, payload
+
+
+def _set_pty_winsize(fd: int, cols: int, rows: int) -> None:
+    c = max(20, min(400, int(cols)))
+    r = max(5, min(200, int(rows)))
+    try:
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", r, c, 0, 0))
+    except OSError:
+        pass
+
+
+def _bridge_ws_pty(sock: socket.socket, conv_id: str, session: str, cols: int, rows: int) -> None:
+    conv = _find_conv_by_id(conv_id, session)
+    if not conv:
+        _ws_send_frame(sock, b"\r\n[AGY Hub] Session not found.\r\n")
+        return
+    if conv.resident_info:
+        _ws_send_frame(sock, b"\r\n[AGY Hub] Headless resident session does not support interactive terminal. Use Chat mode.\r\n")
+        return
+
+    win_id = _ensure_conv_tmux_window(conv, session)
+    if not win_id:
+        _ws_send_frame(sock, b"\r\n[AGY Hub] Failed to open tmux window.\r\n")
+        return
+
+    # Create an isolated grouped tmux session so this browser tab never steals focus from other clients
+    grouped = f"{session}-web-{os.getpid()}-{random.randint(1000, 9999)}"
+    try:
+        subprocess.run(
+            ["tmux", "new-session", "-d", "-t", session, "-s", grouped],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            timeout=3.0,
+            check=True,
+        )
+        subprocess.run(
+            ["tmux", "set-option", "-t", grouped, "status", "off"],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["tmux", "select-window", "-t", f"{grouped}:{win_id}"],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        _ws_send_frame(sock, b"\r\n[AGY Hub] Failed to create grouped tmux session.\r\n")
+        return
+
+    master_fd, slave_fd = pty.openpty()
+    _set_pty_winsize(slave_fd, cols, rows)
+    env = dict(os.environ)
+    env["TERM"] = "xterm-256color"
+    env.pop("TMUX", None)
+
+    proc: Optional[subprocess.Popen[bytes]] = None
+    try:
+        proc = subprocess.Popen(
+            ["tmux", "attach-session", "-t", grouped],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+
+        # Nudge agy statusline redraw on initial attach
+        _hub._nudge_window_redraw(win_id)
+
+        sock.setblocking(True)
+        while True:
+            if proc.poll() is not None:
+                break
+            try:
+                rlist, _, _ = select.select([sock, master_fd], [], [], 1.0)
+            except (OSError, ValueError):
+                break
+
+            if master_fd in rlist:
+                try:
+                    data = os.read(master_fd, 16384)
+                except OSError:
+                    break
+                if not data:
+                    break
+                try:
+                    _ws_send_frame(sock, data, opcode=0x2)
+                except OSError:
+                    break
+
+            if sock in rlist:
+                try:
+                    frame = _ws_read_frame(sock)
+                except OSError:
+                    break
+                if frame is None:
+                    break
+                opcode, payload = frame
+                if opcode == 0x8:  # Close
+                    try:
+                        _ws_send_frame(sock, b"", opcode=0x8)
+                    except OSError:
+                        pass
+                    break
+                elif opcode == 0x9:  # Ping
+                    try:
+                        _ws_send_frame(sock, payload, opcode=0xA)
+                    except OSError:
+                        pass
+                elif opcode in (0x1, 0x2):
+                    if opcode == 0x1 and payload.startswith(b'{"type":"resize"'):
+                        try:
+                            ctrl = json.loads(payload.decode("utf-8"))
+                            if isinstance(ctrl, dict) and ctrl.get("type") == "resize":
+                                _set_pty_winsize(master_fd, int(ctrl.get("cols", 120)), int(ctrl.get("rows", 36)))
+                                continue
+                        except Exception:
+                            pass
+                    try:
+                        os.write(master_fd, payload)
+                    except OSError:
+                        break
+    finally:
+        if slave_fd >= 0:
+            try:
+                os.close(slave_fd)
+            except OSError:
+                pass
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        subprocess.run(
+            ["tmux", "kill-session", "-t", grouped],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+
+
+# ---------------------------------------------------------------------------
+# HTTP Server
+# ---------------------------------------------------------------------------
+
+class AgyHubWebServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address: Tuple[str, int], tmux_session: str, default_cwd: str):
+        super().__init__(server_address, AgyHubWebHandler)
+        self.tmux_session = tmux_session
+        self.default_cwd = default_cwd
+
+
+class AgyHubWebHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        # Quiet normal polling logs; only log errors if needed
+        pass
+
+    def _send_json(self, data: Any, status: int = 200) -> None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_bytes(self, body: bytes, content_type: str, cache_control: str = "no-store") -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache_control)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json_body(self) -> Dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return {}
+        if length <= 0 or length > 2 * 1024 * 1024:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        server: AgyHubWebServer = self.server  # type: ignore[assignment]
+
+        # WebSocket upgrade for live PTY terminal
+        if path.endswith("/ws/term") or path == "/ws/term":
+            if (self.headers.get("Upgrade") or "").lower() != "websocket":
+                self._send_json({"ok": False, "error": "websocket_required"}, status=426)
+                return
+            sec_key = self.headers.get("Sec-WebSocket-Key", "")
+            if not sec_key:
+                self._send_json({"ok": False, "error": "missing_ws_key"}, status=400)
+                return
+            conv_id = (qs.get("id") or [""])[0].strip()
+            cols = int((qs.get("cols") or ["120"])[0] or 120)
+            rows = int((qs.get("rows") or ["36"])[0] or 36)
+
+            accept = _ws_accept_key(sec_key)
+            resp = (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            ).encode("ascii")
+            self.connection.sendall(resp)
+            self.close_connection = True
+            _bridge_ws_pty(self.connection, conv_id, server.tmux_session, cols, rows)
+            return
+
+        # Static vendor assets (xterm.js, css, addons)
+        if "/vendor/" in path:
+            fname = os.path.basename(path)
+            fpath = WEB_VENDOR_DIR / fname
+            if not fpath.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            ctype = "text/css; charset=utf-8" if fname.endswith(".css") else "application/javascript; charset=utf-8"
+            self._send_bytes(fpath.read_bytes(), ctype, cache_control="public, max-age=86400")
+            return
+
+        # Main SPA HTML (read fresh on each load so UI edits take effect without restart)
+        if path in ("/", "/index.html"):
+            if not WEB_UI_PATH.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "web_ui.html missing")
+                return
+            self._send_bytes(WEB_UI_PATH.read_bytes(), "text/html; charset=utf-8")
+            return
+
+        # REST API
+        if path == "/api/meta":
+            self._send_json({
+                "ok": True,
+                "default_cwd": server.default_cwd,
+                "tmux_session": server.tmux_session,
+                "hostname": socket.gethostname(),
+                "models": {
+                    "agy": [
+                        {"id": "neon", "label": "Gemini 4 Neon (Medium)", "desc": "个人额度 · 默认推荐"},
+                        {"id": "neon-high", "label": "Gemini 4 Neon (High)", "desc": "个人额度 · 深度思考"},
+                        {"id": "carbon", "label": "Gemini 4 Carbon (High)", "desc": "个人额度 · 旗舰"},
+                        {"id": "opus", "label": "Claude Opus 5.5", "desc": "个人额度 · 3P"},
+                    ],
+                    "codex": [
+                        {"id": "gemini", "label": "Gemini 4 Neon (LLMBox)", "desc": "公司企业额度 · 默认 medium"},
+                        {"id": "llmbox-hydrogen", "label": "Gemini 4 Hydrogen (LLMBox)", "desc": "公司企业额度"},
+                        {"id": "6.1-sol", "label": "GPT 6.1 Sol (LLMBox)", "desc": "公司企业额度 · 默认 medium"},
+                        {"id": "6.2-sol", "label": "GPT 6.2 Sol (LLMBox)", "desc": "公司企业额度 · 默认 medium"},
+                        {"id": "terra", "label": "GPT 5.6 Terra (LLMBox)", "desc": "公司企业额度"},
+                    ],
+                },
+            })
+            return
+
+        if path == "/api/quota":
+            self._send_json({"ok": True, **_read_quota_summary()})
+            return
+
+        if path == "/api/sessions":
+            all_ws = (qs.get("all_workspaces") or ["1"])[0] in ("1", "true", "yes")
+            show_arch = (qs.get("show_archived") or ["0"])[0] in ("1", "true", "yes")
+            convs = _hub.load_conversations(server.tmux_session)
+            items: List[Dict[str, Any]] = []
+            cwd_norm = os.path.normpath(server.default_cwd)
+            for c in convs:
+                if not show_arch and c.archived and not c.resident_info:
+                    continue
+                if not show_arch and c.step_count == 0 and c.status != "working" and not c.resident_info and not c.pinned:
+                    continue
+                if not all_ws and not c.resident_info and c.workspace:
+                    if os.path.normpath(c.workspace) != cwd_norm:
+                        continue
+                items.append(_serialize_conv(c))
+            self._send_json({"ok": True, "sessions": items, "count": len(items), "now": time.time()})
+            return
+
+        m_msg = re.fullmatch(r"/api/sessions/([^/]+)/messages", path)
+        if m_msg:
+            conv_id = urllib.parse.unquote(m_msg.group(1))
+            limit = int((qs.get("limit") or ["80"])[0] or 80)
+            conv = _find_conv_by_id(conv_id, server.tmux_session)
+            if not conv:
+                self._send_json({"ok": False, "error": "not_found"}, status=404)
+                return
+            if conv.engine == "codex":
+                msgs, total = parse_codex_messages(conv.conv_id, limit=limit)
+            else:
+                msgs, total = parse_agy_messages(conv.conv_id, limit=limit)
+            self._send_json({
+                "ok": True,
+                "session": _serialize_conv(conv),
+                "messages": msgs,
+                "total": total,
+            })
+            return
+
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        server: AgyHubWebServer = self.server  # type: ignore[assignment]
+        body = self._read_json_body()
+
+        if path == "/api/quota/refresh":
+            try:
+                subprocess.Popen(
+                    [sys.executable, str(_THIS_DIR / "statusline.py"), "--refresh-quota"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+            except OSError:
+                pass
+            self._send_json({"ok": True, "started": True})
+            return
+
+        if path == "/api/sessions/new":
+            engine = str(body.get("engine") or "agy").strip()
+            if engine not in ("agy", "codex"):
+                self._send_json({"ok": False, "error": "invalid_engine"}, status=400)
+                return
+            model = str(body.get("model") or "").strip() or None
+            effort = str(body.get("effort") or "").strip() or None
+            title = str(body.get("title") or "").strip() or None
+            prompt = str(body.get("prompt") or "").strip()
+            cwd = os.path.abspath(str(body.get("cwd") or server.default_cwd))
+            if not os.path.isdir(cwd):
+                self._send_json({"ok": False, "error": "invalid_cwd", "detail": f"Directory not found: {cwd}"}, status=400)
+                return
+            if not _hub._ensure_base_tmux_session(server.tmux_session):
+                self._send_json({"ok": False, "error": "tmux_unavailable"}, status=500)
+                return
+
+            resolved_model = _hub.resolve_model_alias(engine, model)
+            launched = _hub.launch_new_session_tmux(
+                session=server.tmux_session,
+                prompt=prompt,
+                cwd=cwd,
+                engine=engine,
+                model=resolved_model,
+                effort=effort,
+                title_override=title,
+                detached=True,
+            )
+            if not launched:
+                self._send_json({"ok": False, "error": "launch_failed"}, status=500)
+                return
+            win_id, _ = launched
+            matched: Optional[_hub.Conversation] = None
+            deadline = time.time() + 10.0
+            while time.time() <= deadline:
+                for c in _hub.load_conversations(server.tmux_session):
+                    if c.tmux_window_id == win_id and not c.conv_id.startswith("pending-"):
+                        matched = c
+                        break
+                if matched is not None:
+                    break
+                time.sleep(0.4)
+            if matched is not None and title:
+                _hub.save_conv_title(matched, title)
+                prefix = "cdx:" if matched.engine == "codex" else ""
+                _hub.sync_tmux_window_name(win_id, prefix + title)
+                matched.title = title
+
+            self._send_json({
+                "ok": True,
+                "bound": matched is not None,
+                "tmux_window_id": win_id,
+                "session": _serialize_conv(matched) if matched else None,
+            })
+            return
+
+        m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|rename|pin|archive|ensure-tmux|keys)", path)
+        if m_act:
+            conv_id = urllib.parse.unquote(m_act.group(1))
+            action = m_act.group(2)
+            conv = _find_conv_by_id(conv_id, server.tmux_session)
+            if not conv:
+                self._send_json({"ok": False, "error": "not_found"}, status=404)
+                return
+
+            if action == "send":
+                ok, res = _send_to_conv(conv, str(body.get("message") or ""), server.tmux_session)
+                self._send_json(res, status=200 if ok else 400)
+                return
+
+            if action == "ensure-tmux":
+                if conv.resident_info:
+                    self._send_json({"ok": False, "error": "resident_no_terminal"}, status=400)
+                    return
+                win_id = _ensure_conv_tmux_window(conv, server.tmux_session)
+                self._send_json({"ok": bool(win_id), "tmux_window_id": win_id or ""})
+                return
+
+            if action == "rename":
+                new_title = str(body.get("title") or "").strip()
+                if not new_title:
+                    self._send_json({"ok": False, "error": "empty_title"}, status=400)
+                    return
+                ok = _hub.save_conv_title(conv, new_title)
+                if ok and conv.tmux_window_id:
+                    prefix = "cdx:" if conv.engine == "codex" else ""
+                    _hub.sync_tmux_window_name(conv.tmux_window_id, prefix + new_title)
+                    _hub._nudge_window_redraw(conv.tmux_window_id)
+                self._send_json({"ok": ok, "title": new_title})
+                return
+
+            if action == "pin":
+                pinned = bool(body.get("pinned"))
+                ok = _hub.save_conv_pinned(conv, pinned)
+                self._send_json({"ok": ok, "pinned": pinned})
+                return
+
+            if action == "archive":
+                archived = bool(body.get("archived", True))
+                ok = _hub.save_conv_archived(conv, archived)
+                if ok and archived and body.get("close_window", True) and conv.tmux_window_id and not conv.resident_info:
+                    subprocess.run(
+                        ["tmux", "kill-window", "-t", conv.tmux_window_id],
+                        stderr=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                    )
+                self._send_json({"ok": ok, "archived": archived})
+                return
+
+            if action == "keys":
+                if conv.resident_info or not conv.tmux_window_id:
+                    self._send_json({"ok": False, "error": "no_active_terminal"}, status=400)
+                    return
+                key = str(body.get("key") or "").strip()
+                key_map = {
+                    "ctrl_c": ["C-c"],
+                    "esc": ["Escape"],
+                    "shift_tab": ["BTab"],
+                    "enter": ["Enter"],
+                }
+                if key == "usage":
+                    subprocess.run(["tmux", "send-keys", "-t", conv.tmux_window_id, "-l", "/usage"], stderr=subprocess.DEVNULL)
+                    time.sleep(0.08)
+                    subprocess.run(["tmux", "send-keys", "-t", conv.tmux_window_id, "Enter"], stderr=subprocess.DEVNULL)
+                    self._send_json({"ok": True, "key": key})
+                    return
+                if key == "redraw":
+                    _hub._nudge_window_redraw(conv.tmux_window_id)
+                    self._send_json({"ok": True, "key": key})
+                    return
+                if key not in key_map:
+                    self._send_json({"ok": False, "error": "unsupported_key"}, status=400)
+                    return
+                subprocess.run(
+                    ["tmux", "send-keys", "-t", conv.tmux_window_id, *key_map[key]],
+                    stderr=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                )
+                self._send_json({"ok": True, "key": key})
+                return
+
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+
+def run_web_server(
+    host: str = "0.0.0.0",
+    port: int = 8765,
+    tmux_session: str = _hub.TMUX_SESSION_DEFAULT,
+    cwd: Optional[str] = None,
+) -> None:
+    default_cwd = os.path.abspath(cwd or os.getcwd())
+    httpd = AgyHubWebServer((host, port), tmux_session=tmux_session, default_cwd=default_cwd)
+    sys.stderr.write(f"[agy-hub web] Listening on http://{host}:{port} (session={tmux_session}, cwd={default_cwd})\n")
+    sys.stderr.flush()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+
+
+def main(argv: Optional[List[str]] = None) -> None:
+    p = argparse.ArgumentParser(prog="agy-hub web", description="Run the AGY Hub WebApp (REST API + live WebSocket PTY).")
+    p.add_argument("--host", default=os.environ.get("AGY_HUB_WEB_HOST", "0.0.0.0"), help="Bind host (default: 0.0.0.0)")
+    p.add_argument("--port", type=int, default=int(os.environ.get("WSH_PORT") or os.environ.get("AGY_HUB_WEB_PORT") or "8765"), help="Listen port (default: $WSH_PORT or 8765)")
+    p.add_argument("--session", default=_hub.TMUX_SESSION_DEFAULT, help=f"tmux base session (default: {_hub.TMUX_SESSION_DEFAULT})")
+    p.add_argument("--cwd", default=None, help="Default workspace directory")
+    args = p.parse_args(argv)
+    run_web_server(host=args.host, port=args.port, tmux_session=args.session, cwd=args.cwd)
+
+
+if __name__ == "__main__":
+    main()

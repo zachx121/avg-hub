@@ -2188,7 +2188,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         state.lastMsgSig = '';
         loadMessages(true);
       }
-      toast(msg.startsWith('!') ? '已注入对话执行 Shell 命令' : (msg.startsWith('/') ? '已发送指令 ' + msg.split(' ')[0] : (state.activity.busy ? '已加入排队，等待当前步骤完成' : '已发送')));
+      if (msg.startsWith('/')) {
+        toast('已执行 ' + msg.split(' ')[0]);
+      }
       setTimeout(() => { loadMessages(false); loadSessions(); }, 700);
     } catch (e) {
       toast('发送失败: ' + e.message, true);

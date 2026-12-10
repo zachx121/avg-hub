@@ -483,6 +483,38 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   opacity: 1; transform: translateX(-50%) translateY(0);
 }
 .hdr-sep { color: var(--line2); font-size: 11px; user-select: none; }
+.hdr-qstack {
+  position: relative;
+  display: inline-flex; flex-direction: column; justify-content: center; gap: 3px;
+  padding: 3px 4px; border-radius: 5px;
+  cursor: pointer; user-select: none;
+}
+.hdr-qstack:hover { background: var(--hover); }
+.hdr-qbar {
+  width: 48px; height: 3.5px; border-radius: 99px;
+  background: var(--line2); overflow: hidden;
+}
+.hdr-qfill {
+  height: 100%; border-radius: 99px;
+  background: var(--ok);
+  transition: width .3s ease, background .2s;
+}
+.hdr-qfill.warn { background: var(--warn); }
+.hdr-qfill.err { background: var(--err); }
+.hdr-qstack[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute; left: 50%; top: calc(100% + 7px);
+  transform: translateX(-50%) translateY(-2px);
+  padding: 4px 8px; border-radius: 6px;
+  background: var(--ink); color: var(--bg);
+  font-family: var(--font); font-size: 11px; font-weight: 500;
+  white-space: nowrap; pointer-events: none; z-index: 45;
+  opacity: 0; transition: opacity .08s ease, transform .08s ease;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .18);
+}
+.hdr-qstack[data-tip]:hover::after {
+  opacity: 1; transform: translateX(-50%) translateY(0);
+}
 .ctx-ring.warn .arc { stroke: var(--warn); }
 .ctx-ring.err .arc { stroke: var(--err); }
 
@@ -2074,27 +2106,34 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (ctx && typeof ctx.used_pct === 'number') {
       ctxHtml = makeRing('ctxRing', ctx.used_pct, `Context · ${ctx.label} (${Math.round(ctx.used_pct)}%)`);
     }
-    const qParts = [];
+    const qBars = [];
+    const qTips = [];
     if (state.quota?.g5) {
       const g5 = state.quota.g5;
-      const rst = g5.reset_label ? ` · ↺${g5.reset_label}` : '';
-      qParts.push(makeRing('q5Ring', g5.used_pct, `5h 额度 · ${Math.round(g5.used_pct)}%${rst} (点击刷新)`, 'q-ring'));
+      const p5 = Math.min(100, Math.max(0, Number(g5.used_pct || 0)));
+      const c5 = p5 >= 85 ? 'err' : p5 >= 60 ? 'warn' : '';
+      const w5 = p5 > 0 ? Math.max(6, p5) : 0;
+      qBars.push(`<div class="hdr-qbar"><div class="hdr-qfill ${c5}" style="width:${w5}%"></div></div>`);
+      qTips.push(`5h ${Math.round(p5)}%${g5.reset_label ? ' ↺' + g5.reset_label : ''}`);
     }
     if (state.quota?.gw) {
       const gw = state.quota.gw;
-      const rst = gw.reset_label ? ` · ↺${gw.reset_label}` : '';
-      qParts.push(makeRing('qwRing', gw.used_pct, `1w 额度 · ${Math.round(gw.used_pct)}%${rst} (点击刷新)`, 'q-ring'));
+      const pw = Math.min(100, Math.max(0, Number(gw.used_pct || 0)));
+      const cw = pw >= 85 ? 'err' : pw >= 60 ? 'warn' : '';
+      const ww = pw > 0 ? Math.max(6, pw) : 0;
+      qBars.push(`<div class="hdr-qbar"><div class="hdr-qfill ${cw}" style="width:${ww}%"></div></div>`);
+      qTips.push(`1w ${Math.round(pw)}%${gw.reset_label ? ' ↺' + gw.reset_label : ''}`);
     }
-    const quotaHtml = qParts.length ? `<span class="hdr-sep">·</span>${qParts.join('')}` : '';
+    const quotaHtml = qBars.length
+      ? `<span class="hdr-sep">·</span><span class="hdr-qstack" id="hdrQuotaStack" data-tip="${esc(qTips.join(' · ') + ' (点击刷新)')}">${qBars.join('')}</span>`
+      : '';
     $('#hdrSub').innerHTML = `<span class="id-chip" id="copyIdChip" title="点击复制完整 ID">${esc(s.short_id)}</span>${ctxHtml}${quotaHtml}`;
     const chip = $('#copyIdChip');
     if (chip) chip.onclick = () => { navigator.clipboard?.writeText(s.conv_id); toast('已复制 ID: ' + s.short_id); };
     const ring = $('#ctxRing');
     if (ring && ctx) ring.onclick = () => toast(`Context: ${ctx.label} (${Math.round(ctx.used_pct)}%)`);
-    const q5El = $('#q5Ring');
-    if (q5El) q5El.onclick = triggerQuotaRefresh;
-    const qwEl = $('#qwRing');
-    if (qwEl) qwEl.onclick = triggerQuotaRefresh;
+    const qStack = $('#hdrQuotaStack');
+    if (qStack) qStack.onclick = triggerQuotaRefresh;
 
     if (s.is_resident && state.mode === 'term') setMode('chat');
 

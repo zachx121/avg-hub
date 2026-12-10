@@ -49,10 +49,17 @@ UPLOAD_ROOT_DIR = pathlib.Path("/tmp/agy-hub-uploads")
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+CLAUDE_PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
 _CODEX_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CODEX_FILE_CACHE_LOCK = threading.Lock()
+_CLAUDE_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
+_CLAUDE_FILE_CACHE_LOCK = threading.Lock()
+_CLAUDE_SESS_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
+_CLAUDE_SESS_CACHE_LOCK = threading.Lock()
 _AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _AGY_MSG_CACHE_LOCK = threading.Lock()
+_CLAUDE_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
+_CLAUDE_MSG_CACHE_LOCK = threading.Lock()
 _SNIPPET_CACHE: Dict[str, Tuple[int, int, str]] = {}
 _SNIPPET_CACHE_LOCK = threading.Lock()
 
@@ -557,6 +564,507 @@ def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, 
 
 
 # ---------------------------------------------------------------------------
+# Claude Code (`claude agents`) adapter & tail-seek transcript parser
+# ---------------------------------------------------------------------------
+
+def _invalidate_claude_cache() -> None:
+    global _CLAUDE_SESS_CACHE
+    with _CLAUDE_SESS_CACHE_LOCK:
+        _CLAUDE_SESS_CACHE = (0.0, [])
+
+
+def _find_claude_transcript(session_id: str, cwd: str = "") -> Optional[pathlib.Path]:
+    if not session_id or not CLAUDE_PROJECTS_DIR.is_dir():
+        return None
+    if cwd:
+        enc = cwd.replace("/", "-")
+        direct = CLAUDE_PROJECTS_DIR / enc / f"{session_id}.jsonl"
+        if direct.is_file():
+            return direct
+    now = time.time()
+    with _CLAUDE_FILE_CACHE_LOCK:
+        cached = _CLAUDE_FILE_CACHE.get(session_id)
+        if cached and (now - cached[0]) < 120.0 and cached[1].is_file():
+            return cached[1]
+    for proj_dir in CLAUDE_PROJECTS_DIR.iterdir():
+        if not proj_dir.is_dir():
+            continue
+        cand = proj_dir / f"{session_id}.jsonl"
+        if cand.is_file():
+            with _CLAUDE_FILE_CACHE_LOCK:
+                if len(_CLAUDE_FILE_CACHE) > 256:
+                    _CLAUDE_FILE_CACHE.clear()
+                _CLAUDE_FILE_CACHE[session_id] = (now, cand)
+            return cand
+    return None
+
+
+def _strip_claude_user_tags(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = text
+    for tag in (
+        "system-reminder",
+        "local-command-caveat",
+        "local-command-stdout",
+        "local-command-stderr",
+        "task-notification",
+        "command-message",
+        "command-args",
+        "lark_sender_context",
+        "lark_context",
+    ):
+        cleaned = re.sub(rf"<{tag}>[\s\S]*?</{tag}>", "", cleaned)
+    cleaned = re.sub(r"<command-name>\s*([\s\S]*?)\s*</command-name>", r"\1", cleaned)
+    cleaned = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", cleaned)
+    cleaned = cleaned.strip()
+    if cleaned.startswith("This session is being continued from a previous conversation"):
+        return ""
+    return cleaned
+
+
+def _extract_claude_user_text(obj: Dict[str, Any]) -> str:
+    if obj.get("isMeta") or obj.get("isSidechain"):
+        return ""
+    msg = obj.get("message")
+    if not isinstance(msg, dict) or msg.get("role") != "user":
+        return ""
+    content = msg.get("content")
+    if isinstance(content, str):
+        return _strip_claude_user_tags(content)
+    if isinstance(content, list):
+        parts: List[str] = []
+        for blk in content:
+            if isinstance(blk, str) and blk.strip():
+                parts.append(blk)
+            elif isinstance(blk, dict) and blk.get("type") == "text":
+                t = blk.get("text")
+                if isinstance(t, str) and t.strip():
+                    parts.append(t)
+        return _strip_claude_user_tags("\n".join(parts))
+    return ""
+
+
+def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, float]:
+    if not path or not path.is_file():
+        return "", 0.0
+    try:
+        st = path.stat()
+        mtime = float(st.st_mtime)
+        key = str(path)
+        with _SNIPPET_CACHE_LOCK:
+            cached = _SNIPPET_CACHE.get(key)
+            if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                return cached[2], mtime
+        read_size = min(st.st_size, 196608)
+        with open(path, "rb") as f:
+            if st.st_size > read_size:
+                f.seek(st.st_size - read_size)
+            chunk = f.read(read_size).decode("utf-8", errors="replace")
+    except OSError:
+        return "", 0.0
+
+    snippet = ""
+    lines = chunk.splitlines()
+    if st.st_size > 196608 and lines:
+        lines = lines[1:]
+    for ln in reversed(lines):
+        if '"type":"user"' not in ln and '"type": "user"' not in ln:
+            continue
+        try:
+            obj = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "user":
+            txt = _extract_claude_user_text(obj)
+            if txt:
+                snippet = _hub.sanitize_one_line(txt)[:120]
+                break
+    with _SNIPPET_CACHE_LOCK:
+        if len(_SNIPPET_CACHE) > 256:
+            _SNIPPET_CACHE.clear()
+        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet)
+    return snippet, mtime
+
+
+def _infer_claude_context_window(model: str) -> int:
+    low = (model or "").lower()
+    if "opus-5" in low or "opus-4-6" in low or "1m" in low or "sonnet-4-6" in low:
+        return 1_000_000
+    return 200_000
+
+
+def parse_claude_messages(
+    conv_id: str,
+    cwd: str = "",
+    limit: int = 10,
+) -> Tuple[List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]:
+    path = _find_claude_transcript(conv_id, cwd)
+    if not path or not path.is_file():
+        return [], 0, None, [], 0.0
+    try:
+        st = path.stat()
+        cache_key = str(path)
+        with _CLAUDE_MSG_CACHE_LOCK:
+            cached = _CLAUDE_MSG_CACHE.get(cache_key)
+            if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == limit:
+                return cached[3], cached[4], cached[5], cached[6], cached[7]
+    except OSError:
+        return [], 0, None, [], 0.0
+
+    # Progressive tail-seek so 140MB+ Claude transcripts stay sub-20ms
+    want = max(limit, 10)
+    messages: List[Dict[str, Any]] = []
+    latest_ctx: Optional[Dict[str, Any]] = None
+    latest_steps: List[Dict[str, str]] = []
+    latest_steps_ts: float = 0.0
+    reached_start = False
+    bytes_read = 0
+
+    for chunk_size in (512 * 1024, 2 * 1024 * 1024, 6 * 1024 * 1024, 16 * 1024 * 1024):
+        read_size = min(st.st_size, chunk_size)
+        reached_start = read_size >= st.st_size
+        bytes_read = read_size
+        try:
+            with open(path, "rb") as f:
+                if st.st_size > read_size:
+                    f.seek(st.st_size - read_size)
+                raw = f.read(read_size).decode("utf-8", errors="replace")
+        except OSError:
+            return [], 0, None, [], 0.0
+
+        lines = raw.splitlines()
+        if not reached_start and lines:
+            lines = lines[1:]
+
+        messages = []
+        latest_ctx = None
+        latest_steps = []
+        latest_steps_ts = 0.0
+
+        for idx, ln in enumerate(lines):
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                obj = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if obj.get("isSidechain"):
+                continue
+
+            etype = obj.get("type")
+            ts = str(obj.get("timestamp") or "")
+            uid = str(obj.get("uuid") or idx)
+
+            if etype == "system" and obj.get("subtype") == "compact_boundary":
+                messages.append({
+                    "id": f"cc-c-{uid}",
+                    "role": "system",
+                    "kind": "compact",
+                    "text": "上下文已压缩",
+                    "thinking": "",
+                    "tools": [],
+                    "model": "",
+                    "ts": ts,
+                })
+            elif etype == "user":
+                txt = _extract_claude_user_text(obj)
+                if txt:
+                    messages.append({
+                        "id": f"cc-u-{uid}",
+                        "role": "user",
+                        "text": txt,
+                        "thinking": "",
+                        "tools": [],
+                        "model": "",
+                        "ts": ts,
+                    })
+            elif etype == "assistant":
+                msg = obj.get("message")
+                if not isinstance(msg, dict):
+                    continue
+                model = str(msg.get("model") or "")
+                usage = msg.get("usage")
+                if isinstance(usage, dict):
+                    used = (
+                        int(usage.get("input_tokens") or 0)
+                        + int(usage.get("cache_creation_input_tokens") or 0)
+                        + int(usage.get("cache_read_input_tokens") or 0)
+                    )
+                    if used > 0:
+                        latest_ctx = _build_context_info(used, _infer_claude_context_window(model))
+                blocks = msg.get("content")
+                if not isinstance(blocks, list):
+                    continue
+                text_parts: List[str] = []
+                think_parts: List[str] = []
+                tools: List[Dict[str, str]] = []
+                for blk in blocks:
+                    if not isinstance(blk, dict):
+                        continue
+                    btype = blk.get("type")
+                    if btype == "text":
+                        t = str(blk.get("text") or "").strip()
+                        if t:
+                            text_parts.append(t)
+                    elif btype == "thinking":
+                        th = str(blk.get("thinking") or "").strip()
+                        if th:
+                            think_parts.append(th)
+                    elif btype == "tool_use":
+                        tname = str(blk.get("name") or "tool")
+                        tinput = blk.get("input")
+                        if tname == "TodoWrite" and isinstance(tinput, dict) and isinstance(tinput.get("todos"), list):
+                            parsed_st: List[Dict[str, str]] = []
+                            for td in tinput["todos"]:
+                                if isinstance(td, dict) and td.get("content"):
+                                    raw_s = str(td.get("status") or "pending")
+                                    mapped = "done" if raw_s == "completed" else raw_s
+                                    parsed_st.append({"title": str(td["content"]), "status": mapped})
+                            if parsed_st:
+                                latest_steps = parsed_st
+                                parsed_ts = _statusline.parse_iso_timestamp(ts) if ts else None
+                                latest_steps_ts = float(parsed_ts or 0.0)
+                        tools.append(_summarize_tool_call({"name": tname, "input": tinput}))
+
+                resp_text = "\n\n".join(text_parts).strip()
+                thinking = "\n\n".join(think_parts).strip()
+                if not resp_text and not thinking and not tools:
+                    continue
+                if messages and messages[-1]["role"] == "assistant" and not messages[-1]["text"]:
+                    prev = messages[-1]
+                    if thinking:
+                        prev["thinking"] = (prev["thinking"] + "\n\n" + thinking).strip() if prev["thinking"] else thinking
+                    if tools:
+                        prev["tools"].extend(tools)
+                    if resp_text:
+                        prev["text"] = resp_text
+                    if model:
+                        prev["model"] = model
+                    if ts:
+                        prev["ts"] = ts
+                else:
+                    messages.append({
+                        "id": f"cc-a-{uid}",
+                        "role": "assistant",
+                        "text": resp_text,
+                        "thinking": thinking,
+                        "tools": tools,
+                        "model": model,
+                        "ts": ts,
+                    })
+
+        if reached_start or len(messages) >= want + 4:
+            break
+
+    if reached_start:
+        total = len(messages)
+    else:
+        rem_bytes = max(0, st.st_size - bytes_read)
+        avg_b = max(1024, bytes_read // max(1, len(messages)))
+        total = len(messages) + max(10, min(500, rem_bytes // avg_b))
+
+    if limit > 0 and len(messages) > limit:
+        messages = messages[-limit:]
+    with _CLAUDE_MSG_CACHE_LOCK:
+        if len(_CLAUDE_MSG_CACHE) > 32:
+            _CLAUDE_MSG_CACHE.clear()
+        _CLAUDE_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total, latest_ctx, latest_steps, latest_steps_ts)
+    return messages, total, latest_ctx, latest_steps, latest_steps_ts
+
+
+def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
+    global _CLAUDE_SESS_CACHE
+    now = time.time()
+    if not force:
+        with _CLAUDE_SESS_CACHE_LOCK:
+            if (now - _CLAUDE_SESS_CACHE[0]) < 2.5:
+                return list(_CLAUDE_SESS_CACHE[1])
+
+    claude_bin = shutil.which("claude")
+    if not claude_bin:
+        return []
+    try:
+        out = subprocess.check_output(
+            [claude_bin, "agents", "--json", "--all"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=4.0,
+        )
+        raw_items = json.loads(out)
+        if not isinstance(raw_items, list):
+            raw_items = []
+    except Exception:
+        with _CLAUDE_SESS_CACHE_LOCK:
+            return list(_CLAUDE_SESS_CACHE[1])
+
+    ext_meta = _hub._load_ext_meta()
+    sessions: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        conv_id = str(it.get("sessionId") or it.get("id") or "").strip()
+        if not conv_id or conv_id in seen_ids:
+            continue
+        seen_ids.add(conv_id)
+        bg_id = str(it.get("id") or conv_id[:8]).strip()
+        cwd = str(it.get("cwd") or "")
+        kind = str(it.get("kind") or "background")
+        is_resident = (kind == "interactive")
+        state_str = str(it.get("state") or "")
+        status_str = str(it.get("status") or "")
+        is_alive = (not is_resident) and (bool(it.get("pid")) or state_str in ("working", "blocked"))
+        is_busy = (status_str == "busy") or (state_str == "working")
+
+        uid = f"claude:{conv_id}"
+        ov = ext_meta.get(uid) if isinstance(ext_meta.get(uid), dict) else {}
+        title = str(ov.get("title") or it.get("name") or f"Claude ({bg_id})")
+        pinned = bool(ov.get("pinned", False))
+        archived = bool(ov.get("archived", False))
+
+        tpath = _find_claude_transcript(conv_id, cwd)
+        snip, live_mtime = _tail_claude_snippet_and_mtime(tpath)
+        started_s = float(it.get("startedAt") or 0) / 1000.0
+        updated_at = max(started_s, live_mtime)
+
+        sessions.append({
+            "conv_id": conv_id,
+            "short_id": bg_id[:8],
+            "claude_bg_id": bg_id,
+            "engine": "claude",
+            "title": title,
+            "summary": snip or (f"Claude {state_str or status_str}" if not is_resident else (status_str or "interactive")),
+            "status": "working" if is_alive else (state_str or status_str or "done"),
+            "claude_busy": is_busy,
+            "claude_state": state_str,
+            "pinned": pinned,
+            "archived": archived,
+            "workspace": cwd,
+            "updated_at": updated_at,
+            "model_label": "",
+            "step_count": 1,
+            "tmux_window_id": "",
+            "tmux_window_index": None,
+            "has_tmux": is_alive,
+            "is_resident": is_resident,
+            "resident_state": status_str or "interactive" if is_resident else "",
+            "inject_socket": "",
+        })
+
+    with _CLAUDE_SESS_CACHE_LOCK:
+        _CLAUDE_SESS_CACHE = (now, sessions)
+    return list(sessions)
+
+
+def _find_claude_session(conv_id: str, force: bool = False) -> Optional[Dict[str, Any]]:
+    for s in _load_claude_sessions(force=force):
+        if s["conv_id"] == conv_id or s["claude_bg_id"] == conv_id or (len(conv_id) >= 6 and s["conv_id"].startswith(conv_id)):
+            return s
+    return None
+
+
+def _claude_attach_send_bytes(bg_id: str, payload: bytes, wait_before: float = 0.65, wait_after: float = 0.4) -> Tuple[bool, str]:
+    """Briefly attach to a running `claude agents` background session PTY, send bytes, and detach cleanly."""
+    claude_bin = shutil.which("claude")
+    if not claude_bin:
+        return False, "claude CLI not found"
+    master_fd, slave_fd = pty.openpty()
+    _set_pty_winsize(slave_fd, 160, 40)
+    env = dict(os.environ)
+    env["TERM"] = "xterm-256color"
+    env.pop("TMUX", None)
+    proc: Optional[subprocess.Popen[bytes]] = None
+    try:
+        proc = subprocess.Popen(
+            [claude_bin, "attach", bg_id],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+        # Drain initial attach output briefly so the PTY is settled before writing
+        end_wait = time.time() + wait_before
+        while time.time() < end_wait:
+            if proc.poll() is not None:
+                return False, "claude attach exited early"
+            r, _, _ = select.select([master_fd], [], [], 0.1)
+            if r:
+                try:
+                    os.read(master_fd, 8192)
+                except OSError:
+                    break
+        os.write(master_fd, payload)
+        time.sleep(wait_after)
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+    finally:
+        if slave_fd >= 0:
+            try:
+                os.close(slave_fd)
+            except OSError:
+                pass
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+
+def _send_to_claude(csess: Dict[str, Any], message: str) -> Tuple[bool, Dict[str, Any]]:
+    text = message.strip()
+    if not text:
+        return False, {"ok": False, "error": "empty_message", "detail": "Message cannot be empty"}
+    if csess.get("is_resident"):
+        return False, {"ok": False, "error": "claude_resident_readonly", "detail": "该 Claude 会话为常驻飞书信使，请通过飞书或终端交互"}
+
+    claude_bin = shutil.which("claude")
+    if not claude_bin:
+        return False, {"ok": False, "error": "claude_not_found", "detail": "claude CLI not installed"}
+
+    cwd = csess.get("workspace") if csess.get("workspace") and os.path.isdir(csess["workspace"]) else os.getcwd()
+    # If stopped / done (not alive), resume cleanly in background via `claude --bg --resume`
+    if not csess.get("has_tmux"):
+        cmd = [claude_bin, "--bg", "--dangerously-skip-permissions", "--resume", csess["conv_id"], text]
+        try:
+            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=15.0)
+            _invalidate_claude_cache()
+            if r.returncode == 0:
+                return True, {"ok": True, "mode": "claude-bg-resume"}
+            return False, {"ok": False, "error": "claude_resume_failed", "detail": (r.stderr or r.stdout or "").strip()[:240]}
+        except Exception as e:
+            return False, {"ok": False, "error": "claude_resume_error", "detail": str(e)}
+
+    # Alive background session -> briefly attach PTY and send bracketed paste (or literal for slash/bang) + Enter
+    bg_id = csess["claude_bg_id"]
+    if "\n" not in text and (text.startswith("/") or text.startswith("!")):
+        payload = text.encode("utf-8") + b"\r"
+    else:
+        payload = b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~\r"
+    ok, err = _claude_attach_send_bytes(bg_id, payload)
+    _invalidate_claude_cache()
+    if ok:
+        return True, {"ok": True, "mode": "claude-attach-pty"}
+    return False, {"ok": False, "error": "claude_send_failed", "detail": err}
+
+
+# ---------------------------------------------------------------------------
 # Session & tmux helpers
 # ---------------------------------------------------------------------------
 
@@ -1053,41 +1561,57 @@ def _set_pty_winsize(fd: int, cols: int, rows: int) -> None:
 
 def _bridge_ws_pty(sock: socket.socket, conv_id: str, session: str, cols: int, rows: int) -> None:
     conv = _find_conv_by_id(conv_id, session)
-    if not conv:
+    csess = None if conv else _find_claude_session(conv_id, force=True)
+    if not conv and not csess:
         _ws_send_frame(sock, b"\r\n[AGY Hub] Session not found.\r\n")
         return
-    if conv.resident_info:
-        _ws_send_frame(sock, b"\r\n[AGY Hub] Headless resident session does not support interactive terminal. Use Chat mode.\r\n")
-        return
 
-    win_id = _ensure_conv_tmux_window(conv, session)
-    if not win_id:
-        _ws_send_frame(sock, b"\r\n[AGY Hub] Failed to open tmux window.\r\n")
-        return
+    grouped = ""
+    win_id = ""
+    if csess:
+        if csess.get("is_resident"):
+            _ws_send_frame(sock, b"\r\n[AGY Hub] Interactive resident Claude session cannot attach terminal here. Use Chat view.\r\n")
+            return
+        claude_bin = shutil.which("claude")
+        if not claude_bin:
+            _ws_send_frame(sock, b"\r\n[AGY Hub] claude CLI not found.\r\n")
+            return
+        spawn_cmd = [claude_bin, "attach", csess["claude_bg_id"]]
+    else:
+        assert conv is not None
+        if conv.resident_info:
+            _ws_send_frame(sock, b"\r\n[AGY Hub] Headless resident session does not support interactive terminal. Use Chat mode.\r\n")
+            return
 
-    # Create an isolated grouped tmux session so this browser tab never steals focus from other clients
-    grouped = f"{session}-web-{os.getpid()}-{random.randint(1000, 9999)}"
-    try:
-        subprocess.run(
-            ["tmux", "new-session", "-d", "-t", session, "-s", grouped],
-            stderr=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            timeout=3.0,
-            check=True,
-        )
-        subprocess.run(
-            ["tmux", "set-option", "-t", grouped, "status", "off"],
-            stderr=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-        )
-        subprocess.run(
-            ["tmux", "select-window", "-t", f"{grouped}:{win_id}"],
-            stderr=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-        )
-    except (subprocess.SubprocessError, FileNotFoundError):
-        _ws_send_frame(sock, b"\r\n[AGY Hub] Failed to create grouped tmux session.\r\n")
-        return
+        win_id = _ensure_conv_tmux_window(conv, session) or ""
+        if not win_id:
+            _ws_send_frame(sock, b"\r\n[AGY Hub] Failed to open tmux window.\r\n")
+            return
+
+        # Create an isolated grouped tmux session so this browser tab never steals focus from other clients
+        grouped = f"{session}-web-{os.getpid()}-{random.randint(1000, 9999)}"
+        try:
+            subprocess.run(
+                ["tmux", "new-session", "-d", "-t", session, "-s", grouped],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                timeout=3.0,
+                check=True,
+            )
+            subprocess.run(
+                ["tmux", "set-option", "-t", grouped, "status", "off"],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["tmux", "select-window", "-t", f"{grouped}:{win_id}"],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+        except (subprocess.SubprocessError, FileNotFoundError):
+            _ws_send_frame(sock, b"\r\n[AGY Hub] Failed to create grouped tmux session.\r\n")
+            return
+        spawn_cmd = ["tmux", "attach-session", "-t", grouped]
 
     master_fd, slave_fd = pty.openpty()
     _set_pty_winsize(slave_fd, cols, rows)
@@ -1098,7 +1622,7 @@ def _bridge_ws_pty(sock: socket.socket, conv_id: str, session: str, cols: int, r
     proc: Optional[subprocess.Popen[bytes]] = None
     try:
         proc = subprocess.Popen(
-            ["tmux", "attach-session", "-t", grouped],
+            spawn_cmd,
             stdin=slave_fd,
             stdout=slave_fd,
             stderr=slave_fd,
@@ -1110,7 +1634,8 @@ def _bridge_ws_pty(sock: socket.socket, conv_id: str, session: str, cols: int, r
         slave_fd = -1
 
         # Nudge agy statusline redraw on initial attach
-        _hub._nudge_window_redraw(win_id)
+        if win_id:
+            _hub._nudge_window_redraw(win_id)
 
         sock.setblocking(True)
         while True:
@@ -1184,11 +1709,12 @@ def _bridge_ws_pty(sock: socket.socket, conv_id: str, session: str, cols: int, r
                     proc.kill()
                 except Exception:
                     pass
-        subprocess.run(
-            ["tmux", "kill-session", "-t", grouped],
-            stderr=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-        )
+        if grouped:
+            subprocess.run(
+                ["tmux", "kill-session", "-t", grouped],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1355,6 +1881,11 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         {"id": "6.2-sol", "label": "GPT 6.2 Sol (LLMBox)", "desc": "公司企业额度 · 默认 medium"},
                         {"id": "terra", "label": "GPT 5.6 Terra (LLMBox)", "desc": "公司企业额度"},
                     ],
+                    "claude": [
+                        {"id": "opus", "label": "Claude Opus 5.5", "desc": "claude agents 原生后台 · 旗舰"},
+                        {"id": "sonnet", "label": "Claude Sonnet 4.6", "desc": "claude agents 原生后台 · 均衡"},
+                        {"id": "fable", "label": "Claude Fable", "desc": "claude agents 原生后台 · 轻量"},
+                    ],
                 },
             })
             return
@@ -1385,6 +1916,13 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     if os.path.normpath(c.workspace) != cwd_norm:
                         continue
                 items.append(_serialize_conv(c))
+            for cs in _load_claude_sessions():
+                if not show_arch and cs.get("archived") and not cs.get("is_resident"):
+                    continue
+                if not all_ws and not cs.get("is_resident") and cs.get("workspace"):
+                    if os.path.normpath(cs["workspace"]) != cwd_norm:
+                        continue
+                items.append(cs)
             self._send_json({"ok": True, "sessions": items, "count": len(items), "now": time.time()})
             return
 
@@ -1394,7 +1932,29 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             limit = int((qs.get("limit") or ["80"])[0] or 80)
             conv = _find_conv_by_id(conv_id, server.tmux_session)
             if not conv:
-                self._send_json({"ok": False, "error": "not_found"}, status=404)
+                csess = _find_claude_session(conv_id)
+                if not csess:
+                    self._send_json({"ok": False, "error": "not_found"}, status=404)
+                    return
+                msgs, total, ctx_info, steps_list, steps_ts = parse_claude_messages(
+                    csess["conv_id"], cwd=csess.get("workspace", ""), limit=limit
+                )
+                activity = {
+                    "busy": bool(csess.get("claude_busy")),
+                    "label": "Working…" if csess.get("claude_busy") else "",
+                }
+                self._send_json({
+                    "ok": True,
+                    "session": csess,
+                    "messages": msgs,
+                    "total": total,
+                    "context": ctx_info,
+                    "steps": steps_list,
+                    "steps_updated_at": steps_ts,
+                    "now": time.time(),
+                    "pending_prompt": None,
+                    "activity": activity,
+                })
                 return
             if conv.engine == "codex":
                 msgs, total, ctx_info = parse_codex_messages(conv.conv_id, limit=limit)
@@ -1482,7 +2042,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
 
         if path == "/api/sessions/new":
             engine = str(body.get("engine") or "agy").strip()
-            if engine not in ("agy", "codex"):
+            if engine not in ("agy", "codex", "claude"):
                 self._send_json({"ok": False, "error": "invalid_engine"}, status=400)
                 return
             model = str(body.get("model") or "").strip() or None
@@ -1492,6 +2052,51 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             cwd = os.path.abspath(str(body.get("cwd") or server.default_cwd))
             if not os.path.isdir(cwd):
                 self._send_json({"ok": False, "error": "invalid_cwd", "detail": f"Directory not found: {cwd}"}, status=400)
+                return
+
+            if engine == "claude":
+                claude_bin = shutil.which("claude")
+                if not claude_bin:
+                    self._send_json({"ok": False, "error": "claude_not_found", "detail": "claude CLI not installed"}, status=500)
+                    return
+                cmd = [claude_bin, "--bg", "--dangerously-skip-permissions"]
+                if model:
+                    cmd += ["--model", model]
+                if effort:
+                    cmd += ["--effort", effort]
+                if title:
+                    cmd += ["--name", title]
+                if prompt:
+                    cmd.append(prompt)
+                try:
+                    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=15.0)
+                except Exception as e:
+                    self._send_json({"ok": False, "error": "claude_launch_error", "detail": str(e)}, status=500)
+                    return
+                if r.returncode != 0:
+                    self._send_json(
+                        {"ok": False, "error": "claude_launch_failed", "detail": (r.stderr or r.stdout or "").strip()[:240]},
+                        status=500,
+                    )
+                    return
+                _invalidate_claude_cache()
+                bg_id = ""
+                m_id = re.search(r"\b([0-9a-f]{8}(?:-[0-9a-f-]{28})?)\b", (r.stdout or "").strip())
+                if m_id:
+                    bg_id = m_id.group(1)
+                csess = None
+                deadline = time.time() + 5.0
+                while time.time() < deadline and bg_id:
+                    csess = _find_claude_session(bg_id, force=True)
+                    if csess:
+                        break
+                    time.sleep(0.35)
+                self._send_json({
+                    "ok": True,
+                    "bound": csess is not None,
+                    "claude_bg_id": bg_id,
+                    "session": csess,
+                })
                 return
             if not _hub._ensure_base_tmux_session(server.tmux_session):
                 self._send_json({"ok": False, "error": "tmux_unavailable"}, status=500)
@@ -1544,7 +2149,87 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             action = m_act.group(2)
             conv = _find_conv_by_id(conv_id, server.tmux_session)
             if not conv:
-                self._send_json({"ok": False, "error": "not_found"}, status=404)
+                csess = _find_claude_session(conv_id, force=(action in ("send", "close", "keys")))
+                if not csess:
+                    self._send_json({"ok": False, "error": "not_found"}, status=404)
+                    return
+                uid = f"claude:{csess['conv_id']}"
+                if action == "send":
+                    ok, res = _send_to_claude(csess, str(body.get("message") or ""))
+                    self._send_json(res, status=200 if ok else 400)
+                    return
+                if action == "rename":
+                    new_title = str(body.get("title") or "").strip()
+                    if not new_title:
+                        self._send_json({"ok": False, "error": "empty_title"}, status=400)
+                        return
+                    ok = _hub._save_ext_meta_field(uid, "title", new_title)
+                    _invalidate_claude_cache()
+                    self._send_json({"ok": ok, "title": new_title})
+                    return
+                if action == "pin":
+                    pinned = bool(body.get("pinned"))
+                    ok = _hub._save_ext_meta_field(uid, "pinned", pinned)
+                    _invalidate_claude_cache()
+                    self._send_json({"ok": ok, "pinned": pinned})
+                    return
+                if action == "close":
+                    if csess.get("is_resident"):
+                        self._send_json({"ok": False, "error": "resident_cannot_close"}, status=400)
+                        return
+                    claude_bin = shutil.which("claude")
+                    closed = False
+                    if claude_bin and csess.get("claude_bg_id"):
+                        r = subprocess.run(
+                            [claude_bin, "stop", csess["claude_bg_id"]],
+                            stderr=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            timeout=8.0,
+                        )
+                        closed = (r.returncode == 0)
+                    _invalidate_claude_cache()
+                    self._send_json({"ok": True, "closed": closed})
+                    return
+                if action == "archive":
+                    archived = bool(body.get("archived", True))
+                    ok = _hub._save_ext_meta_field(uid, "archived", archived)
+                    if ok and archived and body.get("close_window", True) and csess.get("has_tmux") and not csess.get("is_resident"):
+                        claude_bin = shutil.which("claude")
+                        if claude_bin and csess.get("claude_bg_id"):
+                            subprocess.run(
+                                [claude_bin, "stop", csess["claude_bg_id"]],
+                                stderr=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL,
+                                timeout=8.0,
+                            )
+                    _invalidate_claude_cache()
+                    self._send_json({"ok": ok, "archived": archived})
+                    return
+                if action == "keys":
+                    if csess.get("is_resident") or not csess.get("has_tmux"):
+                        self._send_json({"ok": False, "error": "no_active_terminal"}, status=400)
+                        return
+                    key = str(body.get("key") or "").strip()
+                    key_bytes = {
+                        "ctrl_c": b"\x03",
+                        "esc": b"\x1b",
+                        "tab": b"\t",
+                        "shift_tab": b"\x1b[Z",
+                        "up": b"\x1b[A",
+                        "down": b"\x1b[B",
+                        "enter": b"\r",
+                    }.get(key)
+                    if not key_bytes:
+                        self._send_json({"ok": False, "error": "invalid_key"}, status=400)
+                        return
+                    ok, err = _claude_attach_send_bytes(csess["claude_bg_id"], key_bytes, wait_before=0.45, wait_after=0.25)
+                    _invalidate_claude_cache()
+                    self._send_json({"ok": ok, "detail": err}, status=200 if ok else 400)
+                    return
+                if action == "ensure-tmux":
+                    self._send_json({"ok": True, "claude_bg_id": csess.get("claude_bg_id", "")})
+                    return
+                self._send_json({"ok": False, "error": "unsupported_action"}, status=400)
                 return
 
             if action == "send":

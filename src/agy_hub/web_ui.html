@@ -1144,6 +1144,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
           <button data-v="all" class="on">全部</button>
           <button data-v="agy">AGY</button>
           <button data-v="codex">Codex</button>
+          <button data-v="claude">CC</button>
         </div>
         <button class="ws-toggle" id="wsToggle" title="切换当前工作区 / 全部工作区">全部工作区</button>
       </div>
@@ -1182,7 +1183,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     <div class="empty-stage" id="emptyStage">
       <h2>AGY Hub 控制台</h2>
-      <p>从左侧选择任意 AGY、Codex (LLMBox) 或飞书信使会话，支持直接对话与实时交互终端。</p>
+      <p>从左侧选择任意 AGY、Codex (LLMBox)、Claude Code 或飞书信使会话，支持直接对话与实时交互终端。</p>
       <button class="btn-primary" id="emptyNewBtn" style="height:36px;padding:0 16px;font-size:13.5px;margin-top:6px">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
         <span>新建对话</span>
@@ -1268,9 +1269,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     <div class="field">
       <label>引擎与额度来源</label>
-      <div class="seg" id="newEngineSeg" style="width:fit-content">
-        <button data-e="agy" class="on" style="height:30px;padding:0 14px;font-size:12.5px">AGY · 个人额度</button>
-        <button data-e="codex" style="height:30px;padding:0 14px;font-size:12.5px">Codex · 公司 LLMBox</button>
+      <div class="seg" id="newEngineSeg" style="width:fit-content;flex-wrap:wrap">
+        <button data-e="agy" class="on" style="height:30px;padding:0 12px;font-size:12.5px">AGY · 个人</button>
+        <button data-e="codex" style="height:30px;padding:0 12px;font-size:12.5px">Codex · LLMBox</button>
+        <button data-e="claude" style="height:30px;padding:0 12px;font-size:12.5px">Claude · CC</button>
       </div>
     </div>
 
@@ -1621,7 +1623,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     const renderItems = arr => arr.map(s => {
       if (s._preparing) {
-        const badge = s.engine === 'codex' ? '<span class="badge">CDX</span>' : '<span class="badge">AGY</span>';
+        const badge = s.engine === 'codex' ? '<span class="badge">CDX</span>'
+          : (s.engine === 'claude' ? '<span class="badge">CC</span>' : '<span class="badge">AGY</span>');
         return `
           <div class="sess-item preparing" aria-disabled="true">
             <div class="si-row1">
@@ -1639,7 +1642,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const picked = s.conv_id === state.pickId ? ' pick-focus' : '';
       const dotCls = s.is_resident ? 'bot' : (isWorking(s) ? 'working' : '');
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
-        : (s.engine === 'codex' ? '<span class="badge">CDX</span>' : '<span class="badge">AGY</span>');
+        : (s.engine === 'codex' ? '<span class="badge">CDX</span>'
+          : (s.engine === 'claude' ? '<span class="badge">CC</span>' : '<span class="badge">AGY</span>'));
       const sub = s.is_resident ? (s.resident_state || 'headless') : (s.summary || s.short_id);
       return `
         <div class="sess-item${active}${picked}" data-id="${esc(s.conv_id)}">
@@ -3182,7 +3186,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     const tempId = 'launching-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
     const modelObj = ((state.meta?.models?.[engine]) || []).find(m => m.id === model);
-    const placeholderTitle = title || (prompt ? prompt.slice(0, 24) : (modelObj?.label || (engine === 'codex' ? '新 Codex 对话' : '新 AGY 对话')));
+    const placeholderTitle = title || (prompt ? prompt.slice(0, 24) : (modelObj?.label || (engine === 'codex' ? '新 Codex 对话' : (engine === 'claude' ? '新 Claude 对话' : '新 AGY 对话'))));
 
     // Immediately close modal, show translucent non-clickable preparing card under Working, and reveal drawer on mobile
     closeNewModal();

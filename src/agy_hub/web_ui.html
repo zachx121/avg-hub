@@ -226,11 +226,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
 /* Search & filter controls */
 .rail-ctl {
+  display: none;
   padding: 0 12px 10px;
-  display: flex; flex-direction: column; gap: 8px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--line);
 }
+.rail-ctl.open { display: block; }
+.icon-btn.on { background: var(--acc-soft); color: var(--acc); }
 .search-box { position: relative; display: flex; align-items: center; }
 .search-box svg {
   position: absolute; left: 9px; width: 14px; height: 14px;
@@ -1317,6 +1319,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     <div class="rail-top">
       <div class="brand"><img class="brand-logo" src="vendor/favicon.svg" alt="AGY Hub"><span>AGY Hub</span></div>
       <div class="rail-top-actions">
+        <button class="icon-btn" id="searchToggleBtn" title="搜索对话">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        </button>
         <button class="icon-btn" id="themeBtn" title="切换浅色/深色主题">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         </button>
@@ -1327,19 +1332,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       </div>
     </div>
 
-    <div class="rail-ctl">
+    <div class="rail-ctl" id="railSearchWrap">
       <div class="search-box">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="searchInput" type="search" placeholder="搜索对话标题或 ID…" autocomplete="off">
-      </div>
-      <div class="filter-row">
-        <div class="seg" id="engineFilter">
-          <button data-v="all" class="on">全部</button>
-          <button data-v="agy">AGY</button>
-          <button data-v="codex">Codex</button>
-          <button data-v="claude">CC</button>
-        </div>
-        <button class="ws-toggle" id="wsToggle" title="切换当前工作区 / 全部工作区">全部工作区</button>
       </div>
     </div>
 
@@ -3170,26 +3166,30 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     selectSession(id);
   });
 
-  // --- Filters & Drawer + Swipe gestures ---
-  $('#searchInput').addEventListener('input', e => { state.search = e.target.value; renderSessions(); });
-  $$('#engineFilter button').forEach(b => {
-    b.onclick = () => {
-      state.engineFilter = b.dataset.v;
-      $$('#engineFilter button').forEach(x => x.classList.toggle('on', x === b));
+  // --- Collapsible Search & Drawer + Swipe gestures ---
+  state.allWorkspaces = true;
+  function toggleRailSearch(forceOpen) {
+    const wrap = $('#railSearchWrap');
+    const btn = $('#searchToggleBtn');
+    const next = typeof forceOpen === 'boolean' ? forceOpen : !wrap.classList.contains('open');
+    wrap.classList.toggle('open', next);
+    btn.classList.toggle('on', next);
+    if (next) {
+      setTimeout(() => $('#searchInput').focus(), 20);
+    } else if (state.search) {
+      state.search = '';
+      $('#searchInput').value = '';
       renderSessions();
-    };
-  });
-  function syncWsBtn() {
-    $('#wsToggle').classList.toggle('on', !state.allWorkspaces);
-    $('#wsToggle').textContent = state.allWorkspaces ? '全部工作区' : '仅当前目录';
+    }
   }
-  syncWsBtn();
-  $('#wsToggle').onclick = () => {
-    state.allWorkspaces = !state.allWorkspaces;
-    localStorage.setItem('agyhub.allWs', state.allWorkspaces ? '1' : '0');
-    syncWsBtn();
-    loadSessions();
-  };
+  $('#searchToggleBtn').onclick = () => toggleRailSearch();
+  $('#searchInput').addEventListener('input', e => { state.search = e.target.value; renderSessions(); });
+  $('#searchInput').addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      toggleRailSearch(false);
+    }
+  });
 
   function visibleSessionIds(includeHeaders = false) {
     const sel = includeHeaders

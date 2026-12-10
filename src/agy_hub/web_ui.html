@@ -1416,6 +1416,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     engineFilter: 'all',
     allWorkspaces: localStorage.getItem('agyhub.allWs') !== '0',
     messengerOpen: false,
+    pinnedOpen: true,
+    workingOpen: true,
     completedOpen: false,
     pickId: null,
     kbPicking: false,
@@ -1645,12 +1647,14 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         continue;
       }
       if (/^\s*\d+\.\s+/.test(ln)) {
+        const startNum = parseInt(ln.match(/^\s*(\d+)\./)[1], 10);
         const items = [];
         while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
           items.push(`<li>${inline(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`);
           i++;
         }
-        out.push(`<ol>${items.join('')}</ol>`);
+        const startAttr = startNum > 1 ? ` start="${startNum}"` : '';
+        out.push(`<ol${startAttr}>${items.join('')}</ol>`);
         continue;
       }
       const p = [];
@@ -1779,25 +1783,27 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         </div>`;
     }).join('');
 
-    const renderGroup = (label, arr, toggleKey = '', isOpen = true, alwaysShow = false) => {
+    const renderGroup = (label, arr, toggleKey = '', isOpen = true, alwaysShow = false, emptyHint = '') => {
       if (!arr.length && !alwaysShow) return '';
+      const body = arr.length
+        ? renderItems(arr)
+        : (emptyHint ? `<div style="padding:6px 10px 8px;font-size:11.5px;color:var(--ink3)">${emptyHint}</div>` : '');
       if (!toggleKey) {
-        const body = arr.length
-          ? renderItems(arr)
-          : `<div style="padding:6px 10px 8px;font-size:11.5px;color:var(--ink3)">暂无运行中的对话</div>`;
         return `<div class="sec-hdr"><span>${label}</span><span class="sec-cnt">${arr.length}</span></div>` + body;
       }
       return `<div class="sec-hdr collapsible${isOpen ? ' open' : ''}" data-sec-toggle="${toggleKey}">` +
         `<span>${label}</span><span class="sec-hdr-r"><span class="sec-cnt">${arr.length}</span><span class="sec-chev">▸</span></span></div>` +
-        (isOpen ? renderItems(arr) : '');
+        (isOpen ? body : '');
     };
 
     const showMessenger = state.messengerOpen || Boolean(q);
+    const showPinned = state.pinnedOpen || Boolean(q);
+    const showWorking = state.workingOpen || Boolean(q);
     const showCompleted = state.completedOpen || Boolean(q);
     const html =
       renderGroup('Messenger', messengers, 'messenger', showMessenger) +
-      renderGroup('Pinned', pinned) +
-      renderGroup('Working', working, '', true, !q) +
+      renderGroup('Pinned', pinned, 'pinned', showPinned) +
+      renderGroup('Working', working, 'working', showWorking, !q, '暂无运行中的对话') +
       renderGroup('Completed', completed, 'completed', showCompleted);
     $('#sessList').innerHTML = html || `<div style="padding:24px 12px;text-align:center;font-size:12.5px;color:var(--ink3)">没有匹配的对话</div>`;
   }
@@ -2863,6 +2869,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const k = secToggle.dataset.secToggle;
       if (k === 'completed') state.completedOpen = !state.completedOpen;
       else if (k === 'messenger') state.messengerOpen = !state.messengerOpen;
+      else if (k === 'pinned') state.pinnedOpen = !state.pinnedOpen;
+      else if (k === 'working') state.workingOpen = !state.workingOpen;
       renderSessions();
       return;
     }

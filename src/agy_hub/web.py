@@ -1315,27 +1315,41 @@ def _inspect_pane_state(win_id: str) -> Tuple[Optional[Dict[str, Any]], Dict[str
             break
 
     # 2. Detect interactive choice / permission approval menus
-    tail = non_empty[-18:]
-    tail_text = "\n".join(tail)
+    # Never trigger while busy or on plain prose numbered lists in normal assistant replies.
+    if activity["busy"]:
+        return None, activity
 
-    is_blocked = any(pat.search(tail_text) for pat in _hub._BLOCKED_PROMPT_PATTERNS)
+    tail = non_empty[-16:]
+    tail_text = "\n".join(tail)
+    footer_text = "\n".join(tail[-5:])
+
+    has_modal_footer = bool(re.search(
+        r"enter\s+to\s+(?:select|confirm|submit)|↑/↓\s*(?:to\s*)?(?:navigate|move|select)|use\s+arrow\s+keys|esc\s+to\s+cancel|tab\s+to\s+toggle|\[y/n\]|\(y/n\)",
+        footer_text,
+        re.I,
+    ))
+    is_blocked = any(pat.search(footer_text) for pat in _hub._BLOCKED_PROMPT_PATTERNS)
+    if not (is_blocked or has_modal_footer):
+        return None, activity
+
     option_re = re.compile(r"^\s*(?:[›❯>●○*]\s*)?(\d+)\.\s+(.+)$")
     options: List[Dict[str, Any]] = []
     first_opt_idx = -1
+    expected_num = 1
     for idx, ln in enumerate(tail):
         m = option_re.match(ln)
         if m:
             num = int(m.group(1))
             lbl = m.group(2).strip()
-            if lbl and 1 <= num <= 12:
+            if lbl and num == expected_num and num <= 12:
                 if first_opt_idx < 0:
                     first_opt_idx = idx
                 low_lbl = lbl.lower()
                 is_other = low_lbl.startswith("other") or "自定义" in lbl or "其他" in lbl
                 options.append({"index": num, "label": lbl, "is_other": is_other})
+                expected_num += 1
 
-    has_nav_hint = bool(re.search(r"enter\s+to\s+select|use\s+arrow|↑/↓|navigate|select\s+all|approve|allow|deny|permission", tail_text, re.I))
-    if len(options) >= 2 and (is_blocked or has_nav_hint):
+    if len(options) >= 2:
         title_lines: List[str] = []
         if first_opt_idx > 0:
             for ln in reversed(tail[:first_opt_idx]):
@@ -1348,7 +1362,7 @@ def _inspect_pane_state(win_id: str) -> Tuple[Optional[Dict[str, Any]], Dict[str
                 if len(title_lines) >= 3:
                     break
         title = " ".join(reversed(title_lines)).strip() or "需要你的确认或选择"
-        kind = "approval" if is_blocked and re.search(r"allow|deny|approve|permission|confirm", tail_text, re.I) else "choice"
+        kind = "approval" if is_blocked and re.search(r"allow|deny|approve|permission|confirm", footer_text, re.I) else "choice"
         return {
             "kind": kind,
             "title": title[:240],

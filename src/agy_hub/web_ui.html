@@ -1499,6 +1499,36 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (d < 86400) return Math.floor(d / 3600) + 'h';
     return Math.floor(d / 86400) + 'd';
   }
+  function fmtModelName(raw) {
+    if (!raw) return '';
+    let s = String(raw).trim();
+    if (!s) return '';
+    let effort = '';
+    const effM = s.match(/-(low|medium|high|xhigh|max|minimal|none)$/i);
+    if (effM) {
+      effort = effM[1].toLowerCase();
+      s = s.slice(0, -effM[0].length);
+    }
+    const low = s.toLowerCase();
+    let base = s;
+    const gemM = low.match(/^gemini-(?:\d+(?:\.\d+)?-)?(neon|carbon|hydrogen|pro|flash|ultra)$/);
+    const claudeM = low.match(/^claude-(opus|sonnet|haiku|fable)(?:-(\d+)(?:[-.](\d+))?)?$/);
+    const gptNamedM = low.match(/^gpt-(\d+(?:\.\d+)?)-(sol|terra|codex|mini|nano)$/);
+    const gptVerM = low.match(/^gpt-(\d+(?:\.\d+)?)$/);
+    const cap = w => w.charAt(0).toUpperCase() + w.slice(1);
+    if (gemM) {
+      base = cap(gemM[1]);
+    } else if (claudeM) {
+      const fam = cap(claudeM[1]);
+      const ver = claudeM[2] ? (claudeM[3] ? `${claudeM[2]}.${claudeM[3]}` : claudeM[2]) : '';
+      base = `${fam}${ver}`;
+    } else if (gptNamedM) {
+      base = `${gptNamedM[1]}-${cap(gptNamedM[2])}`;
+    } else if (gptVerM) {
+      base = `GPT-${gptVerM[1]}`;
+    }
+    return effort ? `${base}(${effort})` : base;
+  }
   function fmtMsgTime(iso) {
     if (!iso) return '';
     const dt = new Date(iso);
@@ -2207,7 +2237,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             </div>
           </details>` : '';
         const bodyHtml = m.text ? `<div class="md">${renderMd(m.text)}</div>` : '';
-        const metaParts = [m.model, tStr].filter(Boolean);
+        const metaParts = [fmtModelName(m.model), tStr].filter(Boolean);
         const metaHtml = metaParts.length ? `<div class="msg-meta"><span>${esc(metaParts.join(' · '))}</span></div>` : '';
         return `<div class="msg assistant"><div class="msg-asst-wrap">${traceHtml}${bodyHtml}${metaHtml}</div></div>`;
       }).join('') + queuedHtml;
@@ -2973,17 +3003,26 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#menuBtn').onclick = openDrawer;
   $('#scrim').onclick = closeDrawer;
 
-  // Desktop keyboard sidebar navigation:
-  // ArrowLeft (on landing page, when no input is focused, or when composer is empty) -> highlight current/first session
-  // ArrowUp / ArrowDown -> move highlight; ArrowRight / Enter -> enter highlighted session; Escape -> cancel
+  // Desktop keyboard shortcuts:
+  // - Ctrl+N -> open New Session modal defaulted to personal AGY Gemini-4-Neon(medium)
+  // - ArrowLeft (on landing page, when no input is focused, or when composer is empty) -> highlight current/first session
+  // - ArrowUp / ArrowDown -> move highlight; ArrowRight / Enter -> enter highlighted session; Escape -> cancel
   document.addEventListener('keydown', e => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (e.isComposing) return;
+    if (state.selectedId && state.mode === 'term') return;
+
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      openNewModal(true);
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (
       $('#newModal').classList.contains('open') ||
       $('#moreMenu').classList.contains('open') ||
       $('#slashMenu').classList.contains('open')
     ) return;
-    if (state.selectedId && state.mode === 'term') return;
 
     if (state.kbPicking) {
       if (e.key === 'ArrowDown') {
@@ -3286,17 +3325,24 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     };
   });
 
-  function openNewModal() {
+  function openNewModal(resetDefaults = false) {
     closeDrawer();
+    if (resetDefaults) {
+      state.newEngine = 'agy';
+      state.newModel = 'neon';
+      state.newEffort = 'medium';
+      $$('#newEngineSeg button').forEach(x => x.classList.toggle('on', x.dataset.e === 'agy'));
+      $$('#newEffortSeg button').forEach(x => x.classList.toggle('on', x.dataset.ef === 'medium'));
+    }
     renderModelCards();
     if (state.meta?.default_cwd && !$('#newCwd').value) $('#newCwd').value = state.meta.default_cwd;
     $('#newModal').classList.add('open');
     if (!TOUCH.matches) setTimeout(() => $('#newPrompt').focus(), 40);
   }
   function closeNewModal() { $('#newModal').classList.remove('open'); }
-  $('#newBtn').onclick = openNewModal;
-  $('#mobNewBtn').onclick = openNewModal;
-  $('#emptyNewBtn').onclick = openNewModal;
+  $('#newBtn').onclick = () => openNewModal(true);
+  $('#mobNewBtn').onclick = () => openNewModal(true);
+  $('#emptyNewBtn').onclick = () => openNewModal(true);
   $('#closeNewModal').onclick = closeNewModal;
   $('#cancelNewBtn').onclick = closeNewModal;
   $('#newModal').addEventListener('click', e => { if (e.target === $('#newModal')) closeNewModal(); });

@@ -100,6 +100,7 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
 
     snippet = ""
     ctx_pct: Optional[float] = None
+    post_compact_tok: Optional[int] = None
     want_snippet = not bool(conv.resident_info)
     lines = chunk.splitlines()
     # Drop potentially split first line if we seeked mid-file
@@ -138,13 +139,23 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
                         snippet = _hub.sanitize_one_line(txt)[:120]
         else:
             stype = str(obj.get("type") or "").upper()
-            if ctx_pct is None and stype == "PLANNER_RESPONSE":
-                in_tok = int(obj.get("input_tokens") or 0)
-                cache_tok = int(obj.get("cache_read_tokens") or 0)
-                if in_tok + cache_tok > 0:
-                    ci = _build_context_info(in_tok + cache_tok, _infer_agy_context_window(str(obj.get("model") or "")))
+            if ctx_pct is None and stype == "CHECKPOINT" and post_compact_tok is None:
+                # Immediately after /compact, estimate post-compact context from checkpoint summary + base prompt overhead
+                out_tok = max(int(obj.get("output_tokens") or 0), 0)
+                post_compact_tok = out_tok + 15000
+            elif ctx_pct is None and stype == "PLANNER_RESPONSE":
+                max_w = _infer_agy_context_window(str(obj.get("model") or ""))
+                if post_compact_tok is not None:
+                    ci = _build_context_info(post_compact_tok, max_w)
                     if ci:
                         ctx_pct = float(ci["used_pct"])
+                else:
+                    in_tok = int(obj.get("input_tokens") or 0)
+                    cache_tok = int(obj.get("cache_read_tokens") or 0)
+                    if in_tok + cache_tok > 0:
+                        ci = _build_context_info(in_tok + cache_tok, max_w)
+                        if ci:
+                            ctx_pct = float(ci["used_pct"])
             elif want_snippet and not snippet and stype in ("USER_INPUT", "USER_MESSAGE", "USER"):
                 txt = _extract_agy_user_text(obj)
                 if txt:
@@ -162,6 +173,10 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
                         snippet = _hub.sanitize_one_line(txt)[:120]
         if (snippet or not want_snippet) and ctx_pct is not None:
             break
+    if ctx_pct is None and post_compact_tok is not None:
+        ci = _build_context_info(post_compact_tok, 1_000_000)
+        if ci:
+            ctx_pct = float(ci["used_pct"])
 
     with _SNIPPET_CACHE_LOCK:
         if len(_SNIPPET_CACHE) > 256:
@@ -387,6 +402,9 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
                     "ts": ts,
                 })
         elif stype == "CHECKPOINT":
+            out_tok = max(int(obj.get("output_tokens") or 0), 0)
+            prev_max = int(latest_ctx.get("max_tokens") or 1_000_000) if isinstance(latest_ctx, dict) else 1_000_000
+            latest_ctx = _build_context_info(out_tok + 15000, prev_max)
             messages.append({
                 "id": f"c-{step_id}",
                 "role": "system",
@@ -703,6 +721,7 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
                 return cached[2], mtime, cached[3]
         snippet = ""
         ctx_pct: Optional[float] = None
+        post_compact_tok: Optional[int] = None
         for chunk_size in (262144, 1048576, 4194304):
             read_size = min(st.st_size, chunk_size)
             with open(path, "rb") as f:
@@ -713,22 +732,37 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
             if st.st_size > read_size and lines:
                 lines = lines[1:]
             for ln in reversed(lines):
+                if ctx_pct is None and post_compact_tok is None and '"compact_boundary"' in ln:
+                    try:
+                        obj = json.loads(ln)
+                        if isinstance(obj, dict) and obj.get("type") == "system" and obj.get("subtype") == "compact_boundary":
+                            cm = obj.get("compactMetadata")
+                            if isinstance(cm, dict) and int(cm.get("postTokens") or 0) > 0:
+                                post_compact_tok = int(cm["postTokens"])
+                    except json.JSONDecodeError:
+                        pass
                 if ctx_pct is None and ('"type":"assistant"' in ln or '"type": "assistant"' in ln):
                     try:
                         obj = json.loads(ln)
                         if isinstance(obj, dict) and obj.get("type") == "assistant" and not obj.get("isSidechain"):
                             msg = obj.get("message")
-                            if isinstance(msg, dict) and isinstance(msg.get("usage"), dict):
-                                u = msg["usage"]
-                                used = (
-                                    int(u.get("input_tokens") or 0)
-                                    + int(u.get("cache_creation_input_tokens") or 0)
-                                    + int(u.get("cache_read_input_tokens") or 0)
-                                )
-                                if used > 0:
-                                    ci = _build_context_info(used, _infer_claude_context_window(str(msg.get("model") or "")))
+                            if isinstance(msg, dict):
+                                max_w = _infer_claude_context_window(str(msg.get("model") or ""))
+                                if post_compact_tok is not None:
+                                    ci = _build_context_info(post_compact_tok, max_w)
                                     if ci:
                                         ctx_pct = float(ci["used_pct"])
+                                elif isinstance(msg.get("usage"), dict):
+                                    u = msg["usage"]
+                                    used = (
+                                        int(u.get("input_tokens") or 0)
+                                        + int(u.get("cache_creation_input_tokens") or 0)
+                                        + int(u.get("cache_read_input_tokens") or 0)
+                                    )
+                                    if used > 0:
+                                        ci = _build_context_info(used, max_w)
+                                        if ci:
+                                            ctx_pct = float(ci["used_pct"])
                     except json.JSONDecodeError:
                         pass
                 if not snippet and ('"type":"last-prompt"' in ln or '"type": "last-prompt"' in ln):
@@ -752,6 +786,10 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
                     break
             if (snippet and ctx_pct is not None) or read_size >= st.st_size:
                 break
+        if ctx_pct is None and post_compact_tok is not None:
+            ci = _build_context_info(post_compact_tok, 1_000_000)
+            if ci:
+                ctx_pct = float(ci["used_pct"])
     except OSError:
         return "", 0.0, None
     with _SNIPPET_CACHE_LOCK:
@@ -834,6 +872,10 @@ def parse_claude_messages(
             uid = str(obj.get("uuid") or idx)
 
             if etype == "system" and obj.get("subtype") == "compact_boundary":
+                cm = obj.get("compactMetadata")
+                if isinstance(cm, dict) and int(cm.get("postTokens") or 0) > 0:
+                    prev_max = int(latest_ctx.get("max_tokens") or 1_000_000) if isinstance(latest_ctx, dict) else 1_000_000
+                    latest_ctx = _build_context_info(int(cm["postTokens"]), prev_max)
                 messages.append({
                     "id": f"cc-c-{uid}",
                     "role": "system",

@@ -8,14 +8,12 @@ description: >-
 
 # agy-hub 多会话协作与管理
 
-通过 `agy-hub` CLI 与本机其他在线 `agy` / `codex` 对话及常驻 `Abox信使(Agy)` 协作。
+通过 `agy-hub` CLI 与本机其他在线 `agy` / `codex` / `claude`（`claude agents` 后台会话）及常驻 `Abox信使(Agy)` 协作。
 
-## 0. Claude Code 对话先查 cc 自己的会话列表
+## 0. Claude Code 对话协作路由
 
-`agy-hub list` **只列 agy / codex 对话和 Abox信使(Agy)，不含 Claude Code 会话**。若当前是 Claude Code 对话：
-
-- 用户说「cc 信使」「信使」（未特指 Agy）或要找某个 cc 会话 → 先用 cc 自带的 `ListAgents` 列会话，用 `SendMessage` 发消息（cc 信使在列表里叫「飞书信使」，即 Abox信使(cc)）。
-- 只有目标明确是 agy / codex 对话或 `Abox信使(Agy)`，或 `ListAgents` 里找不到目标时，才用下面的 `agy-hub` 命令。
+- 若当前是 **Claude Code (cc)** 对话，找其他 cc 对话或 cc 信使（`飞书信使` / `Abox信使(cc)`）→ 默认优先用 cc 自带的 `ListAgents` + `SendMessage`。
+- 若是 **AGY / Codex / `Abox信使(Agy)` ↔ Claude Code** 跨引擎互通，或找 `agy` / `codex` 对话 / `Abox信使(Agy)` → 直接用下面的 `agy-hub list --json` / `agy-hub send` / `agy-hub new`。
 
 ## 1. 查看在线会话
 
@@ -25,10 +23,10 @@ agy-hub list --json
 
 返回 JSON 数组，每条包含：
 - `conversation_id` / `short_id`（8 位短 ID）
-- `engine`：`agy` 或 `codex`
+- `engine`：`agy`、`codex` 或 `claude`
 - `title`（最新对话名）
-- `mode`：`tmux`（通过 tmux bracketed paste 投递）或 `headless`（常驻机器人如 `Abox信使(Agy)`，通过本地 Unix Socket `inject.sock` 直接投递唤醒）
-- `tmux_target` / `inject_socket`、`status`、`workspace`、`updated_at`
+- `mode`：`tmux`（AGY/Codex，通过 tmux bracketed paste 投递）、`claude-bg`（`claude agents` 后台会话，通过短连接 `claude attach` PTY 投递）或 `headless`（常驻机器人如 `Abox信使(Agy)`，通过本地 Unix Socket `inject.sock` 直接投递唤醒）
+- `tmux_target` / `claude_bg_id` / `inject_socket`、`status`、`workspace`、`updated_at`
 
 ## 2. 给指定对话或信使发消息
 
@@ -65,13 +63,15 @@ EOF
 ```
 
 参数说明：
-- `--engine agy|codex`：默认 `agy`（走个人 Google AI Pro 额度）；传 `codex` 可拉起走公司 **llmbox 企业订阅额度** 的独立 Codex 对话（内置支持 `gemini-4-neon`、`gemini-4-hydrogen` 等企业 Gemini 模型）。
+- `--engine agy|codex|claude`：默认 `agy`（个人 Google AI Pro 额度）；`codex` 走公司 **llmbox 企业订阅额度**；`claude` 通过 `claude --bg` 拉起原生 `claude agents` 后台会话（与终端 `claude agents` 共享）。
 - **额度路由约定**：
   - 用户说「用我自己的额度 / 开一个 Neon/Carbon/Opus 对话」→ `--engine agy --model neon|neon-high|carbon|opus`
   - 用户说「基于 llmbox / 用公司额度开一个 gemini / 6.1 sol / 6.2 sol / terra 对话」→ `--engine codex --model <模型>`（支持简写 `gemini`/`llmbox-neon`→`gemini-4-neon`、`llmbox-hydrogen`→`gemini-4-hydrogen`、`6.1-sol`/`sol`→`gpt-6.1-sol`、`6.2-sol`→`gpt-6.2-sol`、`terra`→`gpt-5.6-terra`）；若需要新对话回信，在 prompt 中附上回信命令并提示带上 `--from "<标题>"`。
+  - 用户说「开一个 Claude / CC 对话」→ `--engine claude --model opus|sonnet|fable`。
 - `--model`：
   - `agy` 引擎：支持完整 ID（如 `gemini-4-neon-medium`、`gemini-4-carbon-high`、`claude-opus-5-5-high`）或简写 `neon` / `neon-high` / `neon-xhigh` / `carbon` / `carbon-medium` / `hydrogen` / `opus` / `opus-high` / `sonnet`。
   - `codex` 引擎：支持 llmbox 模型名（如 `gemini-4-neon`、`gemini-4-hydrogen`、`gpt-6.1-sol`、`gpt-6.2-sol`、`gpt-5.6-terra`、`gpt-5.4` 等）或简写 `gemini` / `neon` / `llmbox-neon` / `hydrogen` / `6.1-sol` / `6.2-sol` / `terra`。
+  - `claude` 引擎：支持 `opus` / `sonnet` / `fable` 或完整模型名。
 - `--effort`：思考深度（`low|medium|high|xhigh|max`）；`codex` 引擎未显式指定时默认 **`medium`**（覆盖各模型自身的 `low`/`high` 默认值）。
 - `--title`：新会话初始化后自动重命名为该标题。
 - `--cwd`：工作目录（默认当前目录）。

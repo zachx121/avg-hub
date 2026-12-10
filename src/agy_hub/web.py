@@ -831,6 +831,8 @@ def parse_claude_messages(
                         tools.append(_summarize_tool_call({"name": tname, "input": tinput}))
 
                 resp_text = "\n\n".join(text_parts).strip()
+                if resp_text in ("No response requested.", "No response requested"):
+                    resp_text = ""
                 thinking = "\n\n".join(think_parts).strip()
                 if not resp_text and not thinking and not tools:
                     continue

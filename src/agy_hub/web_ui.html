@@ -338,15 +338,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   background: var(--ink3); opacity: .55;
 }
 .st-dot.working {
-  background: var(--ok); opacity: 1;
-  box-shadow: 0 0 0 0 rgba(52, 211, 153, .55);
-  animation: pulse 2.2s infinite;
+  background: var(--acc); opacity: 1;
+  box-shadow: 0 0 0 0 rgba(59, 91, 219, .45);
+  animation: pulse 2s infinite;
 }
-.st-dot.bot { background: var(--acc); opacity: 1; }
+.st-dot.hidden { display: none; }
+.si-busy {
+  width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+  background: var(--acc); opacity: .9;
+  animation: pulse 1.8s infinite;
+}
 @keyframes pulse {
-  0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, .45); }
-  70% { box-shadow: 0 0 0 5px rgba(52, 211, 153, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+  0% { box-shadow: 0 0 0 0 rgba(59, 91, 219, .42); }
+  70% { box-shadow: 0 0 0 5px rgba(59, 91, 219, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(59, 91, 219, 0); }
 }
 
 .si-title {
@@ -359,7 +364,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   font-variant-numeric: tabular-nums;
 }
 
-.si-row2 { display: flex; align-items: center; gap: 6px; padding-left: 13.5px; min-width: 0; }
+.si-row2 { display: flex; align-items: center; gap: 6px; padding-left: 0; min-width: 0; }
 .badge {
   font-size: 10px; font-weight: 600; letter-spacing: .02em;
   padding: 0 5px; height: 16px; line-height: 16px;
@@ -1655,8 +1660,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         return `
           <div class="sess-item preparing" aria-disabled="true">
             <div class="si-row1">
-              <span class="st-dot working"></span>
               <span class="si-title">${esc(s.title)}</span>
+              <span class="si-busy" title="准备中"></span>
               <span class="si-time">准备中</span>
             </div>
             <div class="si-row2">
@@ -1667,7 +1672,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       }
       const active = s.conv_id === state.selectedId ? ' active' : '';
       const picked = s.conv_id === state.pickId ? ' pick-focus' : '';
-      const dotCls = s.is_resident ? 'bot' : (isWorking(s) ? 'working' : '');
+      const isTrulyBusy = Boolean(
+        s.claude_busy ||
+        s.status === 'CASCADE_RUN_STATUS_RUNNING' ||
+        s.status === 'STARTING' ||
+        (s.conv_id === state.selectedId && state.activity.busy)
+      );
+      const busyDot = isTrulyBusy ? '<span class="si-busy" title="运行中"></span>' : '';
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
           : (s.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>'));
@@ -1675,8 +1686,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       return `
         <div class="sess-item${active}${picked}" data-id="${esc(s.conv_id)}">
           <div class="si-row1">
-            <span class="st-dot ${dotCls}"></span>
             <span class="si-title">${esc(s.title)}</span>
+            ${busyDot}
             <span class="pick-hint">→ 进入</span>
             <span class="si-time">${esc(relTime(s.updated_at))}</span>
           </div>
@@ -1746,7 +1757,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const s = currentSession();
     if (!s) {
       $('#hdrTitle').textContent = '选择一个对话';
-      $('#hdrDot').className = 'st-dot';
+      $('#hdrDot').className = 'st-dot hidden';
       $('#hdrSub').innerHTML = '';
       $('#closeWorkBtn').style.display = 'none';
       $('#moreBtn').style.display = 'none';
@@ -1759,7 +1770,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     $('#closeWorkBtn').style.display = (!s.is_resident && s.has_tmux) ? 'inline-flex' : 'none';
     $('#moreBtn').style.display = 'inline-flex';
     $('#hdrTitle').textContent = s.title;
-    $('#hdrDot').className = 'st-dot ' + (s.is_resident ? 'bot' : (state.activity.busy ? 'working' : ''));
+    $('#hdrDot').className = 'st-dot ' + (state.activity.busy ? 'working' : 'hidden');
     const ctx = state.currentCtx;
     let ctxHtml = '';
     if (ctx && typeof ctx.used_pct === 'number') {
@@ -2018,8 +2029,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       if (busy) $('#workingLabel').textContent = label;
     }
     const s = currentSession();
-    if (s && !s.is_resident) {
-      $('#hdrDot').className = 'st-dot ' + (busy ? 'working' : '');
+    if (s) {
+      $('#hdrDot').className = 'st-dot ' + (busy ? 'working' : 'hidden');
     }
     const stopBtn = $('#stopBtn');
     if (stopBtn) stopBtn.classList.toggle('show', Boolean(busy && s && !s.is_resident));

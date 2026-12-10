@@ -2579,8 +2579,132 @@ def _normalize_status(c: Conversation) -> str:
     return c.status or "IDLE"
 
 
+def _list_claude_communicable_sessions() -> List[Dict[str, Any]]:
+    """Return online `claude agents` background sessions for cross-agent discovery & messaging."""
+    claude_bin = shutil.which("claude")
+    if not claude_bin:
+        return []
+    try:
+        out = subprocess.check_output(
+            [claude_bin, "agents", "--json"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=4.0,
+        )
+        raw_items = json.loads(out)
+        if not isinstance(raw_items, list):
+            return []
+    except Exception:
+        return []
+
+    ext_meta = _load_ext_meta()
+    records: List[Dict[str, Any]] = []
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        if it.get("kind") != "background":
+            continue
+        conv_id = str(it.get("sessionId") or it.get("id") or "").strip()
+        bg_id = str(it.get("id") or conv_id[:8]).strip()
+        if not conv_id or not bg_id:
+            continue
+        uid = f"claude:{conv_id}"
+        ov = ext_meta.get(uid) if isinstance(ext_meta.get(uid), dict) else {}
+        if ov.get("archived"):
+            continue
+        title = str(ov.get("title") or it.get("name") or f"Claude ({bg_id})")
+        st_raw = str(it.get("state") or it.get("status") or "IDLE").upper()
+        started_ms = float(it.get("startedAt") or 0)
+        started_iso = (
+            datetime.datetime.fromtimestamp(started_ms / 1000.0).astimezone().isoformat(timespec="seconds")
+            if started_ms > 0
+            else ""
+        )
+        records.append({
+            "conversation_id": conv_id,
+            "short_id": bg_id[:8],
+            "engine": "claude",
+            "title": title,
+            "mode": "claude-bg",
+            "claude_bg_id": bg_id,
+            "status": st_raw,
+            "workspace": str(it.get("cwd") or ""),
+            "updated_at": started_iso,
+        })
+    return records
+
+
+def _deliver_claude_bg_message(bg_id: str, text: str) -> Tuple[bool, str]:
+    """Briefly attach a PTY to `claude attach <bg_id>`, deliver bracketed-pasted text + Enter, and detach cleanly."""
+    import fcntl
+    import pty as _pty
+    import select as _select
+    import struct
+    import termios
+
+    claude_bin = shutil.which("claude")
+    if not claude_bin:
+        return False, "claude CLI not found"
+    master_fd, slave_fd = _pty.openpty()
+    try:
+        fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+    except OSError:
+        pass
+    env = dict(os.environ)
+    env["TERM"] = "xterm-256color"
+    env.pop("TMUX", None)
+    proc: Optional[subprocess.Popen[bytes]] = None
+    try:
+        proc = subprocess.Popen(
+            [claude_bin, "attach", bg_id],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+        end_wait = time.time() + 0.65
+        while time.time() < end_wait:
+            if proc.poll() is not None:
+                return False, "claude attach exited early"
+            r, _, _ = _select.select([master_fd], [], [], 0.1)
+            if r:
+                try:
+                    os.read(master_fd, 8192)
+                except OSError:
+                    break
+        payload = b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~\r"
+        os.write(master_fd, payload)
+        time.sleep(0.45)
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+    finally:
+        if slave_fd >= 0:
+            try:
+                os.close(slave_fd)
+            except OSError:
+                pass
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+
 def list_communicable_sessions(session: str) -> List[Dict[str, Any]]:
-    """Return all currently online communicable sessions (tmux-managed agy panes + resident headless)."""
+    """Return all currently online communicable sessions (tmux agy/codex panes + resident headless + claude agents)."""
     convs = load_conversations(session)
     records: List[Dict[str, Any]] = []
     for c in convs:
@@ -2617,6 +2741,7 @@ def list_communicable_sessions(session: str) -> List[Dict[str, Any]]:
                 "workspace": c.workspace,
                 "updated_at": updated_iso,
             })
+    records.extend(_list_claude_communicable_sessions())
     return records
 
 
@@ -2873,6 +2998,56 @@ def cmd_send(argv: List[str]) -> None:
         sender_tag = f"{sender_title} ({sender_short})" if sender_short else sender_title
         reply_hint = f'\n（如需回复，请运行: agy-hub send {sender_short} "<回复内容>"）' if sender_short else ""
         final_text = f"【来自 {sender_tag}】\n{body}{reply_hint}"
+
+    # Claude Code (`claude agents`) background session delivery via short-lived `claude attach` PTY
+    if target["mode"] == "claude-bg":
+        bg_id = str(target.get("claude_bg_id") or target["short_id"])
+        if args.dry_run:
+            if not shutil.which("claude"):
+                fail("claude_not_found", "claude CLI not installed")
+            _append_audit_log({
+                "timestamp": now_iso,
+                "from_id": sender_id,
+                "from_title": sender_title,
+                "to_id": target["conversation_id"],
+                "to_title": target["title"],
+                "tmux_target": f"claude-bg:{bg_id}",
+                "dry_run": True,
+                "ok": True,
+                "error": "",
+                "preview": sanitize_one_line(body)[:120],
+            })
+            print(json.dumps({
+                "ok": True,
+                "dry_run": True,
+                "mode": "claude-bg",
+                "from": {"id": sender_id, "title": sender_title},
+                "to": {"conversation_id": target["conversation_id"], "short_id": target["short_id"], "title": target["title"], "claude_bg_id": bg_id},
+                "payload_preview": final_text[:200],
+            }, ensure_ascii=False, indent=2))
+            return
+        ok, err_detail = _deliver_claude_bg_message(bg_id, final_text)
+        if not ok:
+            fail("claude_deliver_failed", err_detail or "Failed to deliver via claude attach")
+        _append_audit_log({
+            "timestamp": now_iso,
+            "from_id": sender_id,
+            "from_title": sender_title,
+            "to_id": target["conversation_id"],
+            "to_title": target["title"],
+            "tmux_target": f"claude-bg:{bg_id}",
+            "dry_run": False,
+            "ok": True,
+            "error": "",
+            "preview": sanitize_one_line(body)[:120],
+        })
+        print(json.dumps({
+            "ok": True,
+            "mode": "claude-bg",
+            "from": {"id": sender_id, "title": sender_title},
+            "to": {"conversation_id": target["conversation_id"], "short_id": target["short_id"], "title": target["title"], "claude_bg_id": bg_id},
+        }, ensure_ascii=False, indent=2))
+        return
 
     # Headless resident session delivery via local Unix socket (<stateDir>/inject.sock)
     if target["mode"] == "headless":
@@ -3272,8 +3447,8 @@ def cmd_new(argv: List[str]) -> None:
     p = argparse.ArgumentParser(prog="agy-hub new", description="Launch a new independent agy/codex conversation in agy-hub.")
     p.add_argument("prompt", nargs="?", default="", help="Initial prompt (or use --stdin)")
     p.add_argument("--stdin", action="store_true", dest="use_stdin", help="Read initial prompt from stdin")
-    p.add_argument("--engine", default="agy", choices=["agy", "codex"], help="Agent engine (default: agy)")
-    p.add_argument("--model", default=None, help="Model ID or alias (e.g. neon, neon-high, carbon, opus, gemini-4-neon-medium)")
+    p.add_argument("--engine", default="agy", choices=["agy", "codex", "claude"], help="Agent engine (default: agy)")
+    p.add_argument("--model", default=None, help="Model ID or alias (e.g. neon, neon-high, carbon, opus, llmbox-neon, sonnet)")
     p.add_argument("--effort", default=None, help="Reasoning effort (low|medium|high|xhigh|max)")
     p.add_argument("--title", default=None, help="Custom conversation title (applied once session initializes)")
     p.add_argument("--cwd", default=None, help="Working directory (default: current directory)")
@@ -3287,6 +3462,57 @@ def cmd_new(argv: List[str]) -> None:
     if not os.path.isdir(cwd):
         sys.stderr.write(json.dumps({"ok": False, "error": "invalid_cwd", "detail": f"Directory not found: {cwd}"}, ensure_ascii=False) + "\n")
         sys.exit(2)
+
+    if args.engine == "claude":
+        claude_bin = shutil.which("claude")
+        if not claude_bin:
+            sys.stderr.write(json.dumps({"ok": False, "error": "claude_not_found", "detail": "claude CLI not installed"}, ensure_ascii=False) + "\n")
+            sys.exit(1)
+        cmd = [claude_bin, "--bg", "--dangerously-skip-permissions"]
+        if args.model:
+            cmd += ["--model", args.model]
+        if args.effort:
+            cmd += ["--effort", args.effort]
+        if args.title:
+            cmd += ["--name", args.title]
+        if prompt:
+            cmd.append(prompt)
+        try:
+            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=15.0)
+        except Exception as e:
+            sys.stderr.write(json.dumps({"ok": False, "error": "claude_launch_error", "detail": str(e)}, ensure_ascii=False) + "\n")
+            sys.exit(1)
+        if r.returncode != 0:
+            sys.stderr.write(json.dumps({"ok": False, "error": "claude_launch_failed", "detail": (r.stderr or r.stdout or "").strip()[:240]}, ensure_ascii=False) + "\n")
+            sys.exit(1)
+        bg_id = ""
+        m_id = re.search(r"\b([0-9a-f]{8}(?:-[0-9a-f-]{28})?)\b", (r.stdout or "").strip())
+        if m_id:
+            bg_id = m_id.group(1)
+        matched_cc: Optional[Dict[str, Any]] = None
+        deadline = time.time() + max(0.0, min(args.wait, 8.0))
+        while time.time() <= deadline and bg_id:
+            for rec in _list_claude_communicable_sessions():
+                if rec["claude_bg_id"] == bg_id or rec["conversation_id"].startswith(bg_id):
+                    matched_cc = rec
+                    break
+            if matched_cc is not None:
+                break
+            time.sleep(0.4)
+        res = {
+            "ok": True,
+            "engine": "claude",
+            "model": args.model or "",
+            "effort": args.effort or "",
+            "title": args.title or (matched_cc["title"] if matched_cc else (sanitize_one_line(prompt)[:48] or f"Claude ({bg_id})")),
+            "conversation_id": matched_cc["conversation_id"] if matched_cc else bg_id,
+            "short_id": (matched_cc["short_id"] if matched_cc else bg_id[:8]),
+            "claude_bg_id": bg_id,
+            "cwd": cwd,
+            "bound": matched_cc is not None,
+        }
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
 
     if not _ensure_base_tmux_session(args.session):
         sys.stderr.write(json.dumps({"ok": False, "error": "tmux_unavailable", "detail": "tmux is required for `agy-hub new`"}, ensure_ascii=False) + "\n")

@@ -2701,18 +2701,64 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   });
 
   // --- Slash command autocomplete & Interactive Prompt Card ---
-  const SLASH_COMMANDS = [
-    { cmd: '/compact', desc: '压缩当前对话上下文', immediate: true },
-    { cmd: '/usage', desc: '查询账户额度并刷新状态栏', immediate: true },
-    { cmd: '/plan', desc: '复杂任务先分步规划再执行', immediate: false },
-    { cmd: '/goal', desc: '长程自主目标模式（彻底完成再停）', immediate: false },
-    { cmd: '/grill-me', desc: '通过互动访谈对齐设计决策', immediate: false },
-    { cmd: '/boost', desc: '深度思考、多视角与严格验证', immediate: false },
-    { cmd: '/teamwork', desc: '多 Agent 协作完成大任务', immediate: false },
-    { cmd: '/learn', desc: '把本次经验沉淀为 skill / rule', immediate: false },
-    { cmd: '/model', desc: '在终端模式打开模型切换菜单', openTerm: true },
-    { cmd: '/effort', desc: '在终端模式切换思考深度', openTerm: true },
-  ];
+  const SLASH_COMMANDS_BY_ENGINE = {
+    agy: [
+      { cmd: '/compact', desc: '压缩当前对话上下文', immediate: true },
+      { cmd: '/usage', desc: '查询账户额度并刷新状态栏', immediate: true },
+      { cmd: '/plan', desc: '复杂任务先分步规划再执行', immediate: false },
+      { cmd: '/goal', desc: '长程自主目标模式（彻底完成再停）', immediate: false },
+      { cmd: '/grill-me', desc: '通过互动访谈对齐设计决策', immediate: false },
+      { cmd: '/boost', desc: '深度思考、多视角与严格验证', immediate: false },
+      { cmd: '/teamwork', desc: '多 Agent 协作完成大任务', immediate: false },
+      { cmd: '/learn', desc: '把本次经验沉淀为 skill / rule', immediate: false },
+      { cmd: '/schedule', desc: '定时任务或倒计时提醒', immediate: false },
+      { cmd: '/browser', desc: '浏览器检索与网页交互', immediate: false },
+      { cmd: '/model', desc: '切换模型（终端交互菜单）', openTerm: true },
+      { cmd: '/effort', desc: '切换思考深度（终端交互菜单）', openTerm: true },
+    ],
+    claude: [
+      { cmd: '/compact', desc: '压缩当前对话上下文（可附焦点说明）', immediate: false },
+      { cmd: '/rename', desc: '重命名当前会话标题', immediate: false },
+      { cmd: '/clear', desc: '清空当前对话上下文', immediate: true },
+      { cmd: '/context', desc: '查看当前上下文 Token 占用明细', immediate: true },
+      { cmd: '/cost', desc: '查看本次会话 Token 与费用统计', immediate: true },
+      { cmd: '/model', desc: '切换模型（终端交互菜单）', openTerm: true },
+      { cmd: '/effort', desc: '调整推理深度（low / medium / high）', immediate: false },
+      { cmd: '/plan', desc: '切换 Plan 规划模式', immediate: false },
+      { cmd: '/resume', desc: '恢复历史会话', immediate: true },
+      { cmd: '/rewind', desc: '回退对话与代码变更', immediate: true },
+      { cmd: '/export', desc: '导出当前对话记录', immediate: true },
+      { cmd: '/memory', desc: '编辑 CLAUDE.md 记忆文件', immediate: true },
+      { cmd: '/tasks', desc: '查看后台任务列表', immediate: true },
+      { cmd: '/agents', desc: '管理子代理配置', immediate: true },
+      { cmd: '/skills', desc: '查看可用 Skills', immediate: true },
+      { cmd: '/mcp', desc: '查看与管理 MCP 服务状态', immediate: true },
+      { cmd: '/permissions', desc: '查看或修改工具权限规则', immediate: true },
+      { cmd: '/status', desc: '查看当前会话与账户状态', immediate: true },
+      { cmd: '/usage', desc: '查看额度使用情况', immediate: true },
+      { cmd: '/review', desc: '审查当前分支代码改动', immediate: false },
+      { cmd: '/init', desc: '初始化项目 CLAUDE.md', immediate: true },
+      { cmd: '/help', desc: '显示 Claude Code 帮助', immediate: true },
+    ],
+    codex: [
+      { cmd: '/compact', desc: '压缩当前对话上下文', immediate: true },
+      { cmd: '/model', desc: '切换模型与推理强度', openTerm: true },
+      { cmd: '/status', desc: '查看当前会话、模型与 Token 状态', immediate: true },
+      { cmd: '/diff', desc: '查看当前 Git diff 改动', immediate: true },
+      { cmd: '/review', desc: '代码审查（未提交改动 / 指定分支）', immediate: false },
+      { cmd: '/plan', desc: '切换 Plan 规划模式', immediate: false },
+      { cmd: '/permissions', desc: '调整沙箱与审批权限', openTerm: true },
+      { cmd: '/approvals', desc: '配置命令执行审批策略', openTerm: true },
+      { cmd: '/mention', desc: '引用工作区文件到上下文', immediate: false },
+      { cmd: '/mcp', desc: '查看已配置的 MCP 工具', immediate: true },
+      { cmd: '/skills', desc: '查看可用 Skills', immediate: true },
+      { cmd: '/init', desc: '生成项目 AGENTS.md', immediate: true },
+      { cmd: '/new', desc: '开启新对话', immediate: true },
+      { cmd: '/resume', desc: '恢复历史会话', openTerm: true },
+      { cmd: '/fork', desc: '从当前上下文分叉新会话', immediate: true },
+      { cmd: '/rename', desc: '重命名当前会话', immediate: false },
+    ],
+  };
 
   function updateSlashMenu() {
     const val = $('#msgInput').value;
@@ -2722,8 +2768,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       menu.classList.remove('open');
       return;
     }
+    const eng = (s.engine || 'agy').toLowerCase();
+    const cmds = SLASH_COMMANDS_BY_ENGINE[eng] || SLASH_COMMANDS_BY_ENGINE.agy;
     const q = val.toLowerCase();
-    const hits = SLASH_COMMANDS.filter(x => x.cmd.startsWith(q) || x.desc.toLowerCase().includes(q.slice(1)));
+    const qSub = q.slice(1);
+    const prefixHits = cmds.filter(x => x.cmd.startsWith(q));
+    const descHits = qSub ? cmds.filter(x => !x.cmd.startsWith(q) && (x.cmd.includes(qSub) || x.desc.toLowerCase().includes(qSub))) : [];
+    const hits = [...prefixHits, ...descHits];
     if (!hits.length) { menu.classList.remove('open'); return; }
     menu.innerHTML = hits.map(x => `
       <button type="button" class="slash-item" data-scmd="${esc(x.cmd)}" data-imm="${x.immediate ? 1 : 0}" data-term="${x.openTerm ? 1 : 0}">

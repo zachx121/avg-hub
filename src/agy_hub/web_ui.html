@@ -1343,6 +1343,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     allWorkspaces: localStorage.getItem('agyhub.allWs') !== '0',
     completedOpen: false,
     pickId: null,
+    kbPicking: false,
     search: '',
     msgLimit: MSG_PAGE_SIZE,
     msgTotal: 0,
@@ -1620,7 +1621,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
           <div class="si-row1">
             <span class="st-dot ${dotCls}"></span>
             <span class="si-title">${esc(s.title)}</span>
-            <span class="pick-hint">右滑进入 →</span>
+            <span class="pick-hint">→ 进入</span>
             <span class="si-time">${esc(relTime(s.updated_at))}</span>
           </div>
           <div class="si-row2">
@@ -2770,10 +2771,80 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   function closeDrawer() {
     $('#rail').classList.remove('open');
     $('#scrim').classList.remove('open');
+    state.kbPicking = false;
     setPickId(null, false);
+  }
+  function clearKbPick() {
+    if (!state.kbPicking) return;
+    state.kbPicking = false;
+    if (!$('#rail').classList.contains('open')) setPickId(null, false);
   }
   $('#menuBtn').onclick = openDrawer;
   $('#scrim').onclick = closeDrawer;
+
+  // Desktop keyboard sidebar navigation:
+  // ArrowLeft (on landing page, when no input is focused, or when composer is empty) -> highlight current/first session
+  // ArrowUp / ArrowDown -> move highlight; ArrowRight / Enter -> enter highlighted session; Escape -> cancel
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (
+      $('#newModal').classList.contains('open') ||
+      $('#moreMenu').classList.contains('open') ||
+      $('#slashMenu').classList.contains('open')
+    ) return;
+    if (state.selectedId && state.mode === 'term') return;
+
+    if (state.kbPicking) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        movePick(1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        movePick(-1);
+      } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
+        e.preventDefault();
+        const targetId = state.pickId;
+        state.kbPicking = false;
+        setPickId(null, false);
+        if (targetId) {
+          selectSession(targetId);
+          if (!TOUCH.matches && state.mode === 'chat') {
+            setTimeout(() => $('#msgInput')?.focus(), 40);
+          }
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        clearKbPick();
+      }
+      return;
+    }
+
+    if (e.key !== 'ArrowLeft') return;
+    const ae = document.activeElement;
+    const msgTa = $('#msgInput');
+    const isLanding = !state.selectedId || $('#chatPane').classList.contains('hidden');
+    const isEditable = ae && (
+      ae.tagName === 'INPUT' ||
+      ae.tagName === 'TEXTAREA' ||
+      ae.tagName === 'SELECT' ||
+      ae.isContentEditable
+    );
+    const isEmptyComposer = ae === msgTa && msgTa.value === '';
+    if (!isLanding && isEditable && !isEmptyComposer) return;
+
+    const ids = visibleSessionIds();
+    if (!ids.length) return;
+    e.preventDefault();
+    if (ae === msgTa) msgTa.blur();
+    if (NARROW.matches && !$('#rail').classList.contains('open')) openDrawer();
+    state.kbPicking = true;
+    const initId = ids.includes(state.selectedId) ? state.selectedId : ids[0];
+    setPickId(initId, true);
+  });
+  document.addEventListener('mousedown', clearKbPick);
+  document.addEventListener('focusin', e => {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) clearKbPick();
+  });
 
   // One-handed gesture flow:
   // 1. Right-swipe anywhere -> slide drawer open (1:1 finger tracking)

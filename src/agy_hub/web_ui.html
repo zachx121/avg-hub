@@ -2571,7 +2571,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const queuedHtml = activeQueued.map(p => {
         const tStr = fmtMsgTime(new Date(p.ts).toISOString());
         const isCompact = /^\/compact(\s|$)/i.test(p.text.trim());
-        const statusTxt = (state.activity.busy || p.busyWhenSent)
+        const statusTxt = state.activity.busy
           ? '排队中，等待当前步骤完成'
           : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');
         return `<div class="msg user queued"><div class="msg-user-bubble">${esc(p.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
@@ -3332,12 +3332,23 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const s = currentSession();
     if (!s || s.is_resident) return;
     $('#stopBtn').disabled = true;
+    const pendingList = (state.pendingSends[s.conv_id] || []).filter(p => Date.now() - p.ts < 120000);
+    const payload = pendingList.length
+      ? { key: 'esc', flush_queued: true, queued_hint: pendingList[0].text.slice(0, 32) }
+      : { key: 'esc' };
     try {
-      await api(`api/sessions/${encodeURIComponent(s.conv_id)}/keys`, {
-        method: 'POST', body: JSON.stringify({ key: 'esc' }),
+      const res = await api(`api/sessions/${encodeURIComponent(s.conv_id)}/keys`, {
+        method: 'POST', body: JSON.stringify(payload),
       });
-      toast('已发送中断信号 (Esc)');
-      setTimeout(() => loadMessages(false), 500);
+      if (res && res.flushed_queued) {
+        pendingList.forEach(p => { p.busyWhenSent = false; p.ts = Date.now(); });
+        toast('已打断当前步骤，并立即发送排队消息');
+        setTimeout(() => loadMessages(false), 450);
+        setTimeout(() => loadMessages(false), 1200);
+      } else {
+        toast('已发送中断信号 (Esc)');
+        setTimeout(() => loadMessages(false), 500);
+      }
     } catch (e) {
       toast('中断失败: ' + e.message, true);
     } finally {

@@ -2844,7 +2844,38 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     stderr=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                 )
-                self._send_json({"ok": True, "key": key})
+                flushed_queued = False
+                if key in ("esc", "ctrl_c") and body.get("flush_queued"):
+                    hint_raw = str(body.get("queued_hint") or "").strip()
+                    hint_core = hint_raw.splitlines()[0].strip()[:12] if hint_raw else ""
+                    if hint_core:
+                        for _ in range(10):
+                            time.sleep(0.15)
+                            try:
+                                cap = subprocess.check_output(
+                                    ["tmux", "capture-pane", "-p", "-t", conv.tmux_window_id, "-S", "-15"],
+                                    stderr=subprocess.DEVNULL,
+                                    text=True,
+                                    timeout=1.5,
+                                )
+                            except (subprocess.SubprocessError, FileNotFoundError):
+                                break
+                            matched = False
+                            for ln in reversed(cap.splitlines()):
+                                s_ln = ln.strip()
+                                if (s_ln.startswith(">") or s_ln.startswith("›") or s_ln.startswith("❯")) and hint_core in s_ln:
+                                    matched = True
+                                    break
+                            if matched:
+                                time.sleep(0.08)
+                                subprocess.run(
+                                    ["tmux", "send-keys", "-t", conv.tmux_window_id, "Enter"],
+                                    stderr=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL,
+                                )
+                                flushed_queued = True
+                                break
+                self._send_json({"ok": True, "key": key, "flushed_queued": flushed_queued})
                 return
 
         self.send_error(HTTPStatus.NOT_FOUND)

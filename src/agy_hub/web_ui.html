@@ -1608,6 +1608,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     quota: { g5: null, gw: null },
     tasksOpen: false,
     tasksTimer: null,
+    lastTasksSig: '',
     activity: { busy: false, label: '' },
     attachments: [],
     pendingSends: {}, // convId -> [{id, text, ts, busyWhenSent}]
@@ -3331,13 +3332,21 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const id = state.selectedId;
     if (!id || id.startsWith('launching-') || !state.tasksOpen) return;
     if (showLoading) {
+      state.lastTasksSig = '';
       $('#tasksBody').innerHTML = `<div class="td-empty">正在刷新后台任务…</div>`;
     }
     try {
       const data = await api(`api/sessions/${encodeURIComponent(id)}/tasks`);
-      if (state.selectedId === id && state.tasksOpen) renderTasksDrawer(data);
+      if (state.selectedId === id && state.tasksOpen) {
+        const sig = JSON.stringify([data.subagents || [], data.tasks || [], data.steps || []]);
+        if (sig !== state.lastTasksSig) {
+          state.lastTasksSig = sig;
+          renderTasksDrawer(data);
+        }
+      }
     } catch (e) {
       if (state.selectedId === id && state.tasksOpen) {
+        state.lastTasksSig = '';
         $('#tasksBody').innerHTML = `<div class="td-empty">加载失败: ${esc(e.message)}</div>`;
       }
     }
@@ -3348,9 +3357,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (!state.tasksOpen) return;
     state.tasksTimer = setTimeout(async () => {
       if (!state.tasksOpen) return;
-      await loadTasks(false);
+      if (!document.hidden) await loadTasks(false);
       scheduleTasksPoll();
-    }, 3000);
+    }, 1000);
   }
 
   function openTasksDrawer() {

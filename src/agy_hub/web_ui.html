@@ -866,6 +866,58 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 }
 .msg.agent-in .msg-meta { justify-content: flex-start; padding-left: 4px; }
 
+/* Inline chat images & fullscreen lightbox */
+.md-img-card {
+  display: inline-flex; flex-direction: column; gap: 4px;
+  margin: 8px 0; max-width: 100%;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg2); padding: 6px;
+}
+.md-img-card img {
+  display: block; max-width: min(100%, 640px); max-height: 420px;
+  width: auto; height: auto; object-fit: contain;
+  border-radius: 7px; cursor: zoom-in; background: var(--bg);
+}
+.md-img-cap {
+  font-size: 11px; color: var(--ink3); padding: 0 2px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.user-img-thumbs {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;
+}
+.user-img-thumbs img {
+  max-width: 180px; max-height: 150px; object-fit: cover;
+  border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in;
+  display: block; background: var(--bg);
+}
+.img-lightbox {
+  position: fixed; inset: 0; z-index: 220;
+  display: none; flex-direction: column; align-items: center; justify-content: center;
+  background: rgba(10, 12, 18, 0.88); backdrop-filter: blur(4px);
+  padding: 20px; gap: 10px;
+}
+.img-lightbox.open { display: flex; }
+.img-lightbox img {
+  max-width: 96vw; max-height: 86vh; object-fit: contain;
+  border-radius: 8px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  background: #111;
+}
+.img-lb-close {
+  position: fixed; top: 14px; right: 16px;
+  width: 36px; height: 36px; border-radius: 999px;
+  border: 1px solid rgba(255,255,255,.22); background: rgba(20,24,34,.75);
+  color: #fff; font-size: 20px; line-height: 1; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.img-lb-close:hover { background: rgba(255,255,255,.18); }
+.img-lb-bar {
+  display: flex; align-items: center; gap: 12px;
+  font-size: 12px; color: rgba(255,255,255,.82); max-width: 92vw;
+}
+.img-lb-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.img-lb-bar a { color: #93c5fd; text-decoration: none; white-space: nowrap; }
+.img-lb-bar a:hover { text-decoration: underline; }
+
 .msg-asst-wrap {
   width: 100%; min-width: 0;
   display: flex; flex-direction: column; gap: 8px;
@@ -1606,6 +1658,16 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 <!-- Session Action Popover -->
 <div class="pop-menu" id="moreMenu"></div>
 
+<!-- Image Lightbox -->
+<div class="img-lightbox" id="imgLightbox" role="dialog" aria-label="查看大图">
+  <button type="button" class="img-lb-close" id="imgLbClose" title="关闭 (Esc)">×</button>
+  <img id="imgLbImg" src="" alt="">
+  <div class="img-lb-bar">
+    <span id="imgLbCap"></span>
+    <a id="imgLbOpen" href="#" target="_blank" rel="noopener">新标签页打开原图</a>
+  </div>
+</div>
+
 <!-- Highlight-to-Comment Floating Pill & Inline Popover -->
 <button type="button" class="sel-comment-btn" id="selCommentBtn" title="针对选中内容添加评论">
   <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -1891,6 +1953,38 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     return displayMode ? `<pre><code>${esc(tex.trim())}</code></pre>` : `<code>${esc(tex.trim())}</code>`;
   }
 
+  const IMG_EXT_RE = /\.(png|jpe?g|webp|gif|svg|bmp)(\?[^)\s]*)?$/i;
+  function resolveImgUrl(rawUrl) {
+    const u = String(rawUrl || '').trim();
+    if (!u) return '';
+    if (/^https?:\/\//i.test(u)) return u;
+    let p = u;
+    if (/^file:\/\//i.test(p)) {
+      try { p = decodeURIComponent(new URL(p).pathname); } catch { p = p.replace(/^file:\/\//i, ''); }
+    }
+    if (p.startsWith('/') && IMG_EXT_RE.test(p)) {
+      return `api/local-image?path=${encodeURIComponent(p.split('?')[0])}`;
+    }
+    return '';
+  }
+
+  function renderUserBubbleHtml(text) {
+    const raw = String(text || '');
+    const imgs = [];
+    const cleaned = raw.replace(/\[已上传图片:\s*(\/[^\]\n]+)\]/g, (m, p) => {
+      const src = resolveImgUrl(p.trim());
+      if (!src) return m;
+      const name = p.trim().split('/').pop() || '图片';
+      imgs.push({ src, name });
+      return '';
+    }).replace(/\n{3,}/g, '\n\n').trim();
+    const txtHtml = cleaned ? `<div>${esc(cleaned)}</div>` : '';
+    const imgHtml = imgs.length
+      ? `<div class="user-img-thumbs">${imgs.map(im => `<img src="${esc(im.src)}" alt="${esc(im.name)}" data-lightbox="1" data-cap="${esc(im.name)}" loading="lazy">`).join('')}</div>`
+      : '';
+    return txtHtml + imgHtml || esc(raw);
+  }
+
   function renderMd(src) {
     if (!src) return '';
     const blocks = [];
@@ -1951,11 +2045,29 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         return `${pre}\x00MT${maths.length - 1}\x00`;
       });
 
+      const imgs = [];
+      // 2d. Extract Markdown images ![alt](url) and local image links [label](file:///...img)
+      raw = raw.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) => {
+        const srcUrl = resolveImgUrl(url);
+        if (!srcUrl) return m;
+        const cap = (alt || url.split('/').pop() || '').trim();
+        imgs.push(`<figure class="md-img-card"><img src="${esc(srcUrl)}" alt="${esc(cap)}" data-lightbox="1" data-cap="${esc(cap)}" loading="lazy">${cap ? `<figcaption class="md-img-cap">${esc(cap)}</figcaption>` : ''}</figure>`);
+        return `\x00IM${imgs.length - 1}\x00`;
+      });
+      raw = raw.replace(/\[([^\]]+)\]\(((?:file:\/\/|\/)[^)\s]+\.(?:png|jpe?g|webp|gif|svg|bmp))\)/gi, (m, label, url) => {
+        const srcUrl = resolveImgUrl(url);
+        if (!srcUrl) return m;
+        const cap = (label || url.split('/').pop() || '').trim();
+        imgs.push(`<code>${esc(label)}</code><figure class="md-img-card"><img src="${esc(srcUrl)}" alt="${esc(cap)}" data-lightbox="1" data-cap="${esc(cap)}" loading="lazy"><figcaption class="md-img-cap">${esc(cap)}</figcaption></figure>`);
+        return `\x00IM${imgs.length - 1}\x00`;
+      });
+
       let t = esc(raw);
       t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
       t = t.replace(/\[([^\]]+)\]\((file:\/\/[^\s)]+)\)/g, '<code>$1</code>');
       t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
       t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+      t = t.replace(/\x00IM(\d+)\x00/g, (_, k) => imgs[+k]);
       t = t.replace(/\x00MT(\d+)\x00/g, (_, k) => maths[+k]);
       t = t.replace(/\x00IC(\d+)\x00/g, (_, k) => codes[+k]);
       return t;
@@ -2689,7 +2801,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             return `<div class="msg agent-in"><div class="msg-agent-card"><div class="msg-agent-hdr"><span class="msg-agent-pill">${badge}</span><span>来自 ${esc(fa.sender)}</span></div><div>${esc(fa.body)}</div></div>${aMeta}</div>`;
           }
           const uMeta = tStr ? `<div class="msg-meta"><span>${esc(tStr)}</span></div>` : '';
-          return `<div class="msg user"><div class="msg-user-bubble">${esc(m.text)}</div>${uMeta}</div>`;
+          return `<div class="msg user"><div class="msg-user-bubble">${renderUserBubbleHtml(m.text)}</div>${uMeta}</div>`;
         }
         const traceParts = [];
         if (m.thinking) traceParts.push('思考过程');
@@ -2791,7 +2903,37 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#jumpBtn').onclick = () => {
     $('#chatScroll').scrollTo({ top: $('#chatScroll').scrollHeight, behavior: 'smooth' });
   };
+  function openLightbox(src, cap) {
+    const lb = $('#imgLightbox');
+    $('#imgLbImg').src = src;
+    $('#imgLbImg').alt = cap || '';
+    $('#imgLbCap').textContent = cap || '';
+    $('#imgLbOpen').href = src;
+    lb.classList.add('open');
+  }
+  function closeLightbox() {
+    const lb = $('#imgLightbox');
+    lb.classList.remove('open');
+    $('#imgLbImg').src = '';
+  }
+  $('#imgLbClose').onclick = closeLightbox;
+  $('#imgLightbox').addEventListener('click', e => {
+    if (e.target === $('#imgLightbox')) closeLightbox();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && $('#imgLightbox').classList.contains('open')) {
+      e.preventDefault();
+      closeLightbox();
+    }
+  }, true);
+
   $('#chatInner').addEventListener('click', e => {
+    const lbImg = e.target.closest('img[data-lightbox]');
+    if (lbImg) {
+      e.preventDefault();
+      openLightbox(lbImg.getAttribute('src') || '', lbImg.dataset.cap || lbImg.alt || '');
+      return;
+    }
     if (e.target.closest('#loadOlderBtn')) {
       loadOlderMessages();
       return;

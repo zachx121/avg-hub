@@ -2554,6 +2554,54 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             return
 
         # REST API
+        if path == "/api/local-image":
+            raw_p = urllib.parse.unquote((qs.get("path") or [""])[0] or "").strip()
+            if raw_p.startswith("file://"):
+                raw_p = urllib.parse.unquote(urllib.parse.urlsplit(raw_p).path)
+            if not raw_p or not raw_p.startswith("/"):
+                self.send_error(HTTPStatus.BAD_REQUEST, "invalid image path")
+                return
+            try:
+                fpath = pathlib.Path(raw_p).resolve()
+            except Exception:
+                self.send_error(HTTPStatus.BAD_REQUEST, "invalid image path")
+                return
+            allowed_roots = (
+                pathlib.Path("/root/workspace").resolve(),
+                pathlib.Path("/tmp").resolve(),
+                pathlib.Path("/root/.gemini").resolve(),
+                pathlib.Path("/root/.claude").resolve(),
+                pathlib.Path("/root/.codex").resolve(),
+                pathlib.Path("/root/.agents").resolve(),
+            )
+            if not any(fpath == r or r in fpath.parents for r in allowed_roots):
+                self.send_error(HTTPStatus.FORBIDDEN, "path outside allowed roots")
+                return
+            ext_map = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+                ".gif": "image/gif",
+                ".svg": "image/svg+xml",
+                ".bmp": "image/bmp",
+            }
+            ctype = ext_map.get(fpath.suffix.lower())
+            if not ctype:
+                self.send_error(HTTPStatus.FORBIDDEN, "unsupported image type")
+                return
+            if not fpath.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "image not found")
+                return
+            try:
+                if fpath.stat().st_size > 25 * 1024 * 1024:
+                    self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "image too large")
+                    return
+                self._send_bytes(fpath.read_bytes(), ctype, cache_control="private, max-age=300")
+            except OSError:
+                self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "failed to read image")
+            return
+
         if path == "/api/meta":
             self._send_json({
                 "ok": True,

@@ -842,6 +842,29 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   white-space: pre-wrap;
   word-break: break-word;
 }
+.msg.agent-in { align-items: flex-start; }
+.msg-agent-card {
+  max-width: min(92%, 720px);
+  padding: 9px 13px;
+  border-radius: 4px 14px 14px 14px;
+  background: var(--bg2);
+  border: 1px dashed var(--line-strong);
+  font-size: 13.5px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg-agent-hdr {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11px; font-weight: 600; color: var(--ink2);
+  margin-bottom: 5px;
+}
+.msg-agent-pill {
+  padding: 1px 6px; border-radius: 999px;
+  background: var(--chip); color: var(--ink2);
+  font-size: 10px; font-weight: 600;
+}
+.msg.agent-in .msg-meta { justify-content: flex-start; padding-left: 4px; }
 
 .msg-asst-wrap {
   width: 100%; min-width: 0;
@@ -1731,6 +1754,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     lastStepsSig: '',
     pendingPrompt: null,
     currentCtx: null,
+    showAgentMsgs: false,
+    hiddenAgentCount: 0,
     quota: { g5: null, gw: null },
     tasksOpen: false,
     tasksTimer: null,
@@ -2337,8 +2362,15 @@ button:disabled { opacity: .42; cursor: not-allowed; }
           <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           <span>切换到实时终端</span>
         </button>`);
+    const agentToggleLabel = state.showAgentMsgs
+      ? '隐藏其他 Agent 来信'
+      : `显示其他 Agent 来信${state.hiddenAgentCount > 0 ? ` (${state.hiddenAgentCount})` : ''}`;
     menu.innerHTML = `
       ${modeToggleItem}
+      <button class="pop-item" data-mact="toggle_agent_msgs">
+        <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>${agentToggleLabel}</span>
+      </button>
       <button class="pop-item" data-mact="pin">
         <svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
         <span>${s.pinned ? '取消置顶' : '置顶对话'}</span>
@@ -2374,6 +2406,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     try {
       if (act === 'toggle_mode') {
         setMode(state.mode === 'term' ? 'chat' : 'term');
+      } else if (act === 'toggle_agent_msgs') {
+        state.showAgentMsgs = !state.showAgentMsgs;
+        state.lastMsgSig = '';
+        loadMessages(false);
+        toast(state.showAgentMsgs ? '已显示其他 Agent 来信' : '已隐藏其他 Agent 来信');
       } else if (act === 'pin') {
         await api(`api/sessions/${encodeURIComponent(s.conv_id)}/pin`, { method: 'POST', body: JSON.stringify({ pinned: !s.pinned }) });
         toast(s.pinned ? '已取消置顶' : '已置顶');
@@ -2455,6 +2492,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       state.lastMsgSig = '';
       state.lastStepsSig = '';
       state.currentCtx = null;
+      state.showAgentMsgs = false;
+      state.hiddenAgentCount = 0;
       const ci = $('#chatInner');
       ci.classList.remove('entering');
       ci.classList.add('switching');
@@ -2553,8 +2592,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const id = state.selectedId;
     if (!id || id.startsWith('launching-') || state.mode !== 'chat') return;
     try {
-      const data = await api(`api/sessions/${encodeURIComponent(id)}/messages?limit=${state.msgLimit}`);
+      const data = await api(`api/sessions/${encodeURIComponent(id)}/messages?limit=${state.msgLimit}&include_agent=${state.showAgentMsgs ? 1 : 0}`);
       if (state.selectedId !== id) return;
+      state.hiddenAgentCount = Number(data.hidden_agent_count || 0);
       renderWorkingPill(data.activity || { busy: false, label: '' });
       renderSteps(data.steps || [], Number(data.steps_updated_at || 0), Number(data.now || 0));
       const newCtx = data.context || null;
@@ -2602,7 +2642,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const activeQueued = state.pendingSends[id] || [];
       const firstId = msgs.length ? msgs[0].id : 'empty';
       const lastPart = msgs.length ? `${msgs[msgs.length - 1].id}:${msgs[msgs.length - 1].text.length}:${msgs[msgs.length - 1].tools.length}` : 'empty';
-      const sig = `${state.msgTotal}:${msgs.length}:${activeQueued.length}:${firstId}:${lastPart}:${state.loadingOlder ? 1 : 0}`;
+      const sig = `${state.msgTotal}:${msgs.length}:${activeQueued.length}:${firstId}:${lastPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}`;
       if (sig === state.lastMsgSig && !forceScroll && !preserveAnchor) {
         renderPromptCard(data.pending_prompt || null);
         return;
@@ -2642,6 +2682,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
           return `<div class="msg-sys-divider"><span>${esc(lbl)}</span></div>`;
         }
         if (m.role === 'user') {
+          if (m.from_agent) {
+            const fa = m.from_agent;
+            const badge = fa.kind === 'messenger' ? '信使' : (fa.kind === 'parent' ? '主对话' : 'Agent');
+            const aMeta = tStr ? `<div class="msg-meta"><span>${esc(tStr)}</span></div>` : '';
+            return `<div class="msg agent-in"><div class="msg-agent-card"><div class="msg-agent-hdr"><span class="msg-agent-pill">${badge}</span><span>来自 ${esc(fa.sender)}</span></div><div>${esc(fa.body)}</div></div>${aMeta}</div>`;
+          }
           const uMeta = tStr ? `<div class="msg-meta"><span>${esc(tStr)}</span></div>` : '';
           return `<div class="msg user"><div class="msg-user-bubble">${esc(m.text)}</div>${uMeta}</div>`;
         }

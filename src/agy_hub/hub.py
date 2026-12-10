@@ -329,6 +329,77 @@ def save_conv_archived(conv: "Conversation", archived: bool) -> bool:
     return _save_ext_meta_field(conv.uid, "archived", archived)
 
 
+def save_spawned_by(conv_id: str, parent_id: str) -> bool:
+    """Persist which conversation spawned `conv_id` (works uniformly for AGY/Codex/Claude)."""
+    if not conv_id or not parent_id or conv_id == parent_id:
+        return False
+    return _save_ext_meta_field(conv_id, "spawned_by", parent_id)
+
+
+def get_spawned_by(conv_id: str) -> str:
+    """Return the parent conversation_id that spawned `conv_id`, or empty string."""
+    if not conv_id:
+        return ""
+    data = _load_ext_meta()
+    for k in (conv_id, f"agy:{conv_id}", f"codex:{conv_id}", f"claude:{conv_id}"):
+        entry = data.get(k)
+        if isinstance(entry, dict) and entry.get("spawned_by"):
+            return str(entry["spawned_by"]).strip()
+    return ""
+
+
+def _detect_caller_conv_id() -> str:
+    """Detect the calling conversation ID across AGY, Codex, and Claude Code."""
+    cid = (
+        os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+        or os.environ.get("CODEX_THREAD_ID", "").strip()
+        or os.environ.get("CLAUDE_SESSION_ID", "").strip()
+    )
+    if cid:
+        return cid
+    # Claude Code writes ~/.claude/sessions/<pid>.json for every live session; walk ancestor PIDs.
+    sessions_dir = pathlib.Path.home() / ".claude" / "sessions"
+    if sessions_dir.is_dir():
+        pid = os.getpid()
+        for _ in range(12):
+            if pid <= 1:
+                break
+            meta_file = sessions_dir / f"{pid}.json"
+            if meta_file.is_file():
+                try:
+                    info = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+                    sid = str(info.get("sessionId") or "").strip()
+                    if sid:
+                        return sid
+                except Exception:
+                    pass
+            try:
+                stat_txt = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+                rparen = stat_txt.rfind(")")
+                ppid = int(stat_txt[rparen + 2 :].split()[1]) if rparen != -1 else 0
+                if ppid <= 1 or ppid == pid:
+                    break
+                pid = ppid
+            except Exception:
+                break
+    # Fallback: tmux pane metadata tagged by agy-hub
+    if os.environ.get("TMUX_PANE"):
+        try:
+            uid_val = subprocess.check_output(
+                ["tmux", "display-message", "-p", "-t", os.environ["TMUX_PANE"], "#{@agy_conv_id}"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=1.5,
+            ).strip()
+            if ":" in uid_val:
+                return uid_val.split(":", 1)[1].strip()
+            if uid_val:
+                return uid_val
+        except Exception:
+            pass
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # Conversation data model & Multi-Engine Adapters (AGY, Codex, ...)
 # ---------------------------------------------------------------------------
@@ -3062,26 +3133,8 @@ def cmd_send(argv: List[str]) -> None:
     sessions = list_communicable_sessions(args.session)
     target, err, candidates = _resolve_send_target(args.target, sessions)
 
-    # Resolve sender info from AGY / Codex / Claude env vars, TMUX_PANE fallback, or --from
-    sender_id = (
-        os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
-        or os.environ.get("CODEX_THREAD_ID", "").strip()
-        or os.environ.get("CLAUDE_SESSION_ID", "").strip()
-    )
-    if not sender_id and os.environ.get("TMUX_PANE"):
-        try:
-            uid_val = subprocess.check_output(
-                ["tmux", "display-message", "-p", "-t", os.environ["TMUX_PANE"], "#{@agy_conv_id}"],
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=1.5,
-            ).strip()
-            if ":" in uid_val:
-                sender_id = uid_val.split(":", 1)[1].strip()
-            elif uid_val:
-                sender_id = uid_val
-        except Exception:
-            pass
+    # Resolve sender info from AGY / Codex / Claude env vars, ancestor PID, TMUX_PANE, or --from
+    sender_id = _detect_caller_conv_id()
     sender_short = sender_id[:8] if sender_id else ""
     sender_title = args.sender_override or ""
     if not sender_title and sender_id:
@@ -3709,15 +3762,20 @@ def cmd_new(argv: List[str]) -> None:
             if matched_cc is not None:
                 break
             time.sleep(0.4)
+        caller_id = _detect_caller_conv_id()
+        cc_conv_id = matched_cc["conversation_id"] if matched_cc else bg_id
+        if caller_id and cc_conv_id:
+            save_spawned_by(cc_conv_id, caller_id)
         res = {
             "ok": True,
             "engine": "claude",
             "model": args.model or "",
             "effort": args.effort or "",
             "title": args.title or (matched_cc["title"] if matched_cc else (sanitize_one_line(prompt)[:48] or f"Claude ({bg_id})")),
-            "conversation_id": matched_cc["conversation_id"] if matched_cc else bg_id,
+            "conversation_id": cc_conv_id,
             "short_id": (matched_cc["short_id"] if matched_cc else bg_id[:8]),
             "claude_bg_id": bg_id,
+            "spawned_by": caller_id,
             "cwd": cwd,
             "bound": matched_cc is not None,
         }
@@ -3762,6 +3820,10 @@ def cmd_new(argv: List[str]) -> None:
         prefix = "cdx:" if matched.engine == "codex" else ""
         sync_tmux_window_name(win_id, prefix + args.title)
 
+    caller_id = _detect_caller_conv_id()
+    if matched is not None and caller_id:
+        save_spawned_by(matched.conv_id, caller_id)
+
     res = {
         "ok": True,
         "engine": args.engine,
@@ -3770,6 +3832,7 @@ def cmd_new(argv: List[str]) -> None:
         "title": final_title,
         "conversation_id": matched.conv_id if matched else "",
         "short_id": matched.conv_id[:8] if matched else "",
+        "spawned_by": caller_id,
         "tmux_target": f"{args.session}:{win_idx}.0" if win_idx else win_id,
         "tmux_window_id": win_id,
         "cwd": cwd,

@@ -77,6 +77,92 @@ def _conv_transcript_path(conv: _hub.Conversation) -> Optional[pathlib.Path]:
     return full_p if full_p.is_file() else (comp_p if comp_p.is_file() else None)
 
 
+_AGENT_MSG_RE = re.compile(r"^【来自\s+(.+?)】\s*\n?", re.S)
+_AGENT_ID_RE = re.compile(r"\(([0-9a-f]{6,36})\)\s*$", re.I)
+_AGENT_REPLY_HINT_RE = re.compile(r"\n*（如需回复，请运行:\s*agy-hub send[^\n）]*）\s*$")
+_CC_TEAMMATE_RE = re.compile(r"^<teammate-message\b([^>]*)>(.*?)</teammate-message>\s*$", re.S)
+_MESSENGER_IDS = ("50639bab", "620de9e7")
+
+
+def _classify_agent_message(text: str, spawned_by: str = "") -> Optional[Dict[str, Any]]:
+    """Classify cross-agent messages (`【来自 ...】` / `<teammate-message>`).
+
+    Messages from Feishu messengers or from the conversation that spawned this one
+    (`spawned_by`) are shown by default; other inter-agent messages (e.g. brainstorm
+    replies back to the main conversation) are hidden by default.
+    """
+    t = (text or "").strip()
+    if not t:
+        return None
+    m = _AGENT_MSG_RE.match(t)
+    if m:
+        raw_tag = m.group(1).strip()
+        body = _AGENT_REPLY_HINT_RE.sub("", t[m.end() :]).strip()
+        sender_id = ""
+        sender_label = raw_tag
+        mid = _AGENT_ID_RE.search(raw_tag)
+        if mid:
+            sender_id = mid.group(1).lower()
+            sender_label = raw_tag[: mid.start()].strip() or sender_id
+        is_messenger = (
+            "信使" in sender_label
+            or any(sender_id.startswith(p) for p in _MESSENGER_IDS if sender_id)
+        )
+        is_parent = bool(spawned_by and sender_id and spawned_by.lower().startswith(sender_id))
+        kind = "messenger" if is_messenger else ("parent" if is_parent else "agent")
+        return {
+            "sender": sender_label,
+            "sender_id": sender_id,
+            "body": body or t,
+            "kind": kind,
+            "hidden": not (is_messenger or is_parent),
+        }
+    mt = _CC_TEAMMATE_RE.match(t)
+    if mt:
+        attrs = mt.group(1) or ""
+        body = (mt.group(2) or "").strip()
+        ms = re.search(r'teammate_id="([^"]+)"', attrs)
+        sender_label = ms.group(1) if ms else "Teammate"
+        return {
+            "sender": sender_label,
+            "sender_id": "",
+            "body": body or t,
+            "kind": "agent",
+            "hidden": True,
+        }
+    return None
+
+
+def _apply_agent_message_filter(
+    msgs: List[Dict[str, Any]],
+    total: int,
+    limit: int,
+    conv_id: str,
+    include_agent: bool,
+) -> Tuple[List[Dict[str, Any]], int, int]:
+    """Annotate cross-agent user messages and optionally filter hidden ones before truncating."""
+    spawned_by = _hub.get_spawned_by(conv_id)
+    annotated: List[Dict[str, Any]] = []
+    hidden_count = 0
+    for m in msgs:
+        if m.get("role") == "user":
+            info = _classify_agent_message(str(m.get("text") or ""), spawned_by)
+            if info:
+                if info["hidden"]:
+                    hidden_count += 1
+                    if not include_agent:
+                        continue
+                m_copy = dict(m)
+                m_copy["from_agent"] = info
+                annotated.append(m_copy)
+                continue
+        annotated.append(m)
+    adj_total = max(len(annotated), total - (0 if include_agent else hidden_count))
+    if limit > 0 and len(annotated) > limit:
+        annotated = annotated[-limit:]
+    return annotated, adj_total, hidden_count
+
+
 def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float, Optional[float]]:
     """Fast O(1) tail read of transcript to get the latest user message snippet, live mtime, and context pct."""
     path = _conv_transcript_path(conv)
@@ -99,9 +185,11 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
         return "", 0.0, None
 
     snippet = ""
+    fallback_snippet = ""
     ctx_pct: Optional[float] = None
     post_compact_tok: Optional[int] = None
     want_snippet = not bool(conv.resident_info)
+    spawned_by = _hub.get_spawned_by(conv.conv_id) if want_snippet else ""
     lines = chunk.splitlines()
     # Drop potentially split first line if we seeked mid-file
     if st.st_size > 131072 and lines:
@@ -136,7 +224,12 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
                     parts = [it.get("text", "") for it in items if isinstance(it, dict)] if isinstance(items, list) else ([items] if isinstance(items, str) else [])
                     txt = " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
                     if txt and not txt.startswith(("# AGENTS.md", "<environment_context>", "<permissions instructions>", "<collaboration_mode>", "<turn_aborted>")):
-                        snippet = _hub.sanitize_one_line(txt)[:120]
+                        ag_info = _classify_agent_message(txt, spawned_by)
+                        if ag_info and ag_info["hidden"]:
+                            if not fallback_snippet:
+                                fallback_snippet = _hub.sanitize_one_line(txt)[:120]
+                        else:
+                            snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
         else:
             stype = str(obj.get("type") or "").upper()
             if ctx_pct is None and stype == "CHECKPOINT" and post_compact_tok is None:
@@ -159,7 +252,12 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
             elif want_snippet and not snippet and stype in ("USER_INPUT", "USER_MESSAGE", "USER"):
                 txt = _extract_agy_user_text(obj)
                 if txt:
-                    snippet = _hub.sanitize_one_line(txt)[:120]
+                    ag_info = _classify_agent_message(txt, spawned_by)
+                    if ag_info and ag_info["hidden"]:
+                        if not fallback_snippet:
+                            fallback_snippet = _hub.sanitize_one_line(txt)[:120]
+                    else:
+                        snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
             elif want_snippet and not snippet and stype == "GENERIC":
                 src = str(obj.get("source") or "").upper()
                 content = obj.get("content")
@@ -170,9 +268,16 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
                 ):
                     txt = _strip_system_tags(content)
                     if txt and not txt.startswith("[Message] timestamp="):
-                        snippet = _hub.sanitize_one_line(txt)[:120]
+                        ag_info = _classify_agent_message(txt, spawned_by)
+                        if ag_info and ag_info["hidden"]:
+                            if not fallback_snippet:
+                                fallback_snippet = _hub.sanitize_one_line(txt)[:120]
+                        else:
+                            snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
         if (snippet or not want_snippet) and ctx_pct is not None:
             break
+    if not snippet and fallback_snippet:
+        snippet = fallback_snippet
     if ctx_pct is None and post_compact_tok is not None:
         ci = _build_context_info(post_compact_tok, 1_000_000)
         if ci:
@@ -720,8 +825,10 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
                 return cached[2], mtime, cached[3]
         snippet = ""
+        fallback_snippet = ""
         ctx_pct: Optional[float] = None
         post_compact_tok: Optional[int] = None
+        spawned_by = _hub.get_spawned_by(path.stem)
         for chunk_size in (262144, 1048576, 4194304):
             read_size = min(st.st_size, chunk_size)
             with open(path, "rb") as f:
@@ -770,7 +877,12 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
                         obj = json.loads(ln)
                         lp = _strip_claude_user_tags(str(obj.get("lastPrompt") or ""))
                         if lp:
-                            snippet = _hub.sanitize_one_line(lp)[:120]
+                            ag_info = _classify_agent_message(lp, spawned_by)
+                            if ag_info and ag_info["hidden"]:
+                                if not fallback_snippet:
+                                    fallback_snippet = _hub.sanitize_one_line(lp)[:120]
+                            else:
+                                snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else lp)[:120]
                     except json.JSONDecodeError:
                         pass
                 if not snippet and ('"type":"user"' in ln or '"type": "user"' in ln):
@@ -781,11 +893,18 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
                     if isinstance(obj, dict) and obj.get("type") == "user":
                         txt = _extract_claude_user_text(obj)
                         if txt:
-                            snippet = _hub.sanitize_one_line(txt)[:120]
+                            ag_info = _classify_agent_message(txt, spawned_by)
+                            if ag_info and ag_info["hidden"]:
+                                if not fallback_snippet:
+                                    fallback_snippet = _hub.sanitize_one_line(txt)[:120]
+                            else:
+                                snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
                 if snippet and ctx_pct is not None:
                     break
             if (snippet and ctx_pct is not None) or read_size >= st.st_size:
                 break
+        if not snippet and fallback_snippet:
+            snippet = fallback_snippet
         if ctx_pct is None and post_compact_tok is not None:
             ci = _build_context_info(post_compact_tok, 1_000_000)
             if ci:
@@ -2531,6 +2650,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         if m_msg:
             conv_id = urllib.parse.unquote(m_msg.group(1))
             limit = int((qs.get("limit") or ["80"])[0] or 80)
+            include_agent = str((qs.get("include_agent") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+            fetch_limit = limit if include_agent else (limit + 30)
             conv = _find_conv_by_id(conv_id, server.tmux_session)
             if not conv:
                 csess = _find_claude_session(conv_id)
@@ -2538,7 +2659,10 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     self._send_json({"ok": False, "error": "not_found"}, status=404)
                     return
                 msgs, total, ctx_info, steps_list, steps_ts = parse_claude_messages(
-                    csess["conv_id"], cwd=csess.get("workspace", ""), limit=limit
+                    csess["conv_id"], cwd=csess.get("workspace", ""), limit=fetch_limit
+                )
+                msgs, total, hidden_agent_count = _apply_agent_message_filter(
+                    msgs, total, limit, csess["conv_id"], include_agent
                 )
                 fg_busy = _inspect_claude_fg_busy(csess.get("claude_bg_id", "")) if csess.get("has_tmux") else False
                 activity = {
@@ -2550,6 +2674,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     "session": csess,
                     "messages": msgs,
                     "total": total,
+                    "hidden_agent_count": hidden_agent_count,
                     "context": ctx_info,
                     "steps": steps_list,
                     "steps_updated_at": steps_ts,
@@ -2559,11 +2684,14 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 })
                 return
             if conv.engine == "codex":
-                msgs, total, ctx_info = parse_codex_messages(conv.conv_id, limit=limit)
+                msgs, total, ctx_info = parse_codex_messages(conv.conv_id, limit=fetch_limit)
                 steps_list: List[Dict[str, str]] = []
                 steps_ts = 0.0
             else:
-                msgs, total, ctx_info, steps_list, steps_ts = parse_agy_messages(conv.conv_id, limit=limit)
+                msgs, total, ctx_info, steps_list, steps_ts = parse_agy_messages(conv.conv_id, limit=fetch_limit)
+            msgs, total, hidden_agent_count = _apply_agent_message_filter(
+                msgs, total, limit, conv.conv_id, include_agent
+            )
             pending_prompt = None
             activity: Dict[str, Any] = {"busy": False, "label": ""}
             if not conv.resident_info and conv.tmux_window_id:
@@ -2573,6 +2701,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "session": _serialize_conv(conv),
                 "messages": msgs,
                 "total": total,
+                "hidden_agent_count": hidden_agent_count,
                 "context": ctx_info,
                 "steps": steps_list,
                 "steps_updated_at": steps_ts,

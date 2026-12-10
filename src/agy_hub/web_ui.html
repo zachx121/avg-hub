@@ -380,7 +380,16 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   font-variant-numeric: tabular-nums;
 }
 
-.si-row2 { display: flex; align-items: center; gap: 6px; padding-left: 0; min-width: 0; }
+.si-row2 { display: flex; align-items: center; gap: 5px; padding-left: 0; min-width: 0; }
+.si-ctx {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 13px; height: 13px; flex-shrink: 0;
+}
+.si-ctx svg { width: 13px; height: 13px; transform: rotate(-90deg); display: block; }
+.si-ctx .trk { fill: none; stroke: var(--line2); stroke-width: 2.2; }
+.si-ctx .arc { fill: none; stroke: var(--ok); stroke-width: 2.2; stroke-linecap: round; }
+.si-ctx.warn .arc { stroke: var(--warn); }
+.si-ctx.err .arc { stroke: var(--err); }
 .badge {
   font-size: 10px; font-weight: 600; letter-spacing: .02em;
   padding: 0 5px; height: 16px; line-height: 16px;
@@ -2074,6 +2083,18 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
           : (s.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>'));
+      const ctxPct = (s.conv_id === state.selectedId && state.currentCtx && typeof state.currentCtx.used_pct === 'number')
+        ? state.currentCtx.used_pct
+        : (typeof s.context_pct === 'number' ? s.context_pct : null);
+      let ctxMini = '';
+      if (ctxPct !== null) {
+        const p = Math.min(100, Math.max(0, Number(ctxPct)));
+        const r = 5.2;
+        const c = 2 * Math.PI * r;
+        const off = c * (1 - p / 100);
+        const cls = p >= 85 ? 'err' : p >= 60 ? 'warn' : '';
+        ctxMini = `<span class="si-ctx ${cls}" title="Context ${Math.round(p)}%"><svg viewBox="0 0 14 14"><circle class="trk" cx="7" cy="7" r="${r}"/><circle class="arc" cx="7" cy="7" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/></svg></span>`;
+      }
       const rawSub = s.is_resident ? (s.resident_state || 'headless') : (s.summary || s.short_id);
       const sub = /^\[starting .+ session\.\.\.\]$/.test(rawSub) ? 'waiting input...' : rawSub;
       return `
@@ -2085,6 +2106,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             <span class="si-time">${esc(relTime(s.updated_at))}</span>
           </div>
           <div class="si-row2">
+            ${ctxMini}
             ${badge}
             <span class="si-sub">${esc(sub)}</span>
           </div>

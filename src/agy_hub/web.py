@@ -64,7 +64,7 @@ _AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Option
 _AGY_MSG_CACHE_LOCK = threading.Lock()
 _CLAUDE_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _CLAUDE_MSG_CACHE_LOCK = threading.Lock()
-_SNIPPET_CACHE: Dict[str, Tuple[int, int, str]] = {}
+_SNIPPET_CACHE: Dict[str, Tuple[int, int, str, Optional[float]]] = {}
 _SNIPPET_CACHE_LOCK = threading.Lock()
 
 
@@ -77,30 +77,30 @@ def _conv_transcript_path(conv: _hub.Conversation) -> Optional[pathlib.Path]:
     return full_p if full_p.is_file() else (comp_p if comp_p.is_file() else None)
 
 
-def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float]:
-    """Fast O(1) tail read of transcript to get the latest user message snippet and live mtime."""
+def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float, Optional[float]]:
+    """Fast O(1) tail read of transcript to get the latest user message snippet, live mtime, and context pct."""
     path = _conv_transcript_path(conv)
     if not path or not path.is_file():
-        return "", 0.0
+        return "", 0.0, None
     try:
         st = path.stat()
         mtime = float(st.st_mtime)
-        if conv.resident_info:
-            return "", mtime
         key = str(path)
         with _SNIPPET_CACHE_LOCK:
             cached = _SNIPPET_CACHE.get(key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-                return cached[2], mtime
+                return ("" if conv.resident_info else cached[2]), mtime, cached[3]
         read_size = min(st.st_size, 131072)
         with open(path, "rb") as f:
             if st.st_size > read_size:
                 f.seek(st.st_size - read_size)
             chunk = f.read(read_size).decode("utf-8", errors="replace")
     except OSError:
-        return "", 0.0
+        return "", 0.0, None
 
     snippet = ""
+    ctx_pct: Optional[float] = None
+    want_snippet = not bool(conv.resident_info)
     lines = chunk.splitlines()
     # Drop potentially split first line if we seeked mid-file
     if st.st_size > 131072 and lines:
@@ -116,23 +116,40 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float]
         if not isinstance(obj, dict):
             continue
         if conv.engine == "codex":
-            if obj.get("type") == "response_item" and isinstance(obj.get("payload"), dict):
-                pl = obj["payload"]
+            rtype = obj.get("type")
+            pl = obj.get("payload")
+            if ctx_pct is None and rtype == "event_msg" and isinstance(pl, dict) and pl.get("type") == "token_count":
+                info = pl.get("info")
+                if isinstance(info, dict):
+                    max_w = int(info.get("model_context_window") or 0)
+                    last_u = info.get("last_token_usage")
+                    if isinstance(last_u, dict) and max_w > 0:
+                        used = int(last_u.get("input_tokens") or 0)
+                        if used > 0:
+                            ci = _build_context_info(used, max_w)
+                            if ci:
+                                ctx_pct = float(ci["used_pct"])
+            elif want_snippet and not snippet and rtype == "response_item" and isinstance(pl, dict):
                 if pl.get("type") == "message" and pl.get("role") == "user":
                     items = pl.get("content")
                     parts = [it.get("text", "") for it in items if isinstance(it, dict)] if isinstance(items, list) else ([items] if isinstance(items, str) else [])
                     txt = " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
                     if txt and not txt.startswith(("# AGENTS.md", "<environment_context>", "<permissions instructions>", "<collaboration_mode>", "<turn_aborted>")):
                         snippet = _hub.sanitize_one_line(txt)[:120]
-                        break
         else:
             stype = str(obj.get("type") or "").upper()
-            if stype in ("USER_INPUT", "USER_MESSAGE", "USER"):
+            if ctx_pct is None and stype == "PLANNER_RESPONSE":
+                in_tok = int(obj.get("input_tokens") or 0)
+                cache_tok = int(obj.get("cache_read_tokens") or 0)
+                if in_tok + cache_tok > 0:
+                    ci = _build_context_info(in_tok + cache_tok, _infer_agy_context_window(str(obj.get("model") or "")))
+                    if ci:
+                        ctx_pct = float(ci["used_pct"])
+            elif want_snippet and not snippet and stype in ("USER_INPUT", "USER_MESSAGE", "USER"):
                 txt = _extract_agy_user_text(obj)
                 if txt:
                     snippet = _hub.sanitize_one_line(txt)[:120]
-                    break
-            elif stype == "GENERIC":
+            elif want_snippet and not snippet and stype == "GENERIC":
                 src = str(obj.get("source") or "").upper()
                 content = obj.get("content")
                 if (
@@ -143,13 +160,14 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float]
                     txt = _strip_system_tags(content)
                     if txt and not txt.startswith("[Message] timestamp="):
                         snippet = _hub.sanitize_one_line(txt)[:120]
-                        break
+        if (snippet or not want_snippet) and ctx_pct is not None:
+            break
 
     with _SNIPPET_CACHE_LOCK:
         if len(_SNIPPET_CACHE) > 256:
             _SNIPPET_CACHE.clear()
-        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet)
-    return snippet, mtime
+        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet, ctx_pct)
+    return ("" if conv.resident_info else snippet), mtime, ctx_pct
 
 
 def _infer_agy_context_window(model: str) -> int:
@@ -672,9 +690,9 @@ def _extract_claude_user_text(obj: Dict[str, Any]) -> str:
     return ""
 
 
-def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, float]:
+def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, float, Optional[float]]:
     if not path or not path.is_file():
-        return "", 0.0
+        return "", 0.0, None
     try:
         st = path.stat()
         mtime = float(st.st_mtime)
@@ -682,8 +700,9 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
         with _SNIPPET_CACHE_LOCK:
             cached = _SNIPPET_CACHE.get(key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-                return cached[2], mtime
+                return cached[2], mtime, cached[3]
         snippet = ""
+        ctx_pct: Optional[float] = None
         for chunk_size in (262144, 1048576, 4194304):
             read_size = min(st.st_size, chunk_size)
             with open(path, "rb") as f:
@@ -694,35 +713,52 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
             if st.st_size > read_size and lines:
                 lines = lines[1:]
             for ln in reversed(lines):
-                if '"type":"last-prompt"' in ln or '"type": "last-prompt"' in ln:
+                if ctx_pct is None and ('"type":"assistant"' in ln or '"type": "assistant"' in ln):
+                    try:
+                        obj = json.loads(ln)
+                        if isinstance(obj, dict) and obj.get("type") == "assistant" and not obj.get("isSidechain"):
+                            msg = obj.get("message")
+                            if isinstance(msg, dict) and isinstance(msg.get("usage"), dict):
+                                u = msg["usage"]
+                                used = (
+                                    int(u.get("input_tokens") or 0)
+                                    + int(u.get("cache_creation_input_tokens") or 0)
+                                    + int(u.get("cache_read_input_tokens") or 0)
+                                )
+                                if used > 0:
+                                    ci = _build_context_info(used, _infer_claude_context_window(str(msg.get("model") or "")))
+                                    if ci:
+                                        ctx_pct = float(ci["used_pct"])
+                    except json.JSONDecodeError:
+                        pass
+                if not snippet and ('"type":"last-prompt"' in ln or '"type": "last-prompt"' in ln):
                     try:
                         obj = json.loads(ln)
                         lp = _strip_claude_user_tags(str(obj.get("lastPrompt") or ""))
                         if lp:
                             snippet = _hub.sanitize_one_line(lp)[:120]
-                            break
                     except json.JSONDecodeError:
                         pass
-                if '"type":"user"' not in ln and '"type": "user"' not in ln:
-                    continue
-                try:
-                    obj = json.loads(ln)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(obj, dict) and obj.get("type") == "user":
-                    txt = _extract_claude_user_text(obj)
-                    if txt:
-                        snippet = _hub.sanitize_one_line(txt)[:120]
-                        break
-            if snippet or read_size >= st.st_size:
+                if not snippet and ('"type":"user"' in ln or '"type": "user"' in ln):
+                    try:
+                        obj = json.loads(ln)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(obj, dict) and obj.get("type") == "user":
+                        txt = _extract_claude_user_text(obj)
+                        if txt:
+                            snippet = _hub.sanitize_one_line(txt)[:120]
+                if snippet and ctx_pct is not None:
+                    break
+            if (snippet and ctx_pct is not None) or read_size >= st.st_size:
                 break
     except OSError:
-        return "", 0.0
+        return "", 0.0, None
     with _SNIPPET_CACHE_LOCK:
         if len(_SNIPPET_CACHE) > 256:
             _SNIPPET_CACHE.clear()
-        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet)
-    return snippet, mtime
+        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet, ctx_pct)
+    return snippet, mtime, ctx_pct
 
 
 def _infer_claude_context_window(model: str) -> int:
@@ -996,7 +1032,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
             archived = bool(ov.get("archived", False))
 
             tpath = _find_claude_transcript(conv_id, cwd)
-            snip, live_mtime = _tail_claude_snippet_and_mtime(tpath)
+            snip, live_mtime, ctx_pct = _tail_claude_snippet_and_mtime(tpath)
             started_s = float(it.get("startedAt") or 0) / 1000.0
             updated_at = max(started_s, live_mtime)
 
@@ -1031,6 +1067,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "is_resident": is_resident,
                 "resident_state": status_str or "interactive" if is_resident else "",
                 "inject_socket": inj_sock,
+                "context_pct": ctx_pct,
             })
 
         _CLAUDE_SESS_CACHE = (time.time(), sessions)
@@ -1181,7 +1218,7 @@ def _to_epoch(val: Any) -> float:
 
 def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
     is_resident = bool(c.resident_info)
-    live_snip, live_mtime = _tail_latest_snippet_and_mtime(c)
+    live_snip, live_mtime, ctx_pct = _tail_latest_snippet_and_mtime(c)
     summary = live_snip or (_hub.sanitize_one_line(c.summary)[:140] if c.summary else "")
     updated_at = max(_to_epoch(c.last_modified), live_mtime)
     return {
@@ -1203,6 +1240,7 @@ def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
         "is_resident": is_resident,
         "resident_state": (c.resident_info or {}).get("state", "") if is_resident else "",
         "inject_socket": _resident_inject_socket(c.resident_info) if is_resident else "",
+        "context_pct": ctx_pct,
     }
 
 

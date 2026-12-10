@@ -3262,6 +3262,21 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   // --- Right Background Tasks / Subagents Drawer (active/running only) ---
   function renderTasksDrawer(data) {
     const body = $('#tasksBody');
+    // Snapshot scroll & details open states so live 1s refreshes never jump scroll back to top
+    const prevBodyTop = body.scrollTop;
+    const prevBodyAtBottom = body.scrollHeight > body.clientHeight + 8 && (body.scrollHeight - body.scrollTop - body.clientHeight < 24);
+    const prevLogs = {};
+    body.querySelectorAll('.td-log[data-log-id]').forEach(el => {
+      const lid = el.dataset.logId;
+      const det = el.querySelector('details');
+      const pre = el.querySelector('pre');
+      prevLogs[lid] = {
+        open: det ? det.open : true,
+        scrollTop: pre ? pre.scrollTop : 0,
+        atBottom: pre ? (pre.scrollHeight > pre.clientHeight + 4 && (pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24)) : false,
+      };
+    });
+
     const subs = (Array.isArray(data?.subagents) ? data.subagents : []).filter(s => s.status === 'running');
     const tasks = (Array.isArray(data?.tasks) ? data.tasks : []).filter(t => t.status === 'running');
     const allSteps = Array.isArray(data?.steps) ? data.steps : [];
@@ -3275,15 +3290,19 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         <div class="td-sec-title"><span>运行中的子代理 / Fork</span><span class="sec-cnt">${subs.length}</span></div>
         ${subs.map(s => {
           const activeNested = (s.tasks || []).filter(t => t.status === 'running');
-          const nested = activeNested.map(t => `
+          const nested = activeNested.map(t => {
+            const lid = `sub:${s.short_id}:${t.id}`;
+            const isOpen = prevLogs[lid] ? prevLogs[lid].open : true;
+            return `
             <div class="td-card" style="padding:7px 9px">
               <div class="td-card-top">
                 <span class="td-card-name">${esc(t.title || t.id)}</span>
                 ${pill()}
               </div>
               <div class="td-meta"><span>${esc(t.id)}</span>${t.updated_at ? `<span>· ${esc(relTime(t.updated_at))}</span>` : ''}</div>
-              ${t.log_tail ? `<div class="td-log"><details open><summary>▸ 实时日志</summary><pre>${esc(t.log_tail)}</pre></details></div>` : ''}
-            </div>`).join('');
+              ${t.log_tail ? `<div class="td-log" data-log-id="${esc(lid)}"><details ${isOpen ? 'open' : ''}><summary>▸ 实时日志</summary><pre>${esc(t.log_tail)}</pre></details></div>` : ''}
+            </div>`;
+          }).join('');
           return `
             <div class="td-card">
               <div class="td-card-top">
@@ -3301,15 +3320,19 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (tasks.length) {
       parts.push(`<div>
         <div class="td-sec-title"><span>运行中的后台任务</span><span class="sec-cnt">${tasks.length}</span></div>
-        ${tasks.map(t => `
+        ${tasks.map(t => {
+          const lid = `task:${t.id}`;
+          const isOpen = prevLogs[lid] ? prevLogs[lid].open : true;
+          return `
           <div class="td-card">
             <div class="td-card-top">
               <span class="td-card-name">${esc(t.title || t.id)}</span>
               ${pill()}
             </div>
             <div class="td-meta"><span>${esc(t.id)}</span>${t.updated_at ? `<span>· ${esc(relTime(t.updated_at))}</span>` : ''}</div>
-            ${t.log_tail ? `<div class="td-log"><details open><summary>▸ 实时日志</summary><pre>${esc(t.log_tail)}</pre></details></div>` : ''}
-          </div>`).join('')}
+            ${t.log_tail ? `<div class="td-log" data-log-id="${esc(lid)}"><details ${isOpen ? 'open' : ''}><summary>▸ 实时日志</summary><pre>${esc(t.log_tail)}</pre></details></div>` : ''}
+          </div>`;
+        }).join('')}
       </div>`);
     }
 
@@ -3326,6 +3349,17 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
 
     body.innerHTML = parts.length ? parts.join('') : `<div class="td-empty">当前对话暂无运行中的后台任务或子代理</div>`;
+
+    // Restore log box & outer drawer scroll positions (auto-follow bottom if user was at bottom)
+    body.querySelectorAll('.td-log[data-log-id]').forEach(el => {
+      const st = prevLogs[el.dataset.logId];
+      const pre = el.querySelector('pre');
+      if (!pre) return;
+      if (!st || st.atBottom) pre.scrollTop = pre.scrollHeight;
+      else pre.scrollTop = st.scrollTop;
+    });
+    if (prevBodyAtBottom) body.scrollTop = body.scrollHeight;
+    else body.scrollTop = prevBodyTop;
   }
 
   async function loadTasks(showLoading = false) {

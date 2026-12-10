@@ -45,7 +45,8 @@ EOF
 
 参数说明：
 - `<target>`：支持完整 `conversation_id`、至少 6 位 ID 前缀、精确标题或唯一标题子串（例如 `agy-hub send Abox信使 "..."`）；若命中多个候选会拒绝发送并列出候选。
-- 来源署名：`agy-hub send` 会自动读取 `ANTIGRAVITY_CONVERSATION_ID` 反查当前对话名，在消息头附带 `【来自 <当前标题> (<short_id>)】` 与回复命令提示。
+- `--wake`：当目标对话当前**离线**（已关闭窗口的 AGY/Codex 或已 stopped 的 CC）时，普通 `agy-hub send` 会明确返回 `error: "target_offline"`（附带命中的 `short_id`/`engine`/`title`）。**若用户明确指定了要给该对话发消息**，直接加 `--wake` 即可自动后台唤醒并投递；若是 Agent 自己探索性查找，则先告知用户目标离线、确认后再唤醒。
+- 来源署名：`agy-hub send` 会自动读取 `ANTIGRAVITY_CONVERSATION_ID` / `CODEX_THREAD_ID` / `CLAUDE_SESSION_ID` / `TMUX_PANE` 反查当前对话名，在消息头附带 `【来自 <当前标题> (<short_id>)】` 与回复命令提示。
 - `--dry-run`：仅做目标解析、进程校验与屏幕输入态 / Socket 健康检查，不实际投递。
 
 ## 3. 拉起一个全新的独立对话（`agy-hub new`）

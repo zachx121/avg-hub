@@ -2824,7 +2824,7 @@ def _check_pane_is_agy(tmux_target: str) -> Tuple[bool, str]:
 
 
 def _check_pane_ready_for_input(tmux_target: str) -> Tuple[bool, str]:
-    """Guardrail 2: capture bottom 20 lines to reject approval popups, menus, or crashed/shell states."""
+    """Guardrail 2: inspect bottom lines to reject real approval/choice modals without false-triggering on prose."""
     try:
         captured = subprocess.check_output(
             ["tmux", "capture-pane", "-p", "-t", tmux_target, "-S", "-20"],
@@ -2837,12 +2837,14 @@ def _check_pane_ready_for_input(tmux_target: str) -> Tuple[bool, str]:
 
     lines = [ln.rstrip() for ln in captured.splitlines()]
     non_empty = [ln for ln in lines if ln.strip()]
-    tail = non_empty[-15:]
-    tail_text = "\n".join(tail)
 
-    # Reject if bottom screen looks like an approval modal / interactive confirmation menu
+    # Only inspect the bottom 4 non-empty lines (TUI footer/modal zone) so prose in assistant replies
+    # above the input bar (e.g. mentioning "Enter to select" or "[Y/n]") never blocks sending.
+    footer_lines = non_empty[-4:]
+    footer_text = "\n".join(footer_lines)
+
     for pat in _BLOCKED_PROMPT_PATTERNS:
-        m = pat.search(tail_text)
+        m = pat.search(footer_text)
         if m:
             return False, f"target_blocked_on_prompt (matched {m.group(0)!r})"
 
@@ -2916,13 +2918,110 @@ def cmd_list(argv: List[str]) -> None:
         print_list(cwd_only=(not args.all_workspaces), show_archived=args.all)
 
 
+def _list_offline_sessions(session: str) -> List[Dict[str, Any]]:
+    """Return offline (closed/stopped) AGY, Codex, and Claude sessions so `agy-hub send` can report target_offline or --wake."""
+    records: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for c in load_conversations(session):
+        if c.archived or c.resident_info or c.tmux_window_index is not None or c.conv_id.startswith("pending-"):
+            continue
+        if c.conv_id in seen:
+            continue
+        seen.add(c.conv_id)
+        records.append({
+            "conversation_id": c.conv_id,
+            "short_id": c.conv_id[:8],
+            "engine": c.engine,
+            "title": c.title,
+            "mode": "offline-tmux",
+            "status": "OFFLINE",
+            "workspace": c.workspace,
+            "_conv": c,
+        })
+    claude_bin = shutil.which("claude")
+    if claude_bin:
+        try:
+            out = subprocess.check_output(
+                [claude_bin, "agents", "--json", "--all"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=4.0,
+            )
+            raw_items = json.loads(out)
+            ext_meta = _load_ext_meta()
+            if isinstance(raw_items, list):
+                for it in raw_items:
+                    if not isinstance(it, dict) or it.get("kind") != "background":
+                        continue
+                    if it.get("pid") or it.get("state") in ("working", "blocked"):
+                        continue
+                    conv_id = str(it.get("sessionId") or it.get("id") or "").strip()
+                    bg_id = str(it.get("id") or conv_id[:8]).strip()
+                    if not conv_id or conv_id in seen:
+                        continue
+                    ov = ext_meta.get(f"claude:{conv_id}") if isinstance(ext_meta.get(f"claude:{conv_id}"), dict) else {}
+                    if ov.get("archived"):
+                        continue
+                    seen.add(conv_id)
+                    records.append({
+                        "conversation_id": conv_id,
+                        "short_id": bg_id[:8],
+                        "engine": "claude",
+                        "title": str(ov.get("title") or it.get("name") or f"Claude ({bg_id})"),
+                        "mode": "offline-claude",
+                        "claude_bg_id": bg_id,
+                        "status": str(it.get("state") or "STOPPED").upper(),
+                        "workspace": str(it.get("cwd") or ""),
+                    })
+        except Exception:
+            pass
+    return records
+
+
+def _wake_offline_tmux_conv(conv: Conversation, session: str) -> Optional[str]:
+    """Resume an offline AGY/Codex conversation in a detached tmux window and wait until prompt is ready."""
+    if not _ensure_base_tmux_session(session):
+        return None
+    cwd = conv.workspace if conv.workspace and os.path.isdir(conv.workspace) else os.getcwd()
+    prefix = "cdx:" if conv.engine == "codex" else ""
+    win_name = truncate_display(prefix + (sanitize_one_line(conv.title) or conv.engine), 24, ellipsis="…")
+    cmd_str = " ".join(shlex.quote(a) for a in engine_resume_cmd(conv))
+    try:
+        win_id = subprocess.check_output(
+            [
+                "tmux", "new-window", "-d", "-t", f"{session}:",
+                "-c", cwd, "-n", win_name, "-P", "-F", "#{window_id}", cmd_str,
+            ],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=4.0,
+        ).strip()
+        if not win_id:
+            return None
+        subprocess.run(
+            ["tmux", "set-window-option", "-t", win_id, "@agy_conv_id", conv.uid],
+            stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            ready, _ = _check_pane_ready_for_input(win_id)
+            if ready:
+                break
+            time.sleep(0.4)
+        return win_id
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return None
+
+
 def cmd_send(argv: List[str]) -> None:
-    p = argparse.ArgumentParser(prog="agy-hub send", description="Send a structured message to another live agy conversation via tmux.")
+    p = argparse.ArgumentParser(prog="agy-hub send", description="Send a structured message to another live agy/codex/claude conversation.")
     p.add_argument("target", help="Target conversation_id, >=6-char prefix, or title")
     p.add_argument("message", nargs="?", default=None, help="Message body (or use --stdin)")
     p.add_argument("--stdin", action="store_true", dest="use_stdin", help="Read multi-line message from stdin")
     p.add_argument("--from", dest="sender_override", default=None, help="Override sender label")
     p.add_argument("--dry-run", action="store_true", help="Resolve target and run all guardrails without delivering")
+    p.add_argument("--wake", action="store_true", help="Automatically resume/wake target if it is currently offline")
     p.add_argument("--allow-self", action="store_true", help="Allow sending to the calling conversation itself")
     p.add_argument("--raw", action="store_true", help="Send raw message without 【来自 ...】 header/footer")
     p.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux base session (default: {TMUX_SESSION_DEFAULT})")
@@ -3004,19 +3103,92 @@ def cmd_send(argv: List[str]) -> None:
         cands = [{"short_id": c["short_id"], "title": c["title"], "mode": c["mode"]} for c in candidates]
         fail("ambiguous_target", f"Matched {len(cands)} sessions for {args.target!r}; use a more specific ID or title.", {"candidates": cands})
     if err or target is None:
-        fail(err or "target_not_found", f"No online session matched {args.target!r}. Run 'agy-hub list --json' to see online targets.")
+        # Check offline historical sessions so callers know the difference between "not found" vs "offline (needs --wake)"
+        offline_list = _list_offline_sessions(args.session)
+        off_target, off_err, off_cands = _resolve_send_target(args.target, offline_list)
+        if off_err == "ambiguous_target":
+            cands = [{"short_id": c["short_id"], "engine": c["engine"], "title": c["title"], "status": "OFFLINE"} for c in off_cands]
+            fail("target_offline_ambiguous", f"Matched {len(cands)} offline sessions for {args.target!r}; use a more specific ID with --wake.", {"candidates": cands})
+        if off_target is not None:
+            if not args.wake:
+                fail(
+                    "target_offline",
+                    f"Target {off_target['title']!r} ({off_target['short_id']}, {off_target['engine']}) exists but is currently offline. Re-run with --wake to resume and deliver.",
+                    {"offline_target": {"conversation_id": off_target["conversation_id"], "short_id": off_target["short_id"], "engine": off_target["engine"], "title": off_target["title"]}},
+                )
+            # --wake requested: wake the offline target cleanly
+            target = off_target
+        else:
+            fail(err or "target_not_found", f"No online or offline session matched {args.target!r}. Run 'agy-hub list --json' to see online targets.")
 
     # Guardrail 3: self-send protection
     if sender_id and target["conversation_id"] == sender_id and not args.allow_self:
         fail("self_send_blocked", "Refusing to send a message to the calling conversation itself (pass --allow-self to override).")
 
-    # Assemble structured payload (shared for both tmux and headless socket delivery)
+    # Assemble structured payload (shared for all delivery modes)
     if args.raw:
         final_text = body
     else:
         sender_tag = f"{sender_title} ({sender_short})" if sender_short else sender_title
         reply_hint = f'\n（如需回复，请运行: agy-hub send {sender_short} "<回复内容>"）' if sender_short else ""
         final_text = f"【来自 {sender_tag}】\n{body}{reply_hint}"
+
+    # Offline Claude session wake + deliver in one step via `claude --bg --resume`
+    if target["mode"] == "offline-claude":
+        if args.dry_run:
+            print(json.dumps({
+                "ok": True,
+                "dry_run": True,
+                "mode": "offline-claude-wake",
+                "to": {"conversation_id": target["conversation_id"], "short_id": target["short_id"], "title": target["title"]},
+                "payload_preview": final_text[:200],
+            }, ensure_ascii=False, indent=2))
+            return
+        claude_bin = shutil.which("claude")
+        if not claude_bin:
+            fail("claude_not_found", "claude CLI not installed")
+        cwd = target.get("workspace") if target.get("workspace") and os.path.isdir(target["workspace"]) else os.getcwd()
+        try:
+            r = subprocess.run(
+                [claude_bin, "--bg", "--dangerously-skip-permissions", "--resume", target["conversation_id"], final_text],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            if r.returncode != 0:
+                fail("claude_wake_failed", (r.stderr or r.stdout or "").strip()[:240])
+        except Exception as e:
+            fail("claude_wake_error", str(e))
+        _append_audit_log({
+            "timestamp": now_iso, "from_id": sender_id, "from_title": sender_title,
+            "to_id": target["conversation_id"], "to_title": target["title"],
+            "tmux_target": f"claude-wake:{target['short_id']}", "dry_run": False, "ok": True, "error": "",
+            "preview": sanitize_one_line(body)[:120],
+        })
+        print(json.dumps({
+            "ok": True, "mode": "claude-bg", "woken": True,
+            "from": {"id": sender_id, "title": sender_title},
+            "to": {"conversation_id": target["conversation_id"], "short_id": target["short_id"], "title": target["title"]},
+        }, ensure_ascii=False, indent=2))
+        return
+
+    # Offline AGY/Codex session wake -> launch detached tmux window, then fall through to standard tmux delivery
+    if target["mode"] == "offline-tmux":
+        if args.dry_run:
+            print(json.dumps({
+                "ok": True, "dry_run": True, "mode": "offline-tmux-wake",
+                "to": {"conversation_id": target["conversation_id"], "short_id": target["short_id"], "engine": target["engine"], "title": target["title"]},
+                "payload_preview": final_text[:200],
+            }, ensure_ascii=False, indent=2))
+            return
+        win_id = _wake_offline_tmux_conv(target["_conv"], args.session)
+        if not win_id:
+            fail("tmux_wake_failed", f"Failed to wake offline {target['engine']} session {target['short_id']}")
+        target["mode"] = "tmux"
+        target["tmux_target"] = win_id
+        target["tmux_window_id"] = win_id
+        target["woken"] = True
 
     # Claude Code (`claude agents`) background session delivery via short-lived `claude attach` PTY
     if target["mode"] == "claude-bg":

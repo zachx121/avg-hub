@@ -3258,38 +3258,36 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (!$('#rail').classList.contains('open')) setPickId(null, false);
   }
 
-  // --- Right Background Tasks / Subagents Drawer ---
+  // --- Right Background Tasks / Subagents Drawer (active/running only) ---
   function renderTasksDrawer(data) {
     const body = $('#tasksBody');
-    const subs = Array.isArray(data?.subagents) ? data.subagents : [];
-    const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
-    const steps = Array.isArray(data?.steps) ? data.steps : [];
+    const subs = (Array.isArray(data?.subagents) ? data.subagents : []).filter(s => s.status === 'running');
+    const tasks = (Array.isArray(data?.tasks) ? data.tasks : []).filter(t => t.status === 'running');
+    const allSteps = Array.isArray(data?.steps) ? data.steps : [];
+    const steps = allSteps.some(x => x.status !== 'done' && x.status !== 'skipped') ? allSteps : [];
 
-    const pill = st => {
-      if (st === 'running') return '<span class="td-pill running">运行中</span>';
-      if (st === 'failed') return '<span class="td-pill failed">失败</span>';
-      return '<span class="td-pill done">已完成</span>';
-    };
+    const pill = () => '<span class="td-pill running">运行中</span>';
 
     const parts = [];
     if (subs.length) {
       parts.push(`<div>
-        <div class="td-sec-title"><span>子代理 / Fork</span><span class="sec-cnt">${subs.length}</span></div>
+        <div class="td-sec-title"><span>运行中的子代理 / Fork</span><span class="sec-cnt">${subs.length}</span></div>
         ${subs.map(s => {
-          const nested = (s.tasks || []).map(t => `
+          const activeNested = (s.tasks || []).filter(t => t.status === 'running');
+          const nested = activeNested.map(t => `
             <div class="td-card" style="padding:7px 9px">
               <div class="td-card-top">
                 <span class="td-card-name">${esc(t.title || t.id)}</span>
-                ${pill(t.status)}
+                ${pill()}
               </div>
               <div class="td-meta"><span>${esc(t.id)}</span>${t.updated_at ? `<span>· ${esc(relTime(t.updated_at))}</span>` : ''}</div>
-              ${t.log_tail ? `<div class="td-log"><details ${t.status === 'running' ? 'open' : ''}><summary>▸ 实时日志</summary><pre>${esc(t.log_tail)}</pre></details></div>` : ''}
+              ${t.log_tail ? `<div class="td-log"><details open><summary>▸ 实时日志</summary><pre>${esc(t.log_tail)}</pre></details></div>` : ''}
             </div>`).join('');
           return `
             <div class="td-card">
               <div class="td-card-top">
                 <span class="td-card-name">${esc(s.role || s.short_id)}</span>
-                ${pill(s.status)}
+                ${pill()}
               </div>
               <div class="td-meta"><span>${esc(s.short_id)}</span>${s.updated_at ? `<span>· ${esc(relTime(s.updated_at))}</span>` : ''}</div>
               ${s.latest_action ? `<div class="td-action">${esc(s.latest_action)}</div>` : (s.prompt ? `<div class="td-action">${esc(s.prompt)}</div>` : '')}
@@ -3301,15 +3299,15 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     if (tasks.length) {
       parts.push(`<div>
-        <div class="td-sec-title"><span>后台任务</span><span class="sec-cnt">${tasks.length}</span></div>
+        <div class="td-sec-title"><span>运行中的后台任务</span><span class="sec-cnt">${tasks.length}</span></div>
         ${tasks.map(t => `
           <div class="td-card">
             <div class="td-card-top">
               <span class="td-card-name">${esc(t.title || t.id)}</span>
-              ${pill(t.status)}
+              ${pill()}
             </div>
-            <div class="td-meta"><span>${esc(t.id)}</span>${t.updated_at ? `<span>· ${esc(relTime(t.updated_at))}</span>` : ''}${t.exit_code !== null && t.exit_code !== undefined ? `<span>· exit ${t.exit_code}</span>` : ''}</div>
-            ${t.log_tail ? `<div class="td-log"><details ${t.status === 'running' ? 'open' : ''}><summary>▸ 查看尾部日志</summary><pre>${esc(t.log_tail)}</pre></details></div>` : ''}
+            <div class="td-meta"><span>${esc(t.id)}</span>${t.updated_at ? `<span>· ${esc(relTime(t.updated_at))}</span>` : ''}</div>
+            ${t.log_tail ? `<div class="td-log"><details open><summary>▸ 实时日志</summary><pre>${esc(t.log_tail)}</pre></details></div>` : ''}
           </div>`).join('')}
       </div>`);
     }
@@ -3317,7 +3315,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (steps.length) {
       const ico = st => st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
       parts.push(`<div>
-        <div class="td-sec-title"><span>步骤清单</span><span class="sec-cnt">${steps.length}</span></div>
+        <div class="td-sec-title"><span>进行中的步骤</span><span class="sec-cnt">${steps.length}</span></div>
         <div class="td-card">
           <div class="steps-list">
             ${steps.map(x => `<div class="step-row ${esc(x.status)}"><span class="step-ico">${ico(x.status)}</span><span>${esc(x.title)}</span></div>`).join('')}
@@ -3326,7 +3324,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       </div>`);
     }
 
-    body.innerHTML = parts.length ? parts.join('') : `<div class="td-empty">当前对话暂无后台任务或子代理</div>`;
+    body.innerHTML = parts.length ? parts.join('') : `<div class="td-empty">当前对话暂无运行中的后台任务或子代理</div>`;
   }
 
   async function loadTasks(showLoading = false) {

@@ -1202,8 +1202,22 @@ def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
         "has_tmux": bool(c.tmux_window_id or c.tmux_window_index is not None),
         "is_resident": is_resident,
         "resident_state": (c.resident_info or {}).get("state", "") if is_resident else "",
-        "inject_socket": (c.resident_info or {}).get("inject_socket", "") if is_resident else "",
+        "inject_socket": _resident_inject_socket(c.resident_info) if is_resident else "",
     }
+
+
+def _resident_inject_socket(info: Optional[Dict[str, Any]]) -> str:
+    if not info:
+        return ""
+    sock = str(info.get("inject_socket") or "").strip()
+    if sock and os.path.exists(sock):
+        return sock
+    inst_dir = str(info.get("dir") or "").strip()
+    if inst_dir:
+        cand = pathlib.Path(inst_dir) / "inject.sock"
+        if cand.exists():
+            return str(cand)
+    return sock
 
 
 def _find_conv_by_id(conv_id: str, session: str) -> Optional[_hub.Conversation]:
@@ -1490,7 +1504,7 @@ def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[
 
     # Headless resident (e.g. Lark Bot) -> inject via Unix socket directly
     if conv.resident_info:
-        sock_path = conv.resident_info.get("inject_socket", "")
+        sock_path = _resident_inject_socket(conv.resident_info)
         if not sock_path or not os.path.exists(sock_path):
             return False, {"ok": False, "error": "inject_socket_missing", "detail": "Resident inject socket not available"}
         try:

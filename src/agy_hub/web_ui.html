@@ -4056,7 +4056,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (!isLanding && isEditable && !isEmptyComposer) return;
 
     if (e.key === 'ArrowRight') {
-      if (isLanding || state.tasksOpen) return;
+      if (state.tasksOpen) {
+        e.preventDefault();
+        closeTasksDrawer();
+        return;
+      }
+      if (isLanding) return;
       const cur = currentSession();
       if (!cur || cur._preparing) return;
       e.preventDefault();
@@ -4065,11 +4070,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       return;
     }
 
-    // ArrowLeft: if right tasks drawer is open, close it first; otherwise enter left sidebar picking
+    // ArrowLeft: close right tasks drawer if open, then enter left sidebar picking
     if (state.tasksOpen) {
-      e.preventDefault();
       closeTasksDrawer();
-      return;
     }
 
     const ids = visibleSessionIds();

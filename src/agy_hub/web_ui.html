@@ -1461,7 +1461,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         <button class="icon-btn" id="tasksBtn" style="display:none" title="后台任务与子代理 (→)">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="12" height="4" rx="1"/><rect x="3" y="16" width="15" height="4" rx="1"/></svg>
         </button>
-        <button class="icon-btn" id="closeWorkBtn" style="display:none" title="关闭窗口（退出 Working）">
+        <button class="icon-btn" id="closeWorkBtn" style="display:none" title="关闭对话并移入 Completed (Ctrl+X)">
           <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
         <button class="icon-btn" id="moreBtn" style="display:none" title="会话操作">
@@ -2211,7 +2211,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     $('#chatPane').classList.remove('preparing-stage');
     $('#emptyStage').style.display = 'none';
     $('#tasksBtn').style.display = 'inline-flex';
-    $('#closeWorkBtn').style.display = (!s.is_resident && s.has_tmux) ? 'inline-flex' : 'none';
+    $('#closeWorkBtn').style.display = (!s.is_resident && (s.has_tmux || s.pinned)) ? 'inline-flex' : 'none';
     $('#moreBtn').style.display = 'inline-flex';
     $('#hdrTitle').textContent = s.title;
     $('#hdrDot').className = 'st-dot ' + (state.activity.busy ? 'working' : 'hidden');
@@ -2264,21 +2264,34 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (s.is_resident) {
       $('#compHint').textContent = '通过本地 inject.sock 直接投递给常驻信使 · ctrl + n 新建 · [/] 翻页';
     } else if (!s.has_tmux) {
-      $('#compHint').textContent = '历史会话未唤醒 · 发送时自动后台恢复 · ctrl + n/t 新建/置顶 · [/] 翻页';
+      $('#compHint').textContent = s.pinned
+        ? '历史会话未唤醒 · 发送时自动后台恢复 · ctrl + n/t/x 新建/置顶/关闭 · [/] 翻页'
+        : '历史会话未唤醒 · 发送时自动后台恢复 · ctrl + n/t 新建/置顶 · [/] 翻页';
     } else {
       $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭 · [/] 翻页';
     }
   }
 
-  // --- Header Close (exit Working) & More Popover (Pin / Rename / Copy ID / Archive) ---
+  // --- Header Close (exit Working / Pin -> Completed) & More Popover ---
   $('#closeWorkBtn').onclick = async () => {
     const s = currentSession();
-    if (!s || s.is_resident || !s.has_tmux) return;
+    if (!s || s.is_resident || (!s.has_tmux && !s.pinned)) return;
     $('#closeWorkBtn').disabled = true;
     try {
       await api(`api/sessions/${encodeURIComponent(s.conv_id)}/close`, { method: 'POST', body: '{}' });
       if (state.mode === 'term') setMode('chat');
-      toast('已关闭窗口，退出 Working');
+      state.selectedId = null;
+      state.messages = [];
+      state.lastMsgSig = '';
+      state.currentCtx = null;
+      state.activity = { busy: false, label: '' };
+      if (location.hash) {
+        history.replaceState(null, '', location.pathname + location.search);
+      }
+      clearKbPick();
+      updateHeader();
+      renderSessions();
+      toast('已关闭对话，移入 Completed');
       await loadSessions();
     } catch (e) {
       toast('关闭失败: ' + e.message, true);
@@ -3928,7 +3941,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         const inputSel = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') && ae.selectionStart !== ae.selectionEnd;
         if (sel || inputSel) return;
         const s = currentSession();
-        if (s && !s._preparing && !s.is_resident && s.has_tmux) {
+        if (s && !s._preparing && !s.is_resident && (s.has_tmux || s.pinned)) {
           e.preventDefault();
           $('#closeWorkBtn').click();
         }

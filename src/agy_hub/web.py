@@ -2702,7 +2702,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         return
                     claude_bin = shutil.which("claude")
                     closed = False
-                    if claude_bin and csess.get("claude_bg_id"):
+                    if claude_bin and csess.get("has_tmux") and csess.get("claude_bg_id"):
                         r = subprocess.run(
                             [claude_bin, "stop", csess["claude_bg_id"]],
                             stderr=subprocess.DEVNULL,
@@ -2710,8 +2710,12 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                             timeout=8.0,
                         )
                         closed = (r.returncode == 0)
+                    unpinned = False
+                    if csess.get("pinned"):
+                        unpinned = bool(_hub._save_ext_meta_field(uid, "pinned", False))
                     _invalidate_claude_cache()
-                    self._send_json({"ok": True, "closed": closed})
+                    _invalidate_sessions_cache()
+                    self._send_json({"ok": True, "closed": closed, "unpinned": unpinned})
                     return
                 if action == "archive":
                     archived = bool(body.get("archived", True))
@@ -2801,8 +2805,11 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         stdout=subprocess.DEVNULL,
                     )
                     closed = (r.returncode == 0)
+                unpinned = False
+                if conv.pinned:
+                    unpinned = bool(_hub.save_conv_pinned(conv, False))
                 _invalidate_sessions_cache()
-                self._send_json({"ok": True, "closed": closed})
+                self._send_json({"ok": True, "closed": closed, "unpinned": unpinned})
                 return
 
             if action == "archive":

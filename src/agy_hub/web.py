@@ -1666,23 +1666,38 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
                     latest_action = _hub.sanitize_one_line(content)[:100]
 
             elif stype == "GENERIC":
+                # Task cancelled via manage_task
+                for m_can in re.finditer(r'Task\s+"([^"]+)"\s+(?:cancelled|canceled|stopped|killed)', content, re.I):
+                    c_tid = m_can.group(1).split("/")[-1]
+                    if c_tid in tasks_map:
+                        tasks_map[c_tid]["status"] = "done"
+
                 # Background task spawn
                 m_bg = re.search(r"background task with task id:\s*([^\s\n]+)", content)
                 if m_bg:
                     full_tid = m_bg.group(1).strip()
                     short_tid = full_tid.split("/")[-1]
                     title = ""
-                    for back in range(idx - 1, max(-1, idx - 6), -1):
-                        if back in pending_cmd_titles:
-                            title = pending_cmd_titles[back]
-                            break
+                    m_desc = re.search(r"Task Description:\s*(.+)", content)
+                    if m_desc:
+                        title = m_desc.group(1).strip()[:100]
+                    if not title:
+                        for back in range(idx - 1, max(-1, idx - 6), -1):
+                            if back in pending_cmd_titles:
+                                title = pending_cmd_titles[back]
+                                break
+                    entry_ts = _statusline.parse_iso_timestamp(str(obj.get("created_at") or ""))
+                    if not entry_ts:
+                        m_ca = re.search(r"Created At:\s*(\S+)", content)
+                        if m_ca:
+                            entry_ts = _statusline.parse_iso_timestamp(m_ca.group(1))
                     tasks_map[short_tid] = {
                         "id": short_tid,
                         "full_id": full_tid,
                         "title": title or short_tid,
                         "status": "running",
                         "exit_code": None,
-                        "updated_at": latest_mtime,
+                        "updated_at": float(entry_ts or 0.0),
                         "size": 0,
                         "log_tail": "",
                     }
@@ -1692,6 +1707,7 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
                     if m_cid:
                         sub_id = m_cid.group(1).strip()
                         role, pr = pending_sub_calls.pop(0) if pending_sub_calls else ("Subagent", "")
+                        entry_ts = _statusline.parse_iso_timestamp(str(obj.get("created_at") or ""))
                         subagents_map[sub_id] = {
                             "id": sub_id,
                             "short_id": sub_id[:8],
@@ -1699,56 +1715,73 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
                             "prompt": pr,
                             "status": "running",
                             "latest_action": "",
-                            "updated_at": latest_mtime,
+                            "updated_at": float(entry_ts or 0.0),
                             "log_tail": "",
                             "tasks": [],
                         }
 
             elif stype == "SYSTEM_MESSAGE":
-                # Task finished notification
-                m_fin = re.search(r'Task id "([^"]+)" finished with result:[\s\S]*?Command exited with code (\d+)', content)
-                if m_fin:
+                # Task finished notification (commands with exit code, timers, or cancelled tasks)
+                for m_fin in re.finditer(r'Task id "([^"]+)" finished', content):
                     short_tid = m_fin.group(1).split("/")[-1]
-                    rc = int(m_fin.group(2))
                     if short_tid in tasks_map:
-                        tasks_map[short_tid]["status"] = "done" if rc == 0 else "failed"
-                        tasks_map[short_tid]["exit_code"] = rc
+                        m_rc = re.search(r"Command exited with code (\d+)", content[m_fin.start():m_fin.start() + 400])
+                        if m_rc:
+                            rc = int(m_rc.group(1))
+                            tasks_map[short_tid]["status"] = "done" if rc == 0 else "failed"
+                            tasks_map[short_tid]["exit_code"] = rc
+                        else:
+                            tasks_map[short_tid]["status"] = "done"
+                # Timer or task message delivered with sender=<conv_id>/task-<N>
+                for m_tsnd in re.finditer(r"sender=[^\s/]+/(task-\d+)", content):
+                    short_tid = m_tsnd.group(1)
+                    if short_tid in tasks_map and tasks_map[short_tid]["status"] == "running":
+                        if "still running" not in content.lower():
+                            tasks_map[short_tid]["status"] = "done"
                 # Subagent completion / reply message
-                m_snd = re.search(r"sender=([0-9a-f-]{8,})", content)
+                m_snd = re.search(r"sender=([0-9a-f-]{8,})(?:\s|$)", content)
                 if m_snd:
                     snd = m_snd.group(1)
                     if snd in subagents_map:
                         subagents_map[snd]["status"] = "done"
 
-    # Enrich tasks with live log files
+    # Enrich EVERY known task with its actual .log stat & expire stale running states accurately
     now_ts = time.time()
     if tasks_dir.is_dir():
+        # First stat logs for all tasks discovered in transcript (not just newest 20!)
+        for tid, rec in tasks_map.items():
+            lp = tasks_dir / f"{tid}.log"
+            if lp.is_file():
+                try:
+                    st = lp.stat()
+                    rec["updated_at"] = float(st.st_mtime)
+                    rec["size"] = int(st.st_size)
+                    if rec["status"] == "running" and (now_ts - float(st.st_mtime)) > 600.0:
+                        rec["status"] = "done"
+                except OSError:
+                    pass
+            elif rec["status"] == "running" and rec["updated_at"] > 0 and (now_ts - rec["updated_at"]) > 600.0:
+                rec["status"] = "done"
+
+        # Also include recent log files that weren't in transcript (e.g. truncated/compacted)
         for lp in sorted(tasks_dir.glob("task-*.log"), key=lambda x: x.stat().st_mtime, reverse=True)[:20]:
             tid = lp.stem
+            if tid in tasks_map:
+                continue
             try:
                 st = lp.stat()
             except OSError:
                 continue
-            rec = tasks_map.get(tid)
-            if rec is None:
-                rec = {
-                    "id": tid,
-                    "full_id": f"{conv_id}/{tid}",
-                    "title": tid,
-                    "status": "done",
-                    "exit_code": None,
-                    "updated_at": float(st.st_mtime),
-                    "size": int(st.st_size),
-                    "log_tail": "",
-                }
-                tasks_map[tid] = rec
-            else:
-                rec["updated_at"] = float(st.st_mtime)
-                rec["size"] = int(st.st_size)
-                # If a task log hasn't written anything for >10 min and its finish event was compacted away, treat as done
-                if rec["status"] == "running" and (now_ts - float(st.st_mtime)) > 600.0:
-                    rec["status"] = "done"
-            rec["log_tail"] = _read_tail_text(lp, max_bytes=12288, max_lines=32)
+            tasks_map[tid] = {
+                "id": tid,
+                "full_id": f"{conv_id}/{tid}",
+                "title": tid,
+                "status": "done",
+                "exit_code": None,
+                "updated_at": float(st.st_mtime),
+                "size": int(st.st_size),
+                "log_tail": "",
+            }
 
     # Enrich subagents with their own live transcript & nested background tasks (1 level deep)
     subagents_list: List[Dict[str, Any]] = []
@@ -1769,6 +1802,12 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
         tasks_map.values(),
         key=lambda x: (0 if x["status"] == "running" else 1, -float(x.get("updated_at") or 0)),
     )[:18]
+    # Read log tails only for the top 18 displayed tasks
+    if tasks_dir.is_dir():
+        for rec in tasks_list:
+            lp = tasks_dir / f"{rec['id']}.log"
+            if lp.is_file():
+                rec["log_tail"] = _read_tail_text(lp, max_bytes=12288, max_lines=32)
     subagents_list.sort(
         key=lambda x: (0 if x["status"] == "running" else 1, -float(x.get("updated_at") or 0))
     )

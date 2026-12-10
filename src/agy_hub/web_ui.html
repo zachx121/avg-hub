@@ -1419,7 +1419,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             <button class="send-btn" id="sendBtn">发送</button>
           </div>
           <div class="composer-foot">
-            <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭 · j/k 翻页</span>
+            <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭 · f/b 翻页</span>
           </div>
         </div>
       </div>
@@ -2137,11 +2137,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (s.is_resident && state.mode === 'term') setMode('chat');
 
     if (s.is_resident) {
-      $('#compHint').textContent = '通过本地 inject.sock 直接投递给常驻信使 · ctrl + n 新建 · j/k 翻页';
+      $('#compHint').textContent = '通过本地 inject.sock 直接投递给常驻信使 · ctrl + n 新建 · f/b 翻页';
     } else if (!s.has_tmux) {
-      $('#compHint').textContent = '历史会话未唤醒 · 发送时自动后台恢复 · ctrl + n/t 新建/置顶 · j/k 翻页';
+      $('#compHint').textContent = '历史会话未唤醒 · 发送时自动后台恢复 · ctrl + n/t 新建/置顶 · f/b 翻页';
     } else {
-      $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭 · j/k 翻页';
+      $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭 · f/b 翻页';
     }
   }
 
@@ -3451,12 +3451,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         }
         return;
       }
-      if (k === 'j' || k === 'k') {
+      if (k === 'f' || k === 'b') {
         if ($('#newModal').classList.contains('open')) return;
         const sc = $('#chatScroll');
         if (sc && !$('#chatPane').classList.contains('hidden')) {
           e.preventDefault();
-          const delta = k === 'k' ? -240 : 240;
+          const delta = k === 'b' ? -240 : 240;
           sc.scrollBy({ top: delta, behavior: e.repeat ? 'auto' : 'smooth' });
         }
         return;

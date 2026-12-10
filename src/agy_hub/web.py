@@ -990,12 +990,12 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
             updated_at = max(started_s, live_mtime)
 
             fallback_label = {
-                "blocked": "等待输入",
-                "idle": "等待输入",
-                "working": "运行中…",
-                "stopped": "已结束",
-                "done": "已结束",
-            }.get(state_str or status_str, state_str or status_str or "等待输入")
+                "blocked": "waiting input...",
+                "idle": "waiting input...",
+                "working": "working...",
+                "stopped": "stopped",
+                "done": "done",
+            }.get(state_str or status_str, state_str or status_str or "waiting input...")
             sessions.append({
                 "conv_id": conv_id,
                 "short_id": bg_id[:8],

@@ -1186,9 +1186,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         <button class="icon-btn" id="themeBtn" title="切换浅色/深色主题">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         </button>
-        <button class="btn-primary" id="newBtn" title="新建对话">
+        <button class="btn-primary" id="newBtn" title="New (Ctrl+N)">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-          <span>新建</span>
+          <span>New</span>
         </button>
       </div>
     </div>
@@ -1258,7 +1258,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       <p>从左侧选择任意 AGY、Codex (LLMBox)、Claude Code 或飞书信使会话，支持直接对话与实时交互终端。</p>
       <button class="btn-primary" id="emptyNewBtn" style="height:36px;padding:0 16px;font-size:13.5px;margin-top:6px">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-        <span>新建对话</span>
+        <span>New</span>
       </button>
     </div>
 
@@ -1299,7 +1299,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             <button class="send-btn" id="sendBtn">发送</button>
           </div>
           <div class="composer-foot">
-            <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行 · 支持拖拽/粘贴图片</span>
+            <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭对话</span>
           </div>
         </div>
       </div>
@@ -1965,11 +1965,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (s.is_resident && state.mode === 'term') setMode('chat');
 
     if (s.is_resident) {
-      $('#compHint').textContent = '通过本地 inject.sock 直接投递给常驻信使';
+      $('#compHint').textContent = '通过本地 inject.sock 直接投递给常驻信使 · ctrl + n 新建';
     } else if (!s.has_tmux) {
-      $('#compHint').textContent = '历史会话未唤醒 · 发送时自动后台恢复并投递';
+      $('#compHint').textContent = '历史会话未唤醒 · 发送时自动后台恢复 · ctrl + n/t 新建/置顶';
     } else {
-      $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行';
+      $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭对话';
     }
   }
 
@@ -3066,16 +3066,49 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
   // Desktop keyboard shortcuts:
   // - Ctrl+N -> open New Session modal defaulted to personal AGY Gemini-4-Neon(medium)
+  // - Ctrl+T -> pin/unpin current session
+  // - Ctrl+X -> close current Working session (when no text is selected)
   // - ArrowLeft (on landing page, when no input is focused, or when composer is empty) -> highlight current/first session
   // - ArrowUp / ArrowDown -> move highlight; ArrowRight / Enter -> enter highlighted session; Escape -> cancel
-  document.addEventListener('keydown', e => {
+  document.addEventListener('keydown', async e => {
     if (e.isComposing) return;
     if (state.selectedId && state.mode === 'term') return;
 
-    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n') {
-      e.preventDefault();
-      openNewModal(true);
-      return;
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'n') {
+        e.preventDefault();
+        openNewModal(true);
+        return;
+      }
+      if (k === 't') {
+        const s = currentSession();
+        if (s && !s._preparing && !s.is_resident) {
+          e.preventDefault();
+          try {
+            await api(`api/sessions/${encodeURIComponent(s.conv_id)}/pin`, {
+              method: 'POST',
+              body: JSON.stringify({ pinned: !s.pinned }),
+            });
+            toast(s.pinned ? '已取消置顶' : '已置顶');
+            loadSessions();
+          } catch (err) { toast(err.message, true); }
+        }
+        return;
+      }
+      if (k === 'x') {
+        // Yield if user has selected text (e.g. cut on Windows/Linux)
+        const sel = window.getSelection ? window.getSelection().toString() : '';
+        const ae = document.activeElement;
+        const inputSel = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA') && ae.selectionStart !== ae.selectionEnd;
+        if (sel || inputSel) return;
+        const s = currentSession();
+        if (s && !s._preparing && !s.is_resident && s.has_tmux) {
+          e.preventDefault();
+          $('#closeWorkBtn').click();
+        }
+        return;
+      }
     }
 
     if (e.ctrlKey || e.metaKey || e.altKey) return;

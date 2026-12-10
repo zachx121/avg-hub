@@ -683,30 +683,41 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
             cached = _SNIPPET_CACHE.get(key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
                 return cached[2], mtime
-        read_size = min(st.st_size, 196608)
-        with open(path, "rb") as f:
-            if st.st_size > read_size:
-                f.seek(st.st_size - read_size)
-            chunk = f.read(read_size).decode("utf-8", errors="replace")
+        snippet = ""
+        for chunk_size in (262144, 1048576, 4194304):
+            read_size = min(st.st_size, chunk_size)
+            with open(path, "rb") as f:
+                if st.st_size > read_size:
+                    f.seek(st.st_size - read_size)
+                chunk = f.read(read_size).decode("utf-8", errors="replace")
+            lines = chunk.splitlines()
+            if st.st_size > read_size and lines:
+                lines = lines[1:]
+            for ln in reversed(lines):
+                if '"type":"last-prompt"' in ln or '"type": "last-prompt"' in ln:
+                    try:
+                        obj = json.loads(ln)
+                        lp = _strip_claude_user_tags(str(obj.get("lastPrompt") or ""))
+                        if lp:
+                            snippet = _hub.sanitize_one_line(lp)[:120]
+                            break
+                    except json.JSONDecodeError:
+                        pass
+                if '"type":"user"' not in ln and '"type": "user"' not in ln:
+                    continue
+                try:
+                    obj = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict) and obj.get("type") == "user":
+                    txt = _extract_claude_user_text(obj)
+                    if txt:
+                        snippet = _hub.sanitize_one_line(txt)[:120]
+                        break
+            if snippet or read_size >= st.st_size:
+                break
     except OSError:
         return "", 0.0
-
-    snippet = ""
-    lines = chunk.splitlines()
-    if st.st_size > 196608 and lines:
-        lines = lines[1:]
-    for ln in reversed(lines):
-        if '"type":"user"' not in ln and '"type": "user"' not in ln:
-            continue
-        try:
-            obj = json.loads(ln)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict) and obj.get("type") == "user":
-            txt = _extract_claude_user_text(obj)
-            if txt:
-                snippet = _hub.sanitize_one_line(txt)[:120]
-                break
     with _SNIPPET_CACHE_LOCK:
         if len(_SNIPPET_CACHE) > 256:
             _SNIPPET_CACHE.clear()

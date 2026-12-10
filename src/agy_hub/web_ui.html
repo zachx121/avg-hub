@@ -589,13 +589,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 }
 .chat-inner.switching {
   opacity: 0;
-  transform: translateY(4px);
+  transform: translateY(6px);
   transition: none;
+  will-change: opacity, transform;
 }
 .chat-inner.entering {
   opacity: 1;
   transform: translateY(0);
-  transition: opacity .14s cubic-bezier(.22, 1, .36, 1), transform .14s cubic-bezier(.22, 1, .36, 1);
+  transition: opacity .16s cubic-bezier(.22, 1, .36, 1), transform .16s cubic-bezier(.22, 1, .36, 1);
+}
+@media (max-width: 960px) {
+  .chat-inner.switching { transform: translateY(8px); }
+  .chat-inner.entering {
+    transition: opacity .19s cubic-bezier(.22, 1, .36, 1), transform .19s cubic-bezier(.22, 1, .36, 1);
+  }
 }
 @keyframes hdrFadeIn { from { opacity: .25; } to { opacity: 1; } }
 .hdr-title.switching-in { animation: hdrFadeIn .11s ease-out; }
@@ -1368,6 +1375,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     lastOlderLoadAt: 0,
     sessionReadyAt: 0,
     pendingSwitchAnim: false,
+    switchRevealAt: 0,
     lastMsgSig: '',
     lastPromptSig: '',
     lastStepsSig: '',
@@ -1865,8 +1873,27 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
   }
 
+  function revealSwitchedChat() {
+    if (!state.pendingSwitchAnim) return;
+    state.pendingSwitchAnim = false;
+    const waitMs = Math.max(0, state.switchRevealAt - Date.now());
+    const run = () => {
+      const ci = $('#chatInner');
+      // Force layout commit in WebKit/iOS Safari so opacity:0 -> 1 never coalesces into one frame
+      void ci.offsetWidth;
+      requestAnimationFrame(() => {
+        ci.classList.remove('switching');
+        ci.classList.add('entering');
+        setTimeout(() => ci.classList.remove('entering'), 230);
+      });
+    };
+    if (waitMs > 0) setTimeout(run, waitMs);
+    else run();
+  }
+
   function selectSession(convId, preferredMode) {
     const changed = state.selectedId !== convId;
+    const drawerWasOpen = NARROW.matches && $('#rail').classList.contains('open');
     state.selectedId = convId;
     if (changed) {
       state.msgLimit = MSG_PAGE_SIZE;
@@ -1875,6 +1902,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       state.loadingOlder = false;
       state.sessionReadyAt = Date.now() + 350;
       state.pendingSwitchAnim = true;
+      // On mobile, let the drawer slide partway off-screen before fading in so the motion is actually visible
+      state.switchRevealAt = drawerWasOpen ? (Date.now() + 115) : 0;
       state.lastMsgSig = '';
       state.lastStepsSig = '';
       state.currentCtx = null;
@@ -2013,15 +2042,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
       if (!msgs.length && !activeQueued.length) {
         $('#chatInner').innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">暂无可展示的对话记录。你可以直接在下方发消息，或切到「终端」查看实时输出。</div>`;
-        if (state.pendingSwitchAnim) {
-          state.pendingSwitchAnim = false;
-          requestAnimationFrame(() => {
-            const ci = $('#chatInner');
-            ci.classList.remove('switching');
-            ci.classList.add('entering');
-            setTimeout(() => ci.classList.remove('entering'), 180);
-          });
-        }
+        revealSwitchedChat();
         return;
       }
 
@@ -2083,15 +2104,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         $('#jumpBtn').classList.add('show');
       }
 
-      if (state.pendingSwitchAnim) {
-        state.pendingSwitchAnim = false;
-        requestAnimationFrame(() => {
-          const ci = $('#chatInner');
-          ci.classList.remove('switching');
-          ci.classList.add('entering');
-          setTimeout(() => ci.classList.remove('entering'), 180);
-        });
-      }
+      revealSwitchedChat();
     } catch {
       if (state.pendingSwitchAnim) {
         state.pendingSwitchAnim = false;

@@ -654,6 +654,93 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   box-shadow: 0 1px 4px rgba(0, 0, 0, .25);
 }
 .att-rm:hover { opacity: .85; }
+.att-item.comment-chip {
+  height: 30px; max-width: 240px; padding: 0 10px 0 8px;
+  border-radius: 8px; border: 1px solid var(--line2);
+  background: var(--rail); color: var(--ink);
+  font-size: 12px; cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.att-item.comment-chip:hover { border-color: var(--acc); background: var(--acc-soft); }
+.att-item.comment-chip .cc-ico {
+  color: var(--acc); font-size: 11px; line-height: 1; flex-shrink: 0;
+}
+.att-item.comment-chip .cc-txt {
+  display: inline-flex; align-items: center; gap: 4px;
+  min-width: 0; overflow: hidden; white-space: nowrap;
+}
+.att-item.comment-chip .cc-q {
+  color: var(--ink3); max-width: 92px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1;
+}
+.att-item.comment-chip .cc-sep { color: var(--ink3); flex-shrink: 0; }
+.att-item.comment-chip .cc-c {
+  color: var(--ink); font-weight: 500;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 1 1 auto; min-width: 0;
+}
+
+/* Floating highlight-to-comment pill & inline comment popover */
+.sel-comment-btn {
+  position: fixed; z-index: 46;
+  display: none; align-items: center; gap: 5px;
+  height: 30px; padding: 0 11px; border-radius: 99px;
+  background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line2);
+  box-shadow: var(--shadow);
+  font-size: 12px; font-weight: 550;
+  transition: border-color .12s, background .12s, color .12s;
+  user-select: none; -webkit-user-select: none;
+}
+.sel-comment-btn.open { display: inline-flex; }
+.sel-comment-btn:hover, .sel-comment-btn:active {
+  border-color: var(--acc); color: var(--acc); background: var(--surface);
+}
+.sel-comment-btn svg {
+  width: 13px; height: 13px; stroke: currentColor; fill: none;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
+}
+
+.comment-pop {
+  position: fixed; z-index: 48;
+  width: min(360px, calc(100vw - 24px));
+  background: var(--surface); border: 1px solid var(--line2);
+  border-radius: 12px; box-shadow: var(--shadow);
+  padding: 10px 12px;
+  display: none; flex-direction: column; gap: 8px;
+}
+.comment-pop.open { display: flex; }
+.cp-quote {
+  font-size: 12px; line-height: 1.45; color: var(--ink2);
+  background: var(--rail);
+  border-left: 2.5px solid var(--acc);
+  border-radius: 0 6px 6px 0;
+  padding: 5px 8px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word;
+}
+.comment-pop textarea {
+  width: 100%; min-height: 54px; max-height: 130px; resize: none;
+  padding: 7px 9px; border-radius: 8px;
+  border: 1px solid var(--line2); background: var(--bg);
+  font-size: 13.5px; line-height: 1.45; outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+.comment-pop textarea:focus {
+  border-color: var(--acc);
+  box-shadow: 0 0 0 2.5px var(--acc-soft);
+}
+.comment-pop textarea::placeholder { color: var(--ink3); }
+.cp-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.cp-hint {
+  font-size: 11px; color: var(--ink3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cp-acts { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.cp-acts .btn-ghost { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
+.cp-acts .btn-primary { height: 28px; padding: 0 12px; font-size: 12px; border-radius: 7px; }
 
 .composer-row {
   display: flex; align-items: flex-end; gap: 8px; width: 100%;
@@ -1191,6 +1278,17 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 }
 .td-card + .td-card { margin-top: 7px; }
 .td-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.td-card-r { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.td-sub-btn {
+  height: 21px; padding: 0 7px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--rail);
+  font-size: 10.5px; font-weight: 500; color: var(--ink2);
+  display: inline-flex; align-items: center; gap: 3px;
+  transition: border-color .15s, color .15s, background .15s;
+}
+.td-sub-btn:hover, .td-sub-btn:active {
+  border-color: var(--acc); color: var(--acc); background: var(--acc-soft);
+}
 .td-card-name {
   font-size: 12.5px; font-weight: 600; color: var(--ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -1288,6 +1386,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
   .search-box input { height: 36px; font-size: 16px; }
   .field input, .field textarea { font-size: 16px; padding: 10px 12px; }
+  .comment-pop textarea { font-size: 16px; }
+  .cp-hint { display: none; }
 
   .term-bar { padding: 5px 8px; gap: 6px; }
   .term-status span:last-child { display: none; }
@@ -1419,7 +1519,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             <button class="send-btn" id="sendBtn">发送</button>
           </div>
           <div class="composer-foot">
-            <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭 · f/b 翻页</span>
+            <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭对话</span>
           </div>
         </div>
       </div>
@@ -1473,6 +1573,23 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
 <!-- Session Action Popover -->
 <div class="pop-menu" id="moreMenu"></div>
+
+<!-- Highlight-to-Comment Floating Pill & Inline Popover -->
+<button type="button" class="sel-comment-btn" id="selCommentBtn" title="针对选中内容添加评论">
+  <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+  <span>评论</span>
+</button>
+<div class="comment-pop" id="commentPop" role="dialog" aria-label="添加评论">
+  <div class="cp-quote" id="commentPopQuote"></div>
+  <textarea id="commentPopInput" rows="2" placeholder="输入针对这段内容的追问或批注…"></textarea>
+  <div class="cp-foot">
+    <span class="cp-hint">Enter 添加 · Shift+Enter 换行 · Esc 取消</span>
+    <div class="cp-acts">
+      <button type="button" class="btn-ghost" id="commentPopCancel">取消</button>
+      <button type="button" class="btn-primary" id="commentPopAdd">添加</button>
+    </div>
+  </div>
+</div>
 
 <!-- New Session Modal / Mobile Bottom Sheet -->
 <div class="modal-bg" id="newModal">
@@ -1611,6 +1728,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     lastTasksSig: '',
     activity: { busy: false, label: '' },
     attachments: [],
+    draftComments: {}, // convId -> [{id, kind, quote, comment}]
     pendingSends: {}, // convId -> [{id, text, ts, busyWhenSent}]
     launchingSessions: [], // [{tempId, engine, title, updated_at}]
     stepsHideTimer: null,
@@ -2021,6 +2139,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             state.pendingSends[bound.conv_id] = (state.pendingSends[bound.conv_id] || []).concat(state.pendingSends[state.selectedId]);
             delete state.pendingSends[state.selectedId];
           }
+          if (state.draftComments[state.selectedId]) {
+            state.draftComments[bound.conv_id] = (state.draftComments[bound.conv_id] || []).concat(state.draftComments[state.selectedId]);
+            delete state.draftComments[state.selectedId];
+          }
           state.selectedId = bound.conv_id;
           state.lastMsgSig = '';
           syncHash();
@@ -2065,6 +2187,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       $('#termPane').classList.add('hidden');
       $('#tasksBody').innerHTML = `<div class="td-empty">请先选择一个对话</div>`;
       if (state.tasksOpen) closeTasksDrawer();
+      closeCommentPop();
+      hideSelCommentBtn();
+      renderAttachments();
       return;
     }
     if (s._preparing) {
@@ -2137,11 +2262,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (s.is_resident && state.mode === 'term') setMode('chat');
 
     if (s.is_resident) {
-      $('#compHint').textContent = '通过本地 inject.sock 直接投递给常驻信使 · ctrl + n 新建 · f/b 翻页';
+      $('#compHint').textContent = '通过本地 inject.sock 直接投递给常驻信使 · ctrl + n 新建';
     } else if (!s.has_tmux) {
-      $('#compHint').textContent = '历史会话未唤醒 · 发送时自动后台恢复 · ctrl + n/t 新建/置顶 · f/b 翻页';
+      $('#compHint').textContent = '历史会话未唤醒 · 发送时自动后台恢复 · ctrl + n/t 新建/置顶';
     } else {
-      $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭 · f/b 翻页';
+      $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭对话';
     }
   }
 
@@ -2304,10 +2429,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       ht.classList.add('switching-in');
       renderSteps([]);
       renderWorkingPill({ busy: false, label: '' });
+      closeCommentPop();
+      hideSelCommentBtn();
     }
     if (NARROW.matches) closeDrawer();
     renderSessions();
     updateHeader();
+    renderAttachments();
     const s = currentSession();
     const nextMode = preferredMode || (s && s.is_resident ? 'chat' : state.mode);
     setMode(nextMode);
@@ -2526,6 +2654,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   }
 
   $('#chatScroll').addEventListener('scroll', () => {
+    hideSelCommentBtn();
     const sc = $('#chatScroll');
     $('#jumpBtn').classList.toggle('show', !isNearBottom(sc));
     if (
@@ -2695,25 +2824,265 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
   });
 
-  // --- Attachments (file picker, drag & drop, clipboard paste) ---
+  // --- Highlight-to-Comment & Subagent Quick Reply ---
+  let pendingSel = null; // { quote, rect }
+  let commentPopCtx = null; // { convId, kind, quote, editId }
+  let selBtnTimer = null;
+
+  function normalizeSelectedText(raw) {
+    if (!raw) return '';
+    return String(raw)
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map(line => line.trim().replace(/[ \t]*\t+[ \t]*/g, ' | '))
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  function getDraftComments(convId = state.selectedId) {
+    return (convId && state.draftComments[convId]) ? state.draftComments[convId] : [];
+  }
+
+  function clampFixedPosition(el, left, top, pad = 10) {
+    const w = el.offsetWidth || 0;
+    const h = el.offsetHeight || 0;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const clampedL = Math.max(pad, Math.min(vw - w - pad, left));
+    const clampedT = Math.max(pad, Math.min(vh - h - pad, top));
+    el.style.left = Math.round(clampedL) + 'px';
+    el.style.top = Math.round(clampedT) + 'px';
+  }
+
+  function hideSelCommentBtn() {
+    clearTimeout(selBtnTimer);
+    pendingSel = null;
+    const btn = $('#selCommentBtn');
+    if (btn) btn.classList.remove('open');
+  }
+
+  function updateSelCommentBtn() {
+    const pop = $('#commentPop');
+    const chatInner = $('#chatInner');
+    if (!chatInner || !state.selectedId || state.mode !== 'chat' || (pop && pop.classList.contains('open'))) {
+      hideSelCommentBtn();
+      return;
+    }
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      hideSelCommentBtn();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const startNode = range.startContainer;
+    const endNode = range.endContainer;
+    if (!chatInner.contains(startNode) || !chatInner.contains(endNode)) {
+      hideSelCommentBtn();
+      return;
+    }
+    const startEl = startNode.nodeType === 1 ? startNode : startNode.parentElement;
+    if (startEl && startEl.closest('.composer, input, textarea, button, #commentPop, #selCommentBtn')) {
+      hideSelCommentBtn();
+      return;
+    }
+    const quote = normalizeSelectedText(sel.toString());
+    if (!quote) {
+      hideSelCommentBtn();
+      return;
+    }
+    let rect = range.getBoundingClientRect();
+    if ((!rect || (rect.width === 0 && rect.height === 0)) && range.getClientRects) {
+      const rects = [...range.getClientRects()].filter(r => r.width > 0 || r.height > 0);
+      if (rects.length) rect = rects[0];
+    }
+    if (!rect || (rect.width === 0 && rect.height === 0) || rect.bottom < 0 || rect.top > window.innerHeight) {
+      hideSelCommentBtn();
+      return;
+    }
+
+    pendingSel = {
+      quote,
+      rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+    };
+    const btn = $('#selCommentBtn');
+    btn.classList.add('open');
+    const btnW = btn.offsetWidth || 68;
+    const btnH = btn.offsetHeight || 30;
+    if (TOUCH.matches) {
+      // Position slightly below selection on touch devices to avoid iOS Safari's native Copy/Lookup bar
+      const left = rect.left + (rect.width - btnW) / 2;
+      let top = rect.bottom + 10;
+      if (top + btnH > window.innerHeight - 10) top = rect.top - btnH - 10;
+      clampFixedPosition(btn, left, top);
+    } else {
+      // Desktop: slightly above-right of selection rect
+      const left = rect.right - btnW + 8;
+      let top = rect.top - btnH - 8;
+      if (top < 10) top = rect.bottom + 8;
+      clampFixedPosition(btn, left, top);
+    }
+  }
+
+  function scheduleSelCommentCheck(delay = 90) {
+    clearTimeout(selBtnTimer);
+    selBtnTimer = setTimeout(updateSelCommentBtn, delay);
+  }
+
+  function openCommentPop({ kind = 'quote', quote = '', comment = '', editId = null, anchorRect = null }) {
+    const s = currentSession();
+    if (!s || s._preparing) return;
+    hideSelCommentBtn();
+    commentPopCtx = { convId: s.conv_id, kind, quote, editId };
+    const pop = $('#commentPop');
+    const qEl = $('#commentPopQuote');
+    const ta = $('#commentPopInput');
+    const addBtn = $('#commentPopAdd');
+    qEl.textContent = quote;
+    ta.value = comment || '';
+    addBtn.textContent = editId ? '保存' : '添加';
+    pop.classList.add('open');
+
+    const popW = pop.offsetWidth || Math.min(360, window.innerWidth - 24);
+    const popH = pop.offsetHeight || 150;
+    let left = (window.innerWidth - popW) / 2;
+    let top = (window.innerHeight - popH) / 2;
+    if (anchorRect) {
+      left = anchorRect.left + (anchorRect.width - popW) / 2;
+      if (TOUCH.matches) {
+        top = anchorRect.bottom + 10;
+        if (top + popH > window.innerHeight - 12) top = anchorRect.top - popH - 10;
+      } else {
+        top = anchorRect.bottom + 8;
+        if (top + popH > window.innerHeight - 12) top = anchorRect.top - popH - 8;
+      }
+    }
+    clampFixedPosition(pop, left, top, 12);
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+
+  function closeCommentPop() {
+    commentPopCtx = null;
+    const pop = $('#commentPop');
+    if (pop) pop.classList.remove('open');
+  }
+
+  function submitCommentPop() {
+    if (!commentPopCtx) return;
+    const ta = $('#commentPopInput');
+    const text = (ta.value || '').trim();
+    if (!text) {
+      ta.focus();
+      return;
+    }
+    const { convId, kind, quote, editId } = commentPopCtx;
+    if (!state.draftComments[convId]) state.draftComments[convId] = [];
+    const list = state.draftComments[convId];
+    if (editId) {
+      const hit = list.find(c => c.id === editId);
+      if (hit) hit.comment = text;
+    } else {
+      list.push({
+        id: 'c-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        kind,
+        quote,
+        comment: text,
+      });
+    }
+    closeCommentPop();
+    try { window.getSelection()?.removeAllRanges(); } catch {}
+    renderAttachments();
+  }
+
+  $('#selCommentBtn').addEventListener('mousedown', e => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  $('#selCommentBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    const sel = pendingSel;
+    if (!sel || !sel.quote) return;
+    openCommentPop({ kind: 'quote', quote: sel.quote, anchorRect: sel.rect });
+  });
+  $('#commentPop').addEventListener('click', e => e.stopPropagation());
+  $('#commentPopCancel').onclick = closeCommentPop;
+  $('#commentPopAdd').onclick = submitCommentPop;
+  $('#commentPopInput').addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCommentPop();
+      return;
+    }
+    if (!TOUCH.matches && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      submitCommentPop();
+    }
+  });
+  $('#chatInner').addEventListener('mouseup', () => scheduleSelCommentCheck(20));
+  $('#chatInner').addEventListener('keyup', () => scheduleSelCommentCheck(40));
+  document.addEventListener('click', e => {
+    const pop = $('#commentPop');
+    if (pop && pop.classList.contains('open') && !e.target.closest('#commentPop') && !e.target.closest('#selCommentBtn')) {
+      closeCommentPop();
+    }
+  });
+
+  // --- Attachments (file picker, drag & drop, clipboard paste) & Draft Comment Chips ---
   function renderAttachments() {
     const bar = $('#attachBar');
-    if (!state.attachments.length) {
+    const comments = getDraftComments();
+    if (!state.attachments.length && !comments.length) {
       bar.classList.remove('has');
       bar.innerHTML = '';
       return;
     }
-    bar.innerHTML = state.attachments.map((a, idx) => {
+    const commentHtml = comments.map(c => {
+      const ico = c.kind === 'subagent' ? '💬' : '❝';
+      const tip = `${c.quote}\n${c.comment}`;
+      return `<div class="att-item comment-chip" data-cid="${esc(c.id)}" title="${esc(tip)}"><span class="cc-ico" aria-hidden="true">${ico}</span><span class="cc-txt"><span class="cc-q">${esc(c.quote)}</span><span class="cc-sep">·</span><span class="cc-c">${esc(c.comment)}</span></span><button type="button" class="att-rm" data-rm-comment="${esc(c.id)}" title="移除">×</button></div>`;
+    }).join('');
+    const fileHtml = state.attachments.map((a, idx) => {
       const upCls = a.uploading ? ' uploading' : '';
       if (a.is_image && a.previewUrl) {
         return `<div class="att-item img${upCls}" title="${esc(a.name)}"><img src="${esc(a.previewUrl)}" alt="${esc(a.name)}"><button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
       }
       return `<div class="att-item file${upCls}" title="${esc(a.name)}"><span class="att-fname">${esc(a.name)}</span><button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
     }).join('');
+    bar.innerHTML = commentHtml + fileHtml;
     bar.classList.add('has');
   }
 
   $('#attachBar').addEventListener('click', e => {
+    const rmComment = e.target.closest('[data-rm-comment]');
+    if (rmComment) {
+      e.stopPropagation();
+      const cid = rmComment.dataset.rmComment;
+      const convId = state.selectedId;
+      if (convId && state.draftComments[convId]) {
+        state.draftComments[convId] = state.draftComments[convId].filter(c => c.id !== cid);
+        if (!state.draftComments[convId].length) delete state.draftComments[convId];
+      }
+      renderAttachments();
+      return;
+    }
+    const chip = e.target.closest('[data-cid]');
+    if (chip) {
+      e.stopPropagation();
+      const cid = chip.dataset.cid;
+      const hit = getDraftComments().find(c => c.id === cid);
+      if (hit) {
+        openCommentPop({
+          kind: hit.kind,
+          quote: hit.quote,
+          comment: hit.comment,
+          editId: hit.id,
+          anchorRect: chip.getBoundingClientRect(),
+        });
+      }
+      return;
+    }
     const rm = e.target.closest('[data-rm]');
     if (!rm) return;
     const idx = Number(rm.dataset.rm);
@@ -2820,18 +3189,34 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       toast('附件仍在上传中，请稍候…');
       return;
     }
+    const convId = s.conv_id;
     const readyAtts = state.attachments.filter(a => a.path);
-    if (!rawMsg && !readyAtts.length) return;
+    const draftComments = (state.draftComments[convId] || []).slice();
+    if (!rawMsg && !readyAtts.length && !draftComments.length) return;
 
-    let msg = rawMsg;
+    let msg = '';
+    if (draftComments.length) {
+      const fmtBlock = c => {
+        const qLines = String(c.quote || '').split('\n').map(l => `> ${l}`).join('\n');
+        return `${qLines}\n${c.comment}`;
+      };
+      if (draftComments.length === 1) {
+        msg = fmtBlock(draftComments[0]);
+      } else {
+        msg = draftComments.map((c, idx) => `${idx + 1}.\n${fmtBlock(c)}`).join('\n\n');
+      }
+    }
+    if (rawMsg) {
+      msg = msg ? `${msg}\n\n${rawMsg}` : rawMsg;
+    }
     if (readyAtts.length) {
       const attLines = readyAtts.map(a => `[已上传${a.is_image ? '图片' : '文件'}: ${a.path}]`).join('\n');
       msg = msg ? `${msg}\n\n${attLines}` : `请查看我上传的附件：\n${attLines}`;
     }
 
     // 1. Snapshot for rollback on error, then update UI immediately in the same frame (0ms)
-    const convId = s.conv_id;
     const savedAtts = state.attachments.slice();
+    const savedComments = draftComments;
     const isTermMenuSlash = /^\/(model|effort)(\s|$)/i.test(msg);
     if (isTermMenuSlash && !s.is_resident) {
       $('#slashMenu').classList.remove('open');
@@ -2855,9 +3240,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     } : null;
 
     $('#slashMenu').classList.remove('open');
+    closeCommentPop();
+    hideSelCommentBtn();
     ta.value = '';
     ta.style.height = 'auto';
     state.attachments = [];
+    delete state.draftComments[convId];
     renderAttachments();
 
     if (pendingItem) {
@@ -2915,6 +3303,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       }
       if (!state.attachments.length && savedAtts.length) {
         state.attachments = savedAtts;
+      }
+      if (savedComments.length && !(state.draftComments[convId] && state.draftComments[convId].length)) {
+        state.draftComments[convId] = savedComments;
+      }
+      if (savedAtts.length || savedComments.length) {
         renderAttachments();
       }
       toast('发送失败: ' + e.message, true);
@@ -3307,7 +3700,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             <div class="td-card">
               <div class="td-card-top">
                 <span class="td-card-name">${esc(s.role || s.short_id)}</span>
-                ${pill()}
+                <div class="td-card-r">
+                  <button type="button" class="td-sub-btn" data-sub-comment="${esc(s.role || s.short_id)}" title="针对该子代理添加批示">💬 批示</button>
+                  ${pill()}
+                </div>
               </div>
               <div class="td-meta"><span>${esc(s.short_id)}</span>${s.updated_at ? `<span>· ${esc(relTime(s.updated_at))}</span>` : ''}</div>
               ${s.latest_action ? `<div class="td-action">${esc(s.latest_action)}</div>` : (s.prompt ? `<div class="td-action">${esc(s.prompt)}</div>` : '')}
@@ -3416,6 +3812,18 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#tasksBtn').onclick = () => state.tasksOpen ? closeTasksDrawer() : openTasksDrawer();
   $('#closeTasksBtn').onclick = closeTasksDrawer;
   $('#tasksRefreshBtn').onclick = () => loadTasks(false);
+  $('#tasksBody').addEventListener('click', e => {
+    const btn = e.target.closest('[data-sub-comment]');
+    if (!btn) return;
+    e.stopPropagation();
+    const role = btn.dataset.subComment || '';
+    if (!role) return;
+    openCommentPop({
+      kind: 'subagent',
+      quote: '子代理: ' + role,
+      anchorRect: btn.getBoundingClientRect(),
+    });
+  });
   $('#menuBtn').onclick = openDrawer;
   $('#scrim').onclick = () => { closeDrawer(); closeTasksDrawer(); };
 
@@ -3451,16 +3859,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         }
         return;
       }
-      if (k === 'f' || k === 'b') {
-        if ($('#newModal').classList.contains('open')) return;
-        const sc = $('#chatScroll');
-        if (sc && !$('#chatPane').classList.contains('hidden')) {
-          e.preventDefault();
-          const delta = k === 'b' ? -240 : 240;
-          sc.scrollBy({ top: delta, behavior: e.repeat ? 'auto' : 'smooth' });
-        }
-        return;
-      }
       if (k === 'x') {
         // Yield if user has selected text (e.g. cut on Windows/Linux)
         const sel = window.getSelection ? window.getSelection().toString() : '';
@@ -3477,6 +3875,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
 
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if ($('#commentPop').classList.contains('open')) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeCommentPop();
+      }
+      return;
+    }
     if (
       $('#newModal').classList.contains('open') ||
       $('#moreMenu').classList.contains('open') ||
@@ -3621,6 +4026,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   document.addEventListener('selectionchange', () => {
     lastSelectionChangeAt = Date.now();
     if (drag && !drag.isOpen && !drag.isRightOpen) cancelDrawerDrag();
+    scheduleSelCommentCheck(TOUCH.matches ? 140 : 80);
   });
 
   document.addEventListener('touchstart', e => {
@@ -3632,7 +4038,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (
       $('#newModal').classList.contains('open') ||
       $('#moreMenu').classList.contains('open') ||
-      $('#slashMenu').classList.contains('open')
+      $('#slashMenu').classList.contains('open') ||
+      $('#commentPop').classList.contains('open')
     ) return;
     const t = e.touches[0];
     const isOpen = $('#rail').classList.contains('open');
@@ -3640,7 +4047,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (!isOpen && !isRightOpen) {
       if (state.mode === 'term') return;
       if (hasActiveSelection()) return;
-      if (e.target.closest && e.target.closest('pre, .tbl-wrap, .math-block, .composer, .term-bar, .attach-bar, .prompt-card, .slash-menu, .pop-menu, input, textarea, select, [contenteditable="true"]')) return;
+      if (e.target.closest && e.target.closest('pre, .tbl-wrap, .math-block, .composer, .term-bar, .attach-bar, .prompt-card, .slash-menu, .pop-menu, #selCommentBtn, #commentPop, input, textarea, select, [contenteditable="true"]')) return;
       if (hasHorizScrollAncestor(e.target)) return;
     } else if (isOpen) {
       if (e.target.closest && e.target.closest('.rail-top, .rail-ctl')) return;

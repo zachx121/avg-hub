@@ -58,6 +58,8 @@ _CLAUDE_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CLAUDE_FILE_CACHE_LOCK = threading.Lock()
 _CLAUDE_SESS_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
 _CLAUDE_SESS_CACHE_LOCK = threading.Lock()
+_CLAUDE_FG_BUSY_CACHE: Dict[str, Tuple[float, bool]] = {}
+_CLAUDE_FG_BUSY_LOCK = threading.Lock()
 _AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _AGY_MSG_CACHE_LOCK = threading.Lock()
 _CLAUDE_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
@@ -903,6 +905,36 @@ def parse_claude_messages(
     return messages, total, latest_ctx, latest_steps, latest_steps_ts
 
 
+def _inspect_claude_fg_busy(bg_id: str) -> bool:
+    """Distinguish true foreground generation ('esc to interrupt' in recent log tail) from idle-with-bg-shells."""
+    if not bg_id:
+        return False
+    now = time.time()
+    with _CLAUDE_FG_BUSY_LOCK:
+        cached = _CLAUDE_FG_BUSY_CACHE.get(bg_id)
+        if cached and (now - cached[0]) < 2.5:
+            return cached[1]
+    claude_bin = shutil.which("claude")
+    busy = False
+    if claude_bin:
+        try:
+            out = subprocess.check_output(
+                [claude_bin, "logs", bg_id],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2.5,
+            )
+            tail = "\n".join([ln for ln in out.splitlines() if ln.strip()][-6:])
+            busy = bool(re.search(r"esc\s+to\s+interrupt", tail, re.I))
+        except Exception:
+            busy = False
+    with _CLAUDE_FG_BUSY_LOCK:
+        if len(_CLAUDE_FG_BUSY_CACHE) > 64:
+            _CLAUDE_FG_BUSY_CACHE.clear()
+        _CLAUDE_FG_BUSY_CACHE[bg_id] = (time.time(), busy)
+    return busy
+
+
 def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
     global _CLAUDE_SESS_CACHE
     with _CLAUDE_SESS_CACHE_LOCK:
@@ -943,7 +975,8 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
             state_str = str(it.get("state") or "")
             status_str = str(it.get("status") or "")
             is_alive = (not is_resident) and (bool(it.get("pid")) or state_str in ("working", "blocked"))
-            is_busy = (status_str == "busy") or (state_str == "working")
+            raw_busy = (status_str == "busy") or (state_str == "working")
+            is_busy = _inspect_claude_fg_busy(bg_id) if (is_alive and raw_busy) else False
 
             uid = f"claude:{conv_id}"
             ov = ext_meta.get(uid) if isinstance(ext_meta.get(uid), dict) else {}
@@ -2004,9 +2037,10 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 msgs, total, ctx_info, steps_list, steps_ts = parse_claude_messages(
                     csess["conv_id"], cwd=csess.get("workspace", ""), limit=limit
                 )
+                fg_busy = _inspect_claude_fg_busy(csess.get("claude_bg_id", "")) if csess.get("has_tmux") else False
                 activity = {
-                    "busy": bool(csess.get("claude_busy")),
-                    "label": "Working…" if csess.get("claude_busy") else "",
+                    "busy": fg_busy,
+                    "label": "Working…" if fg_busy else "",
                 }
                 self._send_json({
                     "ok": True,

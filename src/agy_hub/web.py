@@ -1007,6 +1007,8 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "stopped": "stopped",
                 "done": "done",
             }.get(state_str or status_str, state_str or status_str or "waiting input...")
+            relay_sock = pathlib.Path.home() / ".cctb" / "relay" / "inject.sock"
+            inj_sock = str(relay_sock) if (is_resident and cwd.endswith("relay-hub") and relay_sock.exists()) else ""
             sessions.append({
                 "conv_id": conv_id,
                 "short_id": bg_id[:8],
@@ -1028,7 +1030,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "has_tmux": is_alive,
                 "is_resident": is_resident,
                 "resident_state": status_str or "interactive" if is_resident else "",
-                "inject_socket": "",
+                "inject_socket": inj_sock,
             })
 
         _CLAUDE_SESS_CACHE = (time.time(), sessions)
@@ -1116,6 +1118,20 @@ def _send_to_claude(csess: Dict[str, Any], message: str) -> Tuple[bool, Dict[str
     if not text:
         return False, {"ok": False, "error": "empty_message", "detail": "Message cannot be empty"}
     if csess.get("is_resident"):
+        sock_path = str(csess.get("inject_socket") or "").strip()
+        if sock_path and os.path.exists(sock_path):
+            try:
+                code, resp = _hub._call_unix_socket_json(
+                    sock_path,
+                    "POST",
+                    "/inject",
+                    {"text": text, "source": "agy-hub-web", "fromTitle": "AGY Hub Web"},
+                )
+                if 200 <= code < 300 and resp.get("ok"):
+                    return True, {"ok": True, "mode": "headless", "queued": True}
+                return False, {"ok": False, "error": "inject_failed", "detail": resp.get("error") or f"HTTP {code}"}
+            except Exception as e:
+                return False, {"ok": False, "error": "inject_error", "detail": str(e)}
         return False, {"ok": False, "error": "claude_resident_readonly", "detail": "该 Claude 会话为常驻飞书信使，请通过飞书或终端交互"}
 
     claude_bin = shutil.which("claude")

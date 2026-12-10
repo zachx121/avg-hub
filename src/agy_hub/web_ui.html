@@ -294,6 +294,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   padding: 8px 8px 6px;
 }
 .sec-hdr.collapsible:hover { background: var(--hover); color: var(--ink); }
+.sec-hdr.collapsible.pick-focus {
+  background: var(--acc-soft);
+  box-shadow: inset 0 0 0 1.5px var(--acc);
+  color: var(--ink);
+}
 .sec-hdr-r { display: inline-flex; align-items: center; gap: 5px; }
 .sec-cnt {
   font-size: 10.5px; font-weight: 600;
@@ -1851,7 +1856,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       if (!toggleKey) {
         return `<div class="sec-hdr"><span>${label}</span><span class="sec-cnt">${arr.length}</span></div>` + body;
       }
-      return `<div class="sec-hdr collapsible${isOpen ? ' open' : ''}" data-sec-toggle="${toggleKey}">` +
+      const pickCls = state.pickId === `sec:${toggleKey}` ? ' pick-focus' : '';
+      return `<div class="sec-hdr collapsible${isOpen ? ' open' : ''}${pickCls}" data-sec-toggle="${toggleKey}" data-pick-id="sec:${toggleKey}">` +
         `<span>${label}</span><span class="sec-hdr-r"><span class="sec-cnt">${arr.length}</span><span class="sec-chev">▸</span></span></div>` +
         (isOpen ? body : '');
     };
@@ -3015,21 +3021,25 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     loadSessions();
   };
 
-  function visibleSessionIds() {
-    return $$('#sessList .sess-item:not(.preparing)').map(el => el.dataset.id).filter(Boolean);
+  function visibleSessionIds(includeHeaders = false) {
+    const sel = includeHeaders
+      ? '#sessList .sec-hdr.collapsible, #sessList .sess-item:not(.preparing)'
+      : '#sessList .sess-item:not(.preparing)';
+    return [...$$(sel)].map(el => el.dataset.pickId || el.dataset.id).filter(Boolean);
   }
   function setPickId(id, scrollInto = true) {
     state.pickId = id || null;
-    $$('#sessList .sess-item').forEach(el => {
-      const on = el.dataset.id === state.pickId;
+    $$('#sessList .sess-item, #sessList .sec-hdr.collapsible').forEach(el => {
+      const eid = el.dataset.pickId || el.dataset.id;
+      const on = eid === state.pickId;
       el.classList.toggle('pick-focus', on);
       if (on && scrollInto) {
         el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
     });
   }
-  function movePick(delta) {
-    const ids = visibleSessionIds();
+  function movePick(delta, includeHeaders = false) {
+    const ids = visibleSessionIds(includeHeaders);
     if (!ids.length) return;
     let idx = ids.indexOf(state.pickId);
     if (idx < 0) idx = ids.indexOf(state.selectedId);
@@ -3039,6 +3049,21 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       setPickId(ids[nextIdx], true);
       if (navigator.vibrate) { try { navigator.vibrate(6); } catch {} }
     }
+  }
+  function setSectionOpen(key, open) {
+    if (key === 'messenger') state.messengerOpen = open;
+    else if (key === 'pinned') state.pinnedOpen = open;
+    else if (key === 'working') state.workingOpen = open;
+    else if (key === 'completed') state.completedOpen = open;
+    renderSessions();
+    if (state.kbPicking && state.pickId) setPickId(state.pickId, true);
+  }
+  function isSectionOpen(key) {
+    if (key === 'messenger') return state.messengerOpen;
+    if (key === 'pinned') return state.pinnedOpen;
+    if (key === 'working') return state.workingOpen;
+    if (key === 'completed') return state.completedOpen;
+    return true;
   }
 
   function openDrawer() {
@@ -3129,14 +3154,30 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     ) return;
 
     if (state.kbPicking) {
+      const isSec = Boolean(state.pickId && state.pickId.startsWith('sec:'));
+      const secKey = isSec ? state.pickId.slice(4) : '';
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        movePick(1);
+        movePick(1, true);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        movePick(-1);
+        movePick(-1, true);
+      } else if (e.key === 'ArrowLeft') {
+        if (isSec) {
+          e.preventDefault();
+          if (isSectionOpen(secKey)) setSectionOpen(secKey, false);
+        }
       } else if (e.key === 'ArrowRight' || e.key === 'Enter') {
         e.preventDefault();
+        if (isSec) {
+          if (e.key === 'ArrowRight') {
+            if (!isSectionOpen(secKey)) setSectionOpen(secKey, true);
+            else movePick(1, true);
+          } else {
+            setSectionOpen(secKey, !isSectionOpen(secKey));
+          }
+          return;
+        }
         const targetId = state.pickId;
         state.kbPicking = false;
         setPickId(null, false);

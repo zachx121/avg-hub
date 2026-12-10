@@ -2599,14 +2599,33 @@ def _list_claude_communicable_sessions() -> List[Dict[str, Any]]:
 
     ext_meta = _load_ext_meta()
     records: List[Dict[str, Any]] = []
+    relay_sock = pathlib.Path.home() / ".cctb" / "relay" / "inject.sock"
     for it in raw_items:
         if not isinstance(it, dict):
             continue
-        if it.get("kind") != "background":
-            continue
+        kind = str(it.get("kind") or "")
         conv_id = str(it.get("sessionId") or it.get("id") or "").strip()
         bg_id = str(it.get("id") or conv_id[:8]).strip()
-        if not conv_id or not bg_id:
+        if not conv_id:
+            continue
+        if kind == "interactive":
+            if relay_sock.exists() and str(it.get("cwd") or "").endswith("relay-hub"):
+                records.append({
+                    "conversation_id": conv_id,
+                    "short_id": conv_id[:8],
+                    "engine": "claude",
+                    "title": str(it.get("name") or "Abox信使(cc)"),
+                    "mode": "headless",
+                    "instance": "relay",
+                    "instance_dir": str(relay_sock.parent),
+                    "inject_socket": str(relay_sock),
+                    "health": "connected",
+                    "status": str(it.get("status") or "IDLE").upper(),
+                    "workspace": str(it.get("cwd") or ""),
+                    "updated_at": "",
+                })
+            continue
+        if kind != "background" or not bg_id:
             continue
         uid = f"claude:{conv_id}"
         ov = ext_meta.get(uid) if isinstance(ext_meta.get(uid), dict) else {}

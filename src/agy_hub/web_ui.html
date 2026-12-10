@@ -587,6 +587,22 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   max-width: 820px; margin: 0 auto;
   display: flex; flex-direction: column; gap: 18px;
 }
+.chat-inner.switching {
+  opacity: 0;
+  transform: translateY(4px);
+  transition: none;
+}
+.chat-inner.entering {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity .14s cubic-bezier(.22, 1, .36, 1), transform .14s cubic-bezier(.22, 1, .36, 1);
+}
+@keyframes hdrFadeIn { from { opacity: .25; } to { opacity: 1; } }
+.hdr-title.switching-in { animation: hdrFadeIn .11s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-inner.switching, .chat-inner.entering { opacity: 1; transform: none; transition: none; }
+  .hdr-title.switching-in { animation: none; }
+}
 
 .msg { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .msg.user { align-items: flex-end; }
@@ -1351,6 +1367,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     loadingOlder: false,
     lastOlderLoadAt: 0,
     sessionReadyAt: 0,
+    pendingSwitchAnim: false,
     lastMsgSig: '',
     lastPromptSig: '',
     lastStepsSig: '',
@@ -1857,9 +1874,17 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       state.renderedMsgCount = 0;
       state.loadingOlder = false;
       state.sessionReadyAt = Date.now() + 350;
+      state.pendingSwitchAnim = true;
       state.lastMsgSig = '';
       state.lastStepsSig = '';
       state.currentCtx = null;
+      const ci = $('#chatInner');
+      ci.classList.remove('entering');
+      ci.classList.add('switching');
+      const ht = $('#hdrTitle');
+      ht.classList.remove('switching-in');
+      void ht.offsetWidth;
+      ht.classList.add('switching-in');
       renderSteps([]);
       renderWorkingPill({ busy: false, label: '' });
     }
@@ -1988,6 +2013,15 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
       if (!msgs.length && !activeQueued.length) {
         $('#chatInner').innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">暂无可展示的对话记录。你可以直接在下方发消息，或切到「终端」查看实时输出。</div>`;
+        if (state.pendingSwitchAnim) {
+          state.pendingSwitchAnim = false;
+          requestAnimationFrame(() => {
+            const ci = $('#chatInner');
+            ci.classList.remove('switching');
+            ci.classList.add('entering');
+            setTimeout(() => ci.classList.remove('entering'), 180);
+          });
+        }
         return;
       }
 
@@ -2048,7 +2082,22 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       } else {
         $('#jumpBtn').classList.add('show');
       }
-    } catch {}
+
+      if (state.pendingSwitchAnim) {
+        state.pendingSwitchAnim = false;
+        requestAnimationFrame(() => {
+          const ci = $('#chatInner');
+          ci.classList.remove('switching');
+          ci.classList.add('entering');
+          setTimeout(() => ci.classList.remove('entering'), 180);
+        });
+      }
+    } catch {
+      if (state.pendingSwitchAnim) {
+        state.pendingSwitchAnim = false;
+        $('#chatInner').classList.remove('switching', 'entering');
+      }
+    }
   }
 
   async function loadOlderMessages() {

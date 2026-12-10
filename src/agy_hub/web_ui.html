@@ -2568,13 +2568,36 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       // Reconcile optimistic pending/queued sends against server-persisted user messages
       const qList = state.pendingSends[id] || [];
       if (qList.length) {
-        const recentUserTexts = msgs.slice(-12).filter(m => m.role === 'user').map(m => m.text.trim());
+        const recentMsgs = msgs.slice(-12);
+        const recentUserTexts = recentMsgs.filter(m => m.role === 'user').map(m => m.text.trim());
+        const recentSysTs = recentMsgs
+          .filter(m => m.role === 'system' && m.ts)
+          .map(m => Date.parse(m.ts))
+          .filter(t => !Number.isNaN(t));
         const nowMs = Date.now();
+        const isBusy = !!state.activity.busy;
+        let droppedSlash = false;
         state.pendingSends[id] = qList.filter(p => {
+          if (isBusy) p.sawBusy = true;
           if (nowMs - p.ts > 120000) return false;
-          const needle = p.text.trim().slice(0, 60);
-          return !recentUserTexts.some(t => t === p.text.trim() || (needle.length >= 4 && t.includes(needle)));
+          const trimmed = p.text.trim();
+          const isCompact = /^\/compact(\s|$)/i.test(trimmed);
+          const isSlash = /^\/[a-z0-9_-]+(\s|$)/i.test(trimmed);
+          if (isCompact) {
+            if (recentSysTs.some(t => t >= p.ts - 5000)) return false;
+            if (p.sawBusy && !isBusy && nowMs - p.ts > 2000) return false;
+          } else if (isSlash && !isBusy) {
+            // Non-transcript slash commands (/rename, /clear, /cost, etc.) never write a user message;
+            // clear them once the agent finishes (sawBusy) or stays idle for >3s.
+            if (p.sawBusy || nowMs - p.ts > 3000) {
+              droppedSlash = true;
+              return false;
+            }
+          }
+          const needle = trimmed.slice(0, 60);
+          return !recentUserTexts.some(t => t === trimmed || (needle.length >= 4 && t.includes(needle)));
         });
+        if (droppedSlash) setTimeout(loadSessions, 400);
       }
       const activeQueued = state.pendingSends[id] || [];
       const firstId = msgs.length ? msgs[0].id : 'empty';
@@ -3317,12 +3340,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       }, 450);
       return;
     }
-    const tuiOnlySlash = /^\/(usage|model|effort)(\s|$)/i.test(msg);
-    const pendingItem = !tuiOnlySlash ? {
+    const tuiOnlySlash = /^\/(usage|model|effort|rename|clear|new|context|cost|status|memory|tasks|agents|skills|mcp|permissions|approvals|resume|rewind|diff|export|fork|config|help|fast|copy)(\s|$)/i.test(msg);
+    const pendingItem = (!tuiOnlySlash || state.activity.busy) ? {
       id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
       text: msg,
       ts: Date.now(),
       busyWhenSent: state.activity.busy,
+      sawBusy: state.activity.busy,
     } : null;
 
     $('#slashMenu').classList.remove('open');
@@ -3373,8 +3397,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         state.lastMsgSig = '';
         syncHash();
       }
-      if (tuiOnlySlash) {
+      if (tuiOnlySlash && !pendingItem) {
         toast('已执行 ' + msg.split(' ')[0]);
+        setTimeout(loadSessions, 1500);
       }
       setTimeout(() => { loadMessages(false); loadSessions(); }, 600);
     } catch (e) {

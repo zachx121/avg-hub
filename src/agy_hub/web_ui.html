@@ -618,6 +618,30 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   min-height: 0; position: relative;
 }
 .chat-pane.hidden, .term-pane.hidden { display: none; }
+.chat-pane.preparing-stage { background: var(--rail); }
+.chat-pane.preparing-stage .chat-scroll,
+.chat-pane.preparing-stage .composer-wrap {
+  opacity: .42;
+  filter: grayscale(.35);
+  pointer-events: none;
+  user-select: none;
+}
+.preparing-veil {
+  display: none;
+  position: absolute; inset: 0 0 92px 0;
+  z-index: 6;
+  align-items: center; justify-content: center;
+  flex-direction: column; gap: 10px;
+  pointer-events: none;
+}
+.chat-pane.preparing-stage .preparing-veil { display: flex; }
+.preparing-pill {
+  display: inline-flex; align-items: center; gap: 9px;
+  padding: 9px 15px; border-radius: 99px;
+  background: var(--surface); border: 1px solid var(--line2);
+  box-shadow: var(--shadow);
+  font-size: 13px; color: var(--ink2);
+}
 
 .chat-scroll {
   flex: 1 1 auto; overflow-y: auto;
@@ -1241,6 +1265,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     <!-- Chat Mode -->
     <section class="chat-pane hidden" id="chatPane">
       <div class="drop-overlay">松开以上传图片或文件</div>
+      <div class="preparing-veil" id="preparingVeil">
+        <div class="preparing-pill">
+          <span class="w-dots"><i></i><i></i><i></i></span>
+          <span>正在启动新对话，准备就绪后自动进入…</span>
+        </div>
+      </div>
       <div class="chat-scroll" id="chatScroll">
         <div class="chat-inner" id="chatInner"></div>
         <div class="chat-inner">
@@ -1863,7 +1893,21 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   }
 
   function currentSession() {
-    return state.sessions.find(s => s.conv_id === state.selectedId) || null;
+    const found = state.sessions.find(s => s.conv_id === state.selectedId);
+    if (found) return found;
+    const prep = state.launchingSessions.find(p => p.tempId === state.selectedId);
+    if (prep) {
+      return {
+        conv_id: prep.tempId,
+        short_id: '...',
+        engine: prep.engine,
+        title: prep.title,
+        is_resident: false,
+        has_tmux: false,
+        _preparing: true,
+      };
+    }
+    return null;
   }
 
   function updateHeader() {
@@ -1876,9 +1920,26 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       $('#moreBtn').style.display = 'none';
       $('#emptyStage').style.display = 'flex';
       $('#chatPane').classList.add('hidden');
+      $('#chatPane').classList.remove('preparing-stage');
       $('#termPane').classList.add('hidden');
       return;
     }
+    if (s._preparing) {
+      $('#emptyStage').style.display = 'none';
+      $('#termPane').classList.add('hidden');
+      $('#chatPane').classList.remove('hidden');
+      $('#chatPane').classList.add('preparing-stage');
+      $('#closeWorkBtn').style.display = 'none';
+      $('#moreBtn').style.display = 'none';
+      $('#hdrTitle').textContent = s.title;
+      $('#hdrDot').className = 'st-dot working';
+      $('#hdrSub').innerHTML = `<span class="id-chip">启动中…</span>`;
+      $('#chatInner').innerHTML = '';
+      renderSteps([]);
+      renderWorkingPill({ busy: false, label: '' });
+      return;
+    }
+    $('#chatPane').classList.remove('preparing-stage');
     $('#emptyStage').style.display = 'none';
     $('#closeWorkBtn').style.display = (!s.is_resident && s.has_tmux) ? 'inline-flex' : 'none';
     $('#moreBtn').style.display = 'inline-flex';
@@ -2154,7 +2215,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
   async function loadMessages(forceScroll = false, preserveAnchor = false) {
     const id = state.selectedId;
-    if (!id || state.mode !== 'chat') return;
+    if (!id || id.startsWith('launching-') || state.mode !== 'chat') return;
     try {
       const data = await api(`api/sessions/${encodeURIComponent(id)}/messages?limit=${state.msgLimit}`);
       if (state.selectedId !== id) return;
@@ -3359,7 +3420,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const modelObj = ((state.meta?.models?.[engine]) || []).find(m => m.id === model);
     const placeholderTitle = title || (prompt ? prompt.slice(0, 24) : (modelObj?.label || (engine === 'codex' ? '新 Codex 对话' : (engine === 'claude' ? '新 Claude 对话' : '新 AGY 对话'))));
 
-    // Immediately close modal, show translucent non-clickable preparing card under Working, and reveal drawer on mobile
+    // Immediately close modal, add preparing card under Working, and jump straight into dimmed preparing stage
     closeNewModal();
     $('#newTitle').value = '';
     $('#newPrompt').value = '';
@@ -3369,19 +3430,45 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       title: placeholderTitle,
       updated_at: Date.now() / 1000,
     });
+    state.selectedId = tempId;
+    state.mode = 'chat';
+    if (NARROW.matches) closeDrawer();
     renderSessions();
-    if (NARROW.matches) openDrawer();
+    updateHeader();
 
-    // Launch asynchronously in the background; remove placeholder once ready
+    // Launch asynchronously in the background; smoothly enter real session once ready (unless user navigated away)
     api('api/sessions/new', {
       method: 'POST',
       body: JSON.stringify({ engine, model, effort, title, cwd, prompt }),
-    }).then(async () => {
+    }).then(async res => {
+      const stillWatching = state.selectedId === tempId;
       state.launchingSessions = state.launchingSessions.filter(p => p.tempId !== tempId);
       await loadSessions();
+      if (stillWatching) {
+        let realId = res?.session?.conv_id || '';
+        if (!realId && res?.tmux_window_id) {
+          const hit = state.sessions.find(s => s.tmux_window_id === res.tmux_window_id);
+          if (hit) realId = hit.conv_id;
+        }
+        if (!realId && res?.claude_bg_id) {
+          const hit = state.sessions.find(s => s.claude_bg_id === res.claude_bg_id);
+          if (hit) realId = hit.conv_id;
+        }
+        if (realId) {
+          selectSession(realId, 'chat');
+          if (!TOUCH.matches) setTimeout(() => $('#msgInput')?.focus(), 60);
+        } else {
+          state.selectedId = null;
+          renderSessions();
+          updateHeader();
+        }
+      }
     }).catch(e => {
+      const stillWatching = state.selectedId === tempId;
       state.launchingSessions = state.launchingSessions.filter(p => p.tempId !== tempId);
+      if (stillWatching) state.selectedId = null;
       renderSessions();
+      updateHeader();
       toast('创建失败: ' + e.message, true);
     });
   };

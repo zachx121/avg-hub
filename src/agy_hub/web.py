@@ -1574,6 +1574,312 @@ def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[
         return False, {"ok": False, "error": "send_subprocess_error", "detail": str(e)}
 
 
+def _read_tail_text(path: pathlib.Path, max_bytes: int = 16384, max_lines: int = 40) -> str:
+    try:
+        st = path.stat()
+        read_sz = min(st.st_size, max_bytes)
+        with open(path, "rb") as f:
+            if st.st_size > read_sz:
+                f.seek(st.st_size - read_sz)
+            raw = f.read(read_sz).decode("utf-8", errors="replace")
+        raw = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", raw)
+        lines = raw.splitlines()
+        if st.st_size > read_sz and lines:
+            lines = lines[1:]
+        return "\n".join(lines[-max_lines:]).strip()
+    except OSError:
+        return ""
+
+
+def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dict[str, Any]:
+    """Collect background tasks, subagents (and one level of their nested tasks), and latest steps for an AGY session."""
+    brain_dir = _hub.APP_DATA_DIR / "brain" / conv_id
+    logs_dir = brain_dir / ".system_generated" / "logs"
+    tasks_dir = brain_dir / ".system_generated" / "tasks"
+    tpath = logs_dir / "transcript.jsonl"
+    if not tpath.is_file():
+        tpath = logs_dir / "transcript_full.jsonl"
+
+    tasks_map: Dict[str, Dict[str, Any]] = {}
+    subagents_map: Dict[str, Dict[str, Any]] = {}
+    latest_steps: List[Dict[str, str]] = []
+    latest_action = ""
+    latest_mtime = 0.0
+
+    if tpath.is_file():
+        try:
+            latest_mtime = float(tpath.stat().st_mtime)
+            raw_lines = tpath.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            raw_lines = []
+
+        pending_sub_calls: List[Tuple[str, str]] = []  # [(role, prompt)]
+        pending_cmd_titles: Dict[int, str] = {}
+        for idx, ln in enumerate(raw_lines):
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                obj = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            stype = str(obj.get("type") or "").upper()
+            content = str(obj.get("content") or "")
+
+            if stype == "PLANNER_RESPONSE":
+                tcs = obj.get("tool_calls")
+                if isinstance(tcs, list):
+                    for tc in tcs:
+                        if not isinstance(tc, dict):
+                            continue
+                        tname = str(tc.get("name") or "")
+                        args = tc.get("args") or tc.get("arguments")
+                        if isinstance(args, str):
+                            try:
+                                args = json.loads(args)
+                            except Exception:
+                                args = {}
+                        if not isinstance(args, dict):
+                            args = {}
+                        if tname == "update_steps" and isinstance(args.get("steps"), list):
+                            parsed = [
+                                {"title": str(x.get("title")), "status": str(x.get("status") or "pending")}
+                                for x in args["steps"]
+                                if isinstance(x, dict) and x.get("title")
+                            ]
+                            if parsed:
+                                latest_steps = parsed
+                        elif tname == "invoke_subagent":
+                            role = _unquote_json_scalar(args.get("Role") or "Subagent")
+                            pr = _unquote_json_scalar(args.get("Prompt") or "")[:120]
+                            pending_sub_calls.append((role, pr))
+                        elif tname == "run_command":
+                            summary = _unquote_json_scalar(args.get("toolSummary") or args.get("CommandLine") or "Background command")[:100]
+                            pending_cmd_titles[idx] = summary
+                            latest_action = f"run_command: {summary}"
+                        elif tname:
+                            s = _summarize_tool_call(tc)
+                            latest_action = f"{s['name']}: {s['summary']}"[:100]
+                elif content.strip():
+                    latest_action = _hub.sanitize_one_line(content)[:100]
+
+            elif stype == "GENERIC":
+                # Background task spawn
+                m_bg = re.search(r"background task with task id:\s*([^\s\n]+)", content)
+                if m_bg:
+                    full_tid = m_bg.group(1).strip()
+                    short_tid = full_tid.split("/")[-1]
+                    title = ""
+                    for back in range(idx - 1, max(-1, idx - 6), -1):
+                        if back in pending_cmd_titles:
+                            title = pending_cmd_titles[back]
+                            break
+                    tasks_map[short_tid] = {
+                        "id": short_tid,
+                        "full_id": full_tid,
+                        "title": title or short_tid,
+                        "status": "running",
+                        "exit_code": None,
+                        "updated_at": latest_mtime,
+                        "size": 0,
+                        "log_tail": "",
+                    }
+                # Subagent creation result
+                if include_subagents and "Created the following subagent:" in content:
+                    m_cid = re.search(r'"conversationId"\s*:\s*"([^"]+)"', content)
+                    if m_cid:
+                        sub_id = m_cid.group(1).strip()
+                        role, pr = pending_sub_calls.pop(0) if pending_sub_calls else ("Subagent", "")
+                        subagents_map[sub_id] = {
+                            "id": sub_id,
+                            "short_id": sub_id[:8],
+                            "role": role,
+                            "prompt": pr,
+                            "status": "running",
+                            "latest_action": "",
+                            "updated_at": latest_mtime,
+                            "log_tail": "",
+                            "tasks": [],
+                        }
+
+            elif stype == "SYSTEM_MESSAGE":
+                # Task finished notification
+                m_fin = re.search(r'Task id "([^"]+)" finished with result:[\s\S]*?Command exited with code (\d+)', content)
+                if m_fin:
+                    short_tid = m_fin.group(1).split("/")[-1]
+                    rc = int(m_fin.group(2))
+                    if short_tid in tasks_map:
+                        tasks_map[short_tid]["status"] = "done" if rc == 0 else "failed"
+                        tasks_map[short_tid]["exit_code"] = rc
+                # Subagent completion / reply message
+                m_snd = re.search(r"sender=([0-9a-f-]{8,})", content)
+                if m_snd:
+                    snd = m_snd.group(1)
+                    if snd in subagents_map:
+                        subagents_map[snd]["status"] = "done"
+
+    # Enrich tasks with live log files
+    if tasks_dir.is_dir():
+        for lp in sorted(tasks_dir.glob("task-*.log"), key=lambda x: x.stat().st_mtime, reverse=True)[:20]:
+            tid = lp.stem
+            try:
+                st = lp.stat()
+            except OSError:
+                continue
+            rec = tasks_map.get(tid)
+            if rec is None:
+                rec = {
+                    "id": tid,
+                    "full_id": f"{conv_id}/{tid}",
+                    "title": tid,
+                    "status": "done",
+                    "exit_code": None,
+                    "updated_at": float(st.st_mtime),
+                    "size": int(st.st_size),
+                    "log_tail": "",
+                }
+                tasks_map[tid] = rec
+            else:
+                rec["updated_at"] = float(st.st_mtime)
+                rec["size"] = int(st.st_size)
+            rec["log_tail"] = _read_tail_text(lp, max_bytes=12288, max_lines=32)
+
+    # Enrich subagents with their own live transcript & nested background tasks (1 level deep)
+    subagents_list: List[Dict[str, Any]] = []
+    if include_subagents:
+        for sub_id, srec in subagents_map.items():
+            child = _inspect_agy_conv_tasks(sub_id, include_subagents=False)
+            if child["latest_action"]:
+                srec["latest_action"] = child["latest_action"]
+            if child["updated_at"] > 0:
+                srec["updated_at"] = child["updated_at"]
+            srec["tasks"] = child["tasks"][:8]
+            srec["steps"] = child["steps"]
+            if any(t["status"] == "running" for t in srec["tasks"]):
+                srec["status"] = "running"
+            subagents_list.append(srec)
+
+    tasks_list = sorted(
+        tasks_map.values(),
+        key=lambda x: (0 if x["status"] == "running" else 1, -float(x.get("updated_at") or 0)),
+    )[:18]
+    subagents_list.sort(
+        key=lambda x: (0 if x["status"] == "running" else 1, -float(x.get("updated_at") or 0))
+    )
+    subagents_list = subagents_list[:12]
+
+    running_count = sum(1 for t in tasks_list if t["status"] == "running") + sum(
+        1 for s in subagents_list if s["status"] == "running"
+    )
+    return {
+        "tasks": tasks_list,
+        "subagents": subagents_list,
+        "steps": latest_steps,
+        "running_count": running_count,
+        "latest_action": latest_action,
+        "updated_at": latest_mtime,
+    }
+
+
+def _collect_claude_tasks(conv_id: str, cwd: str) -> Dict[str, Any]:
+    """Collect Claude Code background shells (/tmp/claude-0/.../tasks/*.output), subagents/forks, and TodoWrite steps."""
+    now = time.time()
+    enc = (cwd or "/root/workspace").replace("/", "-")
+    tasks_list: List[Dict[str, Any]] = []
+    subagents_list: List[Dict[str, Any]] = []
+
+    # 1. Background shell output files in /tmp/claude-0/<enc>/<conv_id>/tasks/*.output
+    tmp_tasks_dir = pathlib.Path(f"/tmp/claude-0/{enc}/{conv_id}/tasks")
+    if tmp_tasks_dir.is_dir():
+        for op in sorted(tmp_tasks_dir.glob("*.output"), key=lambda x: x.stat().st_mtime, reverse=True)[:18]:
+            try:
+                st = op.stat()
+            except OSError:
+                continue
+            age = now - float(st.st_mtime)
+            tail = _read_tail_text(op, max_bytes=12288, max_lines=32)
+            first_line = next((ln.strip() for ln in tail.splitlines() if ln.strip()), "")
+            tasks_list.append({
+                "id": op.stem,
+                "title": f"shell {op.stem}" + (f" · {first_line[:44]}" if first_line else ""),
+                "status": "running" if age < 180.0 else "done",
+                "exit_code": None,
+                "updated_at": float(st.st_mtime),
+                "size": int(st.st_size),
+                "log_tail": tail,
+            })
+
+    # 2. Subagents / forks in ~/.claude/projects/<enc>/<conv_id>/subagents/agent-*.jsonl
+    sub_dir = CLAUDE_PROJECTS_DIR / enc / conv_id / "subagents"
+    if sub_dir.is_dir():
+        for sp in sorted(sub_dir.glob("agent-*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True)[:12]:
+            try:
+                st = sp.stat()
+            except OSError:
+                continue
+            age = now - float(st.st_mtime)
+            role = sp.stem
+            prompt = ""
+            latest_action = ""
+            try:
+                with open(sp, "rb") as f:
+                    head = f.read(min(st.st_size, 8192)).decode("utf-8", errors="replace")
+                for ln in head.splitlines():
+                    try:
+                        d = json.loads(ln)
+                    except json.JSONDecodeError:
+                        continue
+                    if d.get("type") == "user":
+                        pt = _extract_claude_user_text(d)
+                        if pt:
+                            prompt = _hub.sanitize_one_line(pt)[:110]
+                            role = prompt[:36] or sp.stem
+                            break
+                tail_raw = _read_tail_text(sp, max_bytes=24576, max_lines=30)
+                for ln in reversed(tail_raw.splitlines()):
+                    try:
+                        d = json.loads(ln)
+                    except json.JSONDecodeError:
+                        continue
+                    if d.get("type") == "assistant" and isinstance(d.get("message"), dict):
+                        for blk in reversed(d["message"].get("content") or []):
+                            if isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text"):
+                                latest_action = _hub.sanitize_one_line(str(blk["text"]))[:110]
+                                break
+                            if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                                tc = _summarize_tool_call({"name": blk.get("name"), "input": blk.get("input")})
+                                latest_action = f"{tc['name']}: {tc['summary']}"[:110]
+                                break
+                        if latest_action:
+                            break
+            except OSError:
+                pass
+            subagents_list.append({
+                "id": sp.stem,
+                "short_id": sp.stem.replace("agent-", "")[:8],
+                "role": role,
+                "prompt": prompt,
+                "status": "running" if age < 120.0 else "done",
+                "latest_action": latest_action,
+                "updated_at": float(st.st_mtime),
+                "log_tail": "",
+                "tasks": [],
+            })
+
+    _, _, _, steps_list, _ = parse_claude_messages(conv_id, cwd=cwd, limit=10)
+    running_count = sum(1 for t in tasks_list if t["status"] == "running") + sum(
+        1 for s in subagents_list if s["status"] == "running"
+    )
+    return {
+        "tasks": tasks_list,
+        "subagents": subagents_list,
+        "steps": steps_list,
+        "running_count": running_count,
+    }
+
+
 def _read_quota_summary() -> Dict[str, Any]:
     now = time.time()
     cache = _statusline._read_quota_cache_unlocked(_statusline._quota_cache_path())
@@ -2056,6 +2362,25 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         items.append(cs)
                     _SESSIONS_RESP_CACHE[cache_k] = (time.time(), items)
             self._send_json({"ok": True, "sessions": items, "count": len(items), "now": time.time()})
+            return
+
+        m_tasks = re.fullmatch(r"/api/sessions/([^/]+)/tasks", path)
+        if m_tasks:
+            conv_id = urllib.parse.unquote(m_tasks.group(1))
+            conv = _find_conv_by_id(conv_id, server.tmux_session)
+            if conv:
+                if conv.engine == "agy":
+                    info = _inspect_agy_conv_tasks(conv.conv_id, include_subagents=True)
+                else:
+                    info = {"tasks": [], "subagents": [], "steps": [], "running_count": 0}
+                self._send_json({"ok": True, "now": time.time(), **info})
+                return
+            csess = _find_claude_session(conv_id)
+            if csess:
+                info = _collect_claude_tasks(csess["conv_id"], csess.get("workspace", ""))
+                self._send_json({"ok": True, "now": time.time(), **info})
+                return
+            self._send_json({"ok": False, "error": "not_found"}, status=404)
             return
 
         m_msg = re.fullmatch(r"/api/sessions/([^/]+)/messages", path)

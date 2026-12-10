@@ -458,14 +458,31 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 }
 .id-chip:hover { color: var(--ink); }
 .ctx-ring {
+  position: relative;
   display: inline-flex; align-items: center; gap: 4px;
   font-size: 11px; color: var(--ink2); font-variant-numeric: tabular-nums;
   cursor: pointer; padding: 0 3px; border-radius: 4px;
+  user-select: none;
 }
 .ctx-ring:hover { background: var(--hover); color: var(--ink); }
 .ctx-ring svg { width: 14px; height: 14px; transform: rotate(-90deg); flex-shrink: 0; }
 .ctx-ring .trk { fill: none; stroke: var(--line2); stroke-width: 2.3; }
 .ctx-ring .arc { fill: none; stroke: var(--ok); stroke-width: 2.3; stroke-linecap: round; transition: stroke-dashoffset .3s ease; }
+.ctx-ring[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute; left: 50%; top: calc(100% + 7px);
+  transform: translateX(-50%) translateY(-2px);
+  padding: 4px 8px; border-radius: 6px;
+  background: var(--ink); color: var(--bg);
+  font-family: var(--font); font-size: 11px; font-weight: 500;
+  white-space: nowrap; pointer-events: none; z-index: 45;
+  opacity: 0; transition: opacity .08s ease, transform .08s ease;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .18);
+}
+.ctx-ring[data-tip]:hover::after {
+  opacity: 1; transform: translateX(-50%) translateY(0);
+}
+.hdr-sep { color: var(--line2); font-size: 11px; user-select: none; }
 .ctx-ring.warn .arc { stroke: var(--warn); }
 .ctx-ring.err .arc { stroke: var(--err); }
 
@@ -1098,6 +1115,86 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.err { border-color: var(--err); color: var(--err); }
 
+/* Right Background Tasks / Subagents Drawer (collapsed by default) */
+.tasks-drawer {
+  position: fixed; right: 0; top: 0; bottom: 0;
+  width: min(88vw, 370px);
+  background: var(--rail);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  z-index: 32;
+  display: flex; flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  transform: translate3d(104%, 0, 0);
+  transition: transform .24s cubic-bezier(.22, 1, .36, 1);
+  will-change: transform;
+}
+.tasks-drawer.open { transform: translate3d(0, 0, 0); }
+.tasks-drawer.dragging { transition: none !important; }
+.td-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.td-title { font-size: 13.5px; font-weight: 650; display: flex; align-items: center; gap: 7px; }
+.td-acts { display: flex; align-items: center; gap: 4px; }
+.td-body {
+  flex: 1 1 auto; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: 10px 12px calc(20px + env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; gap: 12px;
+}
+.td-sec-title {
+  font-size: 11px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: .04em; color: var(--ink2);
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 6px;
+}
+.td-card {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 9px 11px;
+  display: flex; flex-direction: column; gap: 5px;
+}
+.td-card + .td-card { margin-top: 7px; }
+.td-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.td-card-name {
+  font-size: 12.5px; font-weight: 600; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.td-pill {
+  font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 99px;
+  flex-shrink: 0;
+}
+.td-pill.running { background: var(--acc-soft); color: var(--acc); }
+.td-pill.done { background: var(--surface2); color: var(--ink2); }
+.td-pill.failed { background: rgba(220, 38, 38, .12); color: var(--err); }
+.td-meta { font-size: 11px; color: var(--ink3); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.td-action {
+  font-size: 11.5px; color: var(--ink2); line-height: 1.45;
+  word-break: break-word;
+}
+.td-log details { margin-top: 2px; }
+.td-log summary {
+  cursor: pointer; font-size: 11px; color: var(--acc); user-select: none;
+  list-style: none;
+}
+.td-log summary::-webkit-details-marker { display: none; }
+.td-log pre {
+  margin: 6px 0 0; padding: 8px 9px; border-radius: 7px;
+  background: var(--code-bg); border: 1px solid var(--line);
+  font-family: var(--mono); font-size: 11px; line-height: 1.45;
+  max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+  color: var(--ink);
+}
+.td-nested {
+  margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--line2);
+  display: flex; flex-direction: column; gap: 5px;
+}
+.td-empty {
+  padding: 36px 12px; text-align: center;
+  font-size: 12.5px; color: var(--ink3);
+}
+
 /* Drawer backdrop */
 .drawer-scrim {
   display: none; position: fixed; inset: 0;
@@ -1198,19 +1295,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       </div>
     </div>
 
-    <div class="quota-card" id="quotaCard">
-      <div class="quota-head">
-        <span>Gemini 个人额度</span>
-        <button class="icon-btn" id="quotaRefreshBtn" style="width:24px;height:24px" title="刷新 Quota">
-          <svg viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-        </button>
-      </div>
-      <div class="quota-rows" id="quotaRows">
-        <div class="q-row"><span class="q-lbl">5h</span><div class="q-bar"><div class="q-fill" style="width:0%"></div></div><span class="q-val">--</span></div>
-        <div class="q-row"><span class="q-lbl">1w</span><div class="q-bar"><div class="q-fill" style="width:0%"></div></div><span class="q-val">--</span></div>
-      </div>
-    </div>
-
     <div class="rail-ctl">
       <div class="search-box">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -1246,6 +1330,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         </div>
       </div>
       <div class="stage-hdr-r">
+        <button class="icon-btn" id="tasksBtn" style="display:none" title="后台任务与子代理 (→)">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="12" height="4" rx="1"/><rect x="3" y="16" width="15" height="4" rx="1"/></svg>
+        </button>
         <button class="icon-btn" id="closeWorkBtn" style="display:none" title="关闭窗口（退出 Working）">
           <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
@@ -1334,6 +1421,26 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       <div class="term-host" id="termHost"></div>
     </section>
   </main>
+
+  <!-- Right Background Tasks / Subagents Drawer -->
+  <aside class="tasks-drawer" id="tasksDrawer">
+    <div class="td-hdr">
+      <div class="td-title">
+        <span>后台任务与子代理</span>
+      </div>
+      <div class="td-acts">
+        <button class="icon-btn" id="tasksRefreshBtn" title="立即刷新">
+          <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+        <button class="icon-btn" id="closeTasksBtn" title="收起">
+          <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="td-body" id="tasksBody">
+      <div class="td-empty">展开后自动加载当前对话的后台任务…</div>
+    </div>
+  </aside>
 </div>
 
 <!-- Session Action Popover -->
@@ -1470,6 +1577,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     lastStepsSig: '',
     pendingPrompt: null,
     currentCtx: null,
+    quota: { g5: null, gw: null },
+    tasksOpen: false,
+    tasksTimer: null,
     activity: { busy: false, label: '' },
     attachments: [],
     pendingSends: {}, // convId -> [{id, text, ts, busyWhenSent}]
@@ -1737,25 +1847,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     try {
       const data = await api('api/quota');
       const b = data.buckets || {};
-      const g5 = b['gemini-5h'];
-      const gw = b['gemini-weekly'];
-      const row = (lbl, item) => {
-        if (!item) return `<div class="q-row"><span class="q-lbl">${lbl}</span><div class="q-bar"><div class="q-fill" style="width:0%"></div></div><span class="q-val">--</span></div>`;
-        const pct = Math.min(100, Math.max(0, Number(item.used_pct || 0)));
-        const cls = pct >= 85 ? 'err' : pct >= 60 ? 'warn' : '';
-        const rst = item.reset_label ? `<span class="dim">↺${esc(item.reset_label)}</span>` : '';
-        return `<div class="q-row"><span class="q-lbl">${lbl}</span><div class="q-bar"><div class="q-fill ${cls}" style="width:${pct}%"></div></div><span class="q-val">${Math.round(pct)}%${rst}</span></div>`;
+      state.quota = {
+        g5: b['gemini-5h'] || null,
+        gw: b['gemini-weekly'] || null,
       };
-      $('#quotaRows').innerHTML = row('5h', g5) + row('1w', gw);
+      updateHeader();
     } catch {}
   }
-  $('#quotaRefreshBtn').onclick = async () => {
+  async function triggerQuotaRefresh() {
     try {
       await api('api/quota/refresh', { method: 'POST' });
       toast('正在后台刷新 Quota…');
       setTimeout(loadQuota, 2500);
     } catch (e) { toast(e.message, true); }
-  };
+  }
 
   // --- Sessions list ---
   function renderSessions() {
@@ -1922,6 +2027,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       $('#hdrTitle').textContent = '选择一个对话';
       $('#hdrDot').className = 'st-dot hidden';
       $('#hdrSub').innerHTML = '';
+      $('#tasksBtn').style.display = 'none';
       $('#closeWorkBtn').style.display = 'none';
       $('#moreBtn').style.display = 'none';
       $('#emptyStage').style.display = 'flex';
@@ -1935,6 +2041,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       $('#termPane').classList.add('hidden');
       $('#chatPane').classList.remove('hidden');
       $('#chatPane').classList.add('preparing-stage');
+      $('#tasksBtn').style.display = 'none';
       $('#closeWorkBtn').style.display = 'none';
       $('#moreBtn').style.display = 'none';
       $('#hdrTitle').textContent = s.title;
@@ -1947,26 +2054,47 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
     $('#chatPane').classList.remove('preparing-stage');
     $('#emptyStage').style.display = 'none';
+    $('#tasksBtn').style.display = 'inline-flex';
     $('#closeWorkBtn').style.display = (!s.is_resident && s.has_tmux) ? 'inline-flex' : 'none';
     $('#moreBtn').style.display = 'inline-flex';
     $('#hdrTitle').textContent = s.title;
     $('#hdrDot').className = 'st-dot ' + (state.activity.busy ? 'working' : 'hidden');
-    const ctx = state.currentCtx;
-    let ctxHtml = '';
-    if (ctx && typeof ctx.used_pct === 'number') {
-      const pct = Math.min(100, Math.max(0, ctx.used_pct));
+
+    const makeRing = (idAttr, pctVal, tipText, clsExtra = '') => {
+      const pct = Math.min(100, Math.max(0, Number(pctVal || 0)));
       const r = 6.5;
       const circ = 2 * Math.PI * r;
       const offset = circ * (1 - pct / 100);
       const cls = pct >= 85 ? 'err' : pct >= 60 ? 'warn' : '';
-      const tip = `Context: ${ctx.label} (${Math.round(pct)}%)`;
-      ctxHtml = `<span class="ctx-ring ${cls}" id="ctxRing" title="${esc(tip)}"><svg viewBox="0 0 18 18"><circle class="trk" cx="9" cy="9" r="${r}"/><circle class="arc" cx="9" cy="9" r="${r}" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/></svg><span>${Math.round(pct)}%</span></span>`;
+      return `<span class="ctx-ring ${cls} ${clsExtra}" id="${idAttr}" data-tip="${esc(tipText)}"><svg viewBox="0 0 18 18"><circle class="trk" cx="9" cy="9" r="${r}"/><circle class="arc" cx="9" cy="9" r="${r}" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/></svg><span>${Math.round(pct)}%</span></span>`;
+    };
+
+    const ctx = state.currentCtx;
+    let ctxHtml = '';
+    if (ctx && typeof ctx.used_pct === 'number') {
+      ctxHtml = makeRing('ctxRing', ctx.used_pct, `Context · ${ctx.label} (${Math.round(ctx.used_pct)}%)`);
     }
-    $('#hdrSub').innerHTML = `<span class="id-chip" id="copyIdChip" title="点击复制完整 ID">${esc(s.short_id)}</span>${ctxHtml}`;
+    const qParts = [];
+    if (state.quota?.g5) {
+      const g5 = state.quota.g5;
+      const rst = g5.reset_label ? ` · ↺${g5.reset_label}` : '';
+      qParts.push(makeRing('q5Ring', g5.used_pct, `5h 额度 · ${Math.round(g5.used_pct)}%${rst} (点击刷新)`, 'q-ring'));
+    }
+    if (state.quota?.gw) {
+      const gw = state.quota.gw;
+      const rst = gw.reset_label ? ` · ↺${gw.reset_label}` : '';
+      qParts.push(makeRing('qwRing', gw.used_pct, `1w 额度 · ${Math.round(gw.used_pct)}%${rst} (点击刷新)`, 'q-ring'));
+    }
+    const quotaHtml = qParts.length ? `<span class="hdr-sep">·</span>${qParts.join('')}` : '';
+    $('#hdrSub').innerHTML = `<span class="id-chip" id="copyIdChip" title="点击复制完整 ID">${esc(s.short_id)}</span>${ctxHtml}${quotaHtml}`;
     const chip = $('#copyIdChip');
     if (chip) chip.onclick = () => { navigator.clipboard?.writeText(s.conv_id); toast('已复制 ID: ' + s.short_id); };
     const ring = $('#ctxRing');
     if (ring && ctx) ring.onclick = () => toast(`Context: ${ctx.label} (${Math.round(ctx.used_pct)}%)`);
+    const q5El = $('#q5Ring');
+    if (q5El) q5El.onclick = triggerQuotaRefresh;
+    const qwEl = $('#qwRing');
+    if (qwEl) qwEl.onclick = triggerQuotaRefresh;
 
     if (s.is_resident && state.mode === 'term') setMode('chat');
 
@@ -2145,6 +2273,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const s = currentSession();
     const nextMode = preferredMode || (s && s.is_resident ? 'chat' : state.mode);
     setMode(nextMode);
+    if (state.tasksOpen) loadTasks(true);
   }
 
   // --- Chat Messages ---
@@ -3067,6 +3196,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   }
 
   function openDrawer() {
+    closeTasksDrawer();
     $('#rail').classList.add('open');
     $('#scrim').classList.add('open');
     const ids = visibleSessionIds();
@@ -3077,7 +3207,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   }
   function closeDrawer() {
     $('#rail').classList.remove('open');
-    $('#scrim').classList.remove('open');
+    if (!state.tasksOpen) $('#scrim').classList.remove('open');
     state.kbPicking = false;
     setPickId(null, false);
   }
@@ -3086,8 +3216,126 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     state.kbPicking = false;
     if (!$('#rail').classList.contains('open')) setPickId(null, false);
   }
+
+  // --- Right Background Tasks / Subagents Drawer ---
+  function renderTasksDrawer(data) {
+    const body = $('#tasksBody');
+    const subs = Array.isArray(data?.subagents) ? data.subagents : [];
+    const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+    const steps = Array.isArray(data?.steps) ? data.steps : [];
+
+    const pill = st => {
+      if (st === 'running') return '<span class="td-pill running">运行中</span>';
+      if (st === 'failed') return '<span class="td-pill failed">失败</span>';
+      return '<span class="td-pill done">已完成</span>';
+    };
+
+    const parts = [];
+    if (subs.length) {
+      parts.push(`<div>
+        <div class="td-sec-title"><span>子代理 / Fork</span><span class="sec-cnt">${subs.length}</span></div>
+        ${subs.map(s => {
+          const nested = (s.tasks || []).map(t => `
+            <div class="td-card" style="padding:7px 9px">
+              <div class="td-card-top">
+                <span class="td-card-name">${esc(t.title || t.id)}</span>
+                ${pill(t.status)}
+              </div>
+              <div class="td-meta"><span>${esc(t.id)}</span>${t.updated_at ? `<span>· ${esc(relTime(t.updated_at))}</span>` : ''}</div>
+              ${t.log_tail ? `<div class="td-log"><details ${t.status === 'running' ? 'open' : ''}><summary>▸ 实时日志</summary><pre>${esc(t.log_tail)}</pre></details></div>` : ''}
+            </div>`).join('');
+          return `
+            <div class="td-card">
+              <div class="td-card-top">
+                <span class="td-card-name">${esc(s.role || s.short_id)}</span>
+                ${pill(s.status)}
+              </div>
+              <div class="td-meta"><span>${esc(s.short_id)}</span>${s.updated_at ? `<span>· ${esc(relTime(s.updated_at))}</span>` : ''}</div>
+              ${s.latest_action ? `<div class="td-action">${esc(s.latest_action)}</div>` : (s.prompt ? `<div class="td-action">${esc(s.prompt)}</div>` : '')}
+              ${nested ? `<div class="td-nested">${nested}</div>` : ''}
+            </div>`;
+        }).join('')}
+      </div>`);
+    }
+
+    if (tasks.length) {
+      parts.push(`<div>
+        <div class="td-sec-title"><span>后台任务</span><span class="sec-cnt">${tasks.length}</span></div>
+        ${tasks.map(t => `
+          <div class="td-card">
+            <div class="td-card-top">
+              <span class="td-card-name">${esc(t.title || t.id)}</span>
+              ${pill(t.status)}
+            </div>
+            <div class="td-meta"><span>${esc(t.id)}</span>${t.updated_at ? `<span>· ${esc(relTime(t.updated_at))}</span>` : ''}${t.exit_code !== null && t.exit_code !== undefined ? `<span>· exit ${t.exit_code}</span>` : ''}</div>
+            ${t.log_tail ? `<div class="td-log"><details ${t.status === 'running' ? 'open' : ''}><summary>▸ 查看尾部日志</summary><pre>${esc(t.log_tail)}</pre></details></div>` : ''}
+          </div>`).join('')}
+      </div>`);
+    }
+
+    if (steps.length) {
+      const ico = st => st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
+      parts.push(`<div>
+        <div class="td-sec-title"><span>步骤清单</span><span class="sec-cnt">${steps.length}</span></div>
+        <div class="td-card">
+          <div class="steps-list">
+            ${steps.map(x => `<div class="step-row ${esc(x.status)}"><span class="step-ico">${ico(x.status)}</span><span>${esc(x.title)}</span></div>`).join('')}
+          </div>
+        </div>
+      </div>`);
+    }
+
+    body.innerHTML = parts.length ? parts.join('') : `<div class="td-empty">当前对话暂无后台任务或子代理</div>`;
+  }
+
+  async function loadTasks(showLoading = false) {
+    const id = state.selectedId;
+    if (!id || id.startsWith('launching-') || !state.tasksOpen) return;
+    if (showLoading) {
+      $('#tasksBody').innerHTML = `<div class="td-empty">正在刷新后台任务…</div>`;
+    }
+    try {
+      const data = await api(`api/sessions/${encodeURIComponent(id)}/tasks`);
+      if (state.selectedId === id && state.tasksOpen) renderTasksDrawer(data);
+    } catch (e) {
+      if (state.selectedId === id && state.tasksOpen) {
+        $('#tasksBody').innerHTML = `<div class="td-empty">加载失败: ${esc(e.message)}</div>`;
+      }
+    }
+  }
+
+  function scheduleTasksPoll() {
+    clearTimeout(state.tasksTimer);
+    if (!state.tasksOpen) return;
+    state.tasksTimer = setTimeout(async () => {
+      if (!state.tasksOpen) return;
+      await loadTasks(false);
+      scheduleTasksPoll();
+    }, 3000);
+  }
+
+  function openTasksDrawer() {
+    const s = currentSession();
+    if (!s || s._preparing) return;
+    closeDrawer();
+    state.tasksOpen = true;
+    $('#tasksDrawer').classList.add('open');
+    if (NARROW.matches) $('#scrim').classList.add('open');
+    loadTasks(true).then(() => scheduleTasksPoll());
+  }
+
+  function closeTasksDrawer() {
+    state.tasksOpen = false;
+    clearTimeout(state.tasksTimer);
+    $('#tasksDrawer').classList.remove('open');
+    if (!$('#rail').classList.contains('open')) $('#scrim').classList.remove('open');
+  }
+
+  $('#tasksBtn').onclick = () => state.tasksOpen ? closeTasksDrawer() : openTasksDrawer();
+  $('#closeTasksBtn').onclick = closeTasksDrawer;
+  $('#tasksRefreshBtn').onclick = () => loadTasks(false);
   $('#menuBtn').onclick = openDrawer;
-  $('#scrim').onclick = closeDrawer;
+  $('#scrim').onclick = () => { closeDrawer(); closeTasksDrawer(); };
 
   // Desktop keyboard shortcuts:
   // - Ctrl+N -> open New Session modal defaulted to personal AGY Gemini-4-Neon(medium)
@@ -3194,7 +3442,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       return;
     }
 
-    if (e.key !== 'ArrowLeft') return;
+    if (state.tasksOpen && e.key === 'Escape') {
+      e.preventDefault();
+      closeTasksDrawer();
+      return;
+    }
+
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     const ae = document.activeElement;
     const msgTa = $('#msgInput');
     const isLanding = !state.selectedId || $('#chatPane').classList.contains('hidden');
@@ -3206,6 +3460,23 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     );
     const isEmptyComposer = ae === msgTa && msgTa.value === '';
     if (!isLanding && isEditable && !isEmptyComposer) return;
+
+    if (e.key === 'ArrowRight') {
+      if (isLanding || state.tasksOpen) return;
+      const cur = currentSession();
+      if (!cur || cur._preparing) return;
+      e.preventDefault();
+      if (ae === msgTa) msgTa.blur();
+      openTasksDrawer();
+      return;
+    }
+
+    // ArrowLeft: if right tasks drawer is open, close it first; otherwise enter left sidebar picking
+    if (state.tasksOpen) {
+      e.preventDefault();
+      closeTasksDrawer();
+      return;
+    }
 
     const ids = visibleSessionIds();
     if (!ids.length) return;
@@ -3248,21 +3519,26 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   }
   function cancelDrawerDrag() {
     if (!drag) return;
-    const wasOpen = drag.isOpen;
+    const wasLeft = drag.isOpen;
+    const wasRight = drag.isRightOpen;
     drag = null;
     const rail = $('#rail');
+    const td = $('#tasksDrawer');
     const scrim = $('#scrim');
     rail.classList.remove('dragging');
+    td.classList.remove('dragging');
     scrim.classList.remove('dragging');
     rail.style.transform = '';
+    td.style.transform = '';
     scrim.style.opacity = '';
     scrim.style.display = '';
-    if (wasOpen) openDrawer();
-    else closeDrawer();
+    if (wasLeft) openDrawer();
+    else if (wasRight) openTasksDrawer();
+    else { closeDrawer(); closeTasksDrawer(); }
   }
   document.addEventListener('selectionchange', () => {
     lastSelectionChangeAt = Date.now();
-    if (drag && !drag.isOpen) cancelDrawerDrag();
+    if (drag && !drag.isOpen && !drag.isRightOpen) cancelDrawerDrag();
   });
 
   document.addEventListener('touchstart', e => {
@@ -3278,17 +3554,21 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     ) return;
     const t = e.touches[0];
     const isOpen = $('#rail').classList.contains('open');
-    if (!isOpen) {
+    const isRightOpen = $('#tasksDrawer').classList.contains('open');
+    if (!isOpen && !isRightOpen) {
       if (state.mode === 'term') return;
       if (hasActiveSelection()) return;
-      if (e.target.closest && e.target.closest('pre, .tbl-wrap, .composer, .term-bar, .attach-bar, .prompt-card, .slash-menu, .pop-menu, input, textarea, select, [contenteditable="true"]')) return;
+      if (e.target.closest && e.target.closest('pre, .tbl-wrap, .math-block, .composer, .term-bar, .attach-bar, .prompt-card, .slash-menu, .pop-menu, input, textarea, select, [contenteditable="true"]')) return;
       if (hasHorizScrollAncestor(e.target)) return;
-    } else {
-      // Let search input / top controls behave normally
-      if (e.target.closest && e.target.closest('.rail-top, .rail-ctl, .quota-card')) return;
+    } else if (isOpen) {
+      if (e.target.closest && e.target.closest('.rail-top, .rail-ctl')) return;
+    } else if (isRightOpen) {
+      if (e.target.closest && e.target.closest('.td-hdr, pre')) return;
     }
     const w = $('#rail').getBoundingClientRect().width || Math.min(window.innerWidth * 0.86, 320);
+    const rw = $('#tasksDrawer').getBoundingClientRect().width || Math.min(window.innerWidth * 0.88, 370);
     const inRail = Boolean(e.target.closest && e.target.closest('#rail'));
+    const inRight = Boolean(e.target.closest && e.target.closest('#tasksDrawer'));
     const now = performance.now();
     drag = {
       x0: t.clientX,
@@ -3300,10 +3580,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       pickAccumY: 0,
       vx: 0,
       w,
+      rw,
       isOpen,
+      isRightOpen,
       inRail,
-      locked: null, // 'open' | 'close' | 'confirm' | 'pick' | 'ignore'
-      progress: isOpen ? 1 : 0,
+      inRight,
+      locked: null, // 'open' | 'close' | 'open_right' | 'close_right' | 'confirm' | 'pick' | 'ignore'
+      progress: (isOpen || isRightOpen) ? 1 : 0,
     };
   }, { passive: true });
 
@@ -3317,8 +3600,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     if (!drag.locked) {
       if (Math.hypot(dx, dy) < 8) return;
-      if (!drag.isOpen) {
-        // Yield to text selection, selection handle dragging, or long-press-then-drag
+      if (!drag.isOpen && !drag.isRightOpen) {
         if (hasActiveSelection() || (performance.now() - drag.t0) > 260) {
           drag.locked = 'ignore';
           return;
@@ -3328,14 +3610,32 @@ button:disabled { opacity: .42; cursor: not-allowed; }
           $('#rail').classList.add('dragging');
           $('#scrim').classList.add('dragging');
           $('#scrim').style.display = 'block';
+        } else if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 0.9) {
+          const cur = currentSession();
+          if (cur && !cur._preparing) {
+            drag.locked = 'open_right';
+            $('#tasksDrawer').classList.add('dragging');
+            $('#scrim').classList.add('dragging');
+            $('#scrim').style.display = 'block';
+          } else {
+            drag.locked = 'ignore';
+            return;
+          }
+        } else {
+          drag.locked = 'ignore';
+          return;
+        }
+      } else if (drag.isRightOpen) {
+        // Right tasks drawer open: vertical swipe inside scrolls natively; right-swipe closes
+        if (dx > 0 && Math.abs(dx) > Math.abs(dy) * (drag.inRight ? 1.15 : 0.9)) {
+          drag.locked = 'close_right';
+          $('#tasksDrawer').classList.add('dragging');
+          $('#scrim').classList.add('dragging');
         } else {
           drag.locked = 'ignore';
           return;
         }
       } else if (drag.inRail) {
-        // Finger is inside the open sidebar:
-        // - Vertical swipe -> native scroll of the session list (user taps to select)
-        // - Left swipe -> slide drawer closed
         if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.15) {
           drag.locked = 'close';
           $('#rail').classList.add('dragging');
@@ -3345,10 +3645,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
           return;
         }
       } else {
-        // Finger is on the scrim outside the open sidebar:
-        // - Vertical swipe -> step-select highlighted session
-        // - Left swipe -> slide drawer closed
-        // - Right swipe -> confirm & enter highlighted session
         if (Math.abs(dy) >= Math.abs(dx) * 1.15) {
           drag.locked = 'pick';
           if (!state.pickId) {
@@ -3381,7 +3677,6 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       drag.progress = p;
       $('#rail').style.transform = `translate3d(${(p - 1) * drag.w}px, 0, 0)`;
       $('#scrim').style.opacity = String(p);
-      // Seamless single-stroke combo: once pulled past 65%, vertical drag transitions into highlight picking
       if (drag.locked === 'open' && p > 0.65 && Math.abs(stepDy) > 10 && Math.abs(stepDy) > Math.abs(t.clientX - drag.lastX + 0.1)) {
         $('#rail').classList.remove('dragging');
         $('#scrim').classList.remove('dragging');
@@ -3393,6 +3688,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         drag.locked = 'pick';
         drag.pickAccumY = 0;
       }
+    } else if (drag.locked === 'open_right' || drag.locked === 'close_right') {
+      const base = drag.isRightOpen ? drag.rw : 0;
+      const p = Math.max(0, Math.min(1, (base - dx) / drag.rw));
+      drag.progress = p;
+      $('#tasksDrawer').style.transform = `translate3d(${(1 - p) * drag.rw}px, 0, 0)`;
+      $('#scrim').style.opacity = String(p);
     } else if (drag.locked === 'pick') {
       drag.pickAccumY += stepDy;
       const STEP_PX = 38;
@@ -3413,10 +3714,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     drag = null;
     if (d.locked === 'ignore' || !d.locked) return;
     const rail = $('#rail');
+    const td = $('#tasksDrawer');
     const scrim = $('#scrim');
     rail.classList.remove('dragging');
+    td.classList.remove('dragging');
     scrim.classList.remove('dragging');
     rail.style.transform = '';
+    td.style.transform = '';
     scrim.style.opacity = '';
     scrim.style.display = '';
 
@@ -3428,6 +3732,14 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const shouldClose = d.vx < -0.18 || (d.vx < 0.25 && d.progress < 0.78);
       if (shouldClose) closeDrawer();
       else openDrawer();
+    } else if (d.locked === 'open_right') {
+      const shouldOpen = d.vx < -0.18 || (d.vx < 0.25 && d.progress > 0.22);
+      if (shouldOpen) openTasksDrawer();
+      else closeTasksDrawer();
+    } else if (d.locked === 'close_right') {
+      const shouldClose = d.vx > 0.18 || (d.vx > -0.25 && d.progress < 0.78);
+      if (shouldClose) closeTasksDrawer();
+      else openTasksDrawer();
     } else if (d.locked === 'confirm') {
       const dx = d.lastX - d.x0;
       if ((dx > 28 || d.vx > 0.22) && state.pickId) {

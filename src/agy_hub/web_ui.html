@@ -3331,7 +3331,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       if (found) selectSession(found.conv_id, hmode === 'term' ? 'term' : 'chat');
     }
 
-    setInterval(loadSessions, 4000);
+    // Non-overlapping session polling so slow responses never pile up concurrent requests
+    (function sessPollLoop() {
+      setTimeout(async () => {
+        await loadSessions();
+        sessPollLoop();
+      }, 4000);
+    })();
     setInterval(loadQuota, 30000);
     // Adaptive message polling: 1.2s when busy, 2.5s when idle
     (function pollLoop() {

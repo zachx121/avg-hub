@@ -50,8 +50,10 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CLAUDE_PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
-_CODEX_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
-_CODEX_FILE_CACHE_LOCK = threading.Lock()
+_CODEX_INDEX_CACHE: Tuple[float, Dict[str, pathlib.Path]] = (0.0, {})
+_CODEX_INDEX_LOCK = threading.Lock()
+_SESSIONS_RESP_CACHE: Dict[Tuple[bool, bool], Tuple[float, List[Dict[str, Any]]]] = {}
+_SESSIONS_RESP_LOCK = threading.Lock()
 _CLAUDE_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CLAUDE_FILE_CACHE_LOCK = threading.Lock()
 _CLAUDE_SESS_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
@@ -406,23 +408,39 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
     return messages, total, latest_ctx, latest_steps, latest_steps_ts
 
 
-def _find_codex_rollout_file(conv_id: str) -> Optional[pathlib.Path]:
-    now = time.time()
-    with _CODEX_FILE_CACHE_LOCK:
-        cached = _CODEX_FILE_CACHE.get(conv_id)
-        if cached and (now - cached[0]) < 60.0 and cached[1].is_file():
-            return cached[1]
+_CODEX_UUID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I)
 
-    sessions_dir = _hub.CODEX_HOME / "sessions"
-    if not sessions_dir.is_dir():
-        return None
-    matches = list(sessions_dir.rglob(f"*{conv_id}*.jsonl"))
-    if not matches:
-        return None
-    best = max(matches, key=lambda p: p.stat().st_mtime)
-    with _CODEX_FILE_CACHE_LOCK:
-        _CODEX_FILE_CACHE[conv_id] = (now, best)
-    return best
+
+def _find_codex_rollout_file(conv_id: str) -> Optional[pathlib.Path]:
+    global _CODEX_INDEX_CACHE
+    now = time.time()
+    with _CODEX_INDEX_LOCK:
+        ts, idx = _CODEX_INDEX_CACHE
+        if (now - ts) < 30.0 and idx:
+            hit = idx.get(conv_id)
+            if hit and hit.is_file():
+                return hit
+        if (now - ts) >= 30.0 or not idx:
+            sessions_dir = _hub.CODEX_HOME / "sessions"
+            new_idx: Dict[str, pathlib.Path] = {}
+            if sessions_dir.is_dir():
+                for p in sessions_dir.rglob("*.jsonl"):
+                    m = _CODEX_UUID_RE.search(p.name)
+                    if m:
+                        cid = m.group(1)
+                        prev = new_idx.get(cid)
+                        if prev is None:
+                            new_idx[cid] = p
+                        else:
+                            try:
+                                if p.stat().st_mtime > prev.stat().st_mtime:
+                                    new_idx[cid] = p
+                            except OSError:
+                                pass
+            _CODEX_INDEX_CACHE = (now, new_idx)
+            idx = new_idx
+        hit = idx.get(conv_id)
+        return hit if (hit and hit.is_file()) else None
 
 
 def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int, Optional[Dict[str, Any]]]:
@@ -571,6 +589,13 @@ def _invalidate_claude_cache() -> None:
     global _CLAUDE_SESS_CACHE
     with _CLAUDE_SESS_CACHE_LOCK:
         _CLAUDE_SESS_CACHE = (0.0, [])
+    with _SESSIONS_RESP_LOCK:
+        _SESSIONS_RESP_CACHE.clear()
+
+
+def _invalidate_sessions_cache() -> None:
+    with _SESSIONS_RESP_LOCK:
+        _SESSIONS_RESP_CACHE.clear()
 
 
 def _find_claude_transcript(session_id: str, cwd: str = "") -> Optional[pathlib.Path]:
@@ -880,86 +905,83 @@ def parse_claude_messages(
 
 def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
     global _CLAUDE_SESS_CACHE
-    now = time.time()
-    if not force:
-        with _CLAUDE_SESS_CACHE_LOCK:
-            if (now - _CLAUDE_SESS_CACHE[0]) < 2.5:
-                return list(_CLAUDE_SESS_CACHE[1])
-
-    claude_bin = shutil.which("claude")
-    if not claude_bin:
-        return []
-    try:
-        out = subprocess.check_output(
-            [claude_bin, "agents", "--json", "--all"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=4.0,
-        )
-        raw_items = json.loads(out)
-        if not isinstance(raw_items, list):
-            raw_items = []
-    except Exception:
-        with _CLAUDE_SESS_CACHE_LOCK:
+    with _CLAUDE_SESS_CACHE_LOCK:
+        now = time.time()
+        if not force and (now - _CLAUDE_SESS_CACHE[0]) < 3.0:
             return list(_CLAUDE_SESS_CACHE[1])
 
-    ext_meta = _hub._load_ext_meta()
-    sessions: List[Dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    for it in raw_items:
-        if not isinstance(it, dict):
-            continue
-        conv_id = str(it.get("sessionId") or it.get("id") or "").strip()
-        if not conv_id or conv_id in seen_ids:
-            continue
-        seen_ids.add(conv_id)
-        bg_id = str(it.get("id") or conv_id[:8]).strip()
-        cwd = str(it.get("cwd") or "")
-        kind = str(it.get("kind") or "background")
-        is_resident = (kind == "interactive")
-        state_str = str(it.get("state") or "")
-        status_str = str(it.get("status") or "")
-        is_alive = (not is_resident) and (bool(it.get("pid")) or state_str in ("working", "blocked"))
-        is_busy = (status_str == "busy") or (state_str == "working")
+        claude_bin = shutil.which("claude")
+        if not claude_bin:
+            return []
+        try:
+            out = subprocess.check_output(
+                [claude_bin, "agents", "--json", "--all"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=4.0,
+            )
+            raw_items = json.loads(out)
+            if not isinstance(raw_items, list):
+                raw_items = []
+        except Exception:
+            return list(_CLAUDE_SESS_CACHE[1])
 
-        uid = f"claude:{conv_id}"
-        ov = ext_meta.get(uid) if isinstance(ext_meta.get(uid), dict) else {}
-        title = str(ov.get("title") or it.get("name") or f"Claude ({bg_id})")
-        pinned = bool(ov.get("pinned", False))
-        archived = bool(ov.get("archived", False))
+        ext_meta = _hub._load_ext_meta()
+        sessions: List[Dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            conv_id = str(it.get("sessionId") or it.get("id") or "").strip()
+            if not conv_id or conv_id in seen_ids:
+                continue
+            seen_ids.add(conv_id)
+            bg_id = str(it.get("id") or conv_id[:8]).strip()
+            cwd = str(it.get("cwd") or "")
+            kind = str(it.get("kind") or "background")
+            is_resident = (kind == "interactive")
+            state_str = str(it.get("state") or "")
+            status_str = str(it.get("status") or "")
+            is_alive = (not is_resident) and (bool(it.get("pid")) or state_str in ("working", "blocked"))
+            is_busy = (status_str == "busy") or (state_str == "working")
 
-        tpath = _find_claude_transcript(conv_id, cwd)
-        snip, live_mtime = _tail_claude_snippet_and_mtime(tpath)
-        started_s = float(it.get("startedAt") or 0) / 1000.0
-        updated_at = max(started_s, live_mtime)
+            uid = f"claude:{conv_id}"
+            ov = ext_meta.get(uid) if isinstance(ext_meta.get(uid), dict) else {}
+            title = str(ov.get("title") or it.get("name") or f"Claude ({bg_id})")
+            pinned = bool(ov.get("pinned", False))
+            archived = bool(ov.get("archived", False))
 
-        sessions.append({
-            "conv_id": conv_id,
-            "short_id": bg_id[:8],
-            "claude_bg_id": bg_id,
-            "engine": "claude",
-            "title": title,
-            "summary": snip or (f"Claude {state_str or status_str}" if not is_resident else (status_str or "interactive")),
-            "status": "working" if is_alive else (state_str or status_str or "done"),
-            "claude_busy": is_busy,
-            "claude_state": state_str,
-            "pinned": pinned,
-            "archived": archived,
-            "workspace": cwd,
-            "updated_at": updated_at,
-            "model_label": "",
-            "step_count": 1,
-            "tmux_window_id": "",
-            "tmux_window_index": None,
-            "has_tmux": is_alive,
-            "is_resident": is_resident,
-            "resident_state": status_str or "interactive" if is_resident else "",
-            "inject_socket": "",
-        })
+            tpath = _find_claude_transcript(conv_id, cwd)
+            snip, live_mtime = _tail_claude_snippet_and_mtime(tpath)
+            started_s = float(it.get("startedAt") or 0) / 1000.0
+            updated_at = max(started_s, live_mtime)
 
-    with _CLAUDE_SESS_CACHE_LOCK:
-        _CLAUDE_SESS_CACHE = (now, sessions)
-    return list(sessions)
+            sessions.append({
+                "conv_id": conv_id,
+                "short_id": bg_id[:8],
+                "claude_bg_id": bg_id,
+                "engine": "claude",
+                "title": title,
+                "summary": snip or (f"Claude {state_str or status_str}" if not is_resident else (status_str or "interactive")),
+                "status": "working" if is_alive else (state_str or status_str or "done"),
+                "claude_busy": is_busy,
+                "claude_state": state_str,
+                "pinned": pinned,
+                "archived": archived,
+                "workspace": cwd,
+                "updated_at": updated_at,
+                "model_label": "",
+                "step_count": 1,
+                "tmux_window_id": "",
+                "tmux_window_index": None,
+                "has_tmux": is_alive,
+                "is_resident": is_resident,
+                "resident_state": status_str or "interactive" if is_resident else "",
+                "inject_socket": "",
+            })
+
+        _CLAUDE_SESS_CACHE = (time.time(), sessions)
+        return list(sessions)
 
 
 def _find_claude_session(conv_id: str, force: bool = False) -> Optional[Dict[str, Any]]:
@@ -1909,32 +1931,40 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         if path == "/api/sessions":
             all_ws = (qs.get("all_workspaces") or ["1"])[0] in ("1", "true", "yes")
             show_arch = (qs.get("show_archived") or ["0"])[0] in ("1", "true", "yes")
-            convs = _hub.load_conversations(server.tmux_session)
-            items: List[Dict[str, Any]] = []
-            cwd_norm = os.path.normpath(server.default_cwd)
-            for c in convs:
-                if not show_arch and c.archived and not c.resident_info:
-                    continue
-                if (
-                    not show_arch
-                    and c.step_count == 0
-                    and not c.tmux_window_id
-                    and c.status not in ("working", "STARTING", "CASCADE_RUN_STATUS_RUNNING")
-                    and not c.resident_info
-                    and not c.pinned
-                ):
-                    continue
-                if not all_ws and not c.resident_info and c.workspace:
-                    if os.path.normpath(c.workspace) != cwd_norm:
-                        continue
-                items.append(_serialize_conv(c))
-            for cs in _load_claude_sessions():
-                if not show_arch and cs.get("archived") and not cs.get("is_resident"):
-                    continue
-                if not all_ws and not cs.get("is_resident") and cs.get("workspace"):
-                    if os.path.normpath(cs["workspace"]) != cwd_norm:
-                        continue
-                items.append(cs)
+            cache_k = (all_ws, show_arch)
+            with _SESSIONS_RESP_LOCK:
+                now_s = time.time()
+                cached_resp = _SESSIONS_RESP_CACHE.get(cache_k)
+                if cached_resp and (now_s - cached_resp[0]) < 2.0:
+                    items = cached_resp[1]
+                else:
+                    convs = _hub.load_conversations(server.tmux_session)
+                    items = []
+                    cwd_norm = os.path.normpath(server.default_cwd)
+                    for c in convs:
+                        if not show_arch and c.archived and not c.resident_info:
+                            continue
+                        if (
+                            not show_arch
+                            and c.step_count == 0
+                            and not c.tmux_window_id
+                            and c.status not in ("working", "STARTING", "CASCADE_RUN_STATUS_RUNNING")
+                            and not c.resident_info
+                            and not c.pinned
+                        ):
+                            continue
+                        if not all_ws and not c.resident_info and c.workspace:
+                            if os.path.normpath(c.workspace) != cwd_norm:
+                                continue
+                        items.append(_serialize_conv(c))
+                    for cs in _load_claude_sessions():
+                        if not show_arch and cs.get("archived") and not cs.get("is_resident"):
+                            continue
+                        if not all_ws and not cs.get("is_resident") and cs.get("workspace"):
+                            if os.path.normpath(cs["workspace"]) != cwd_norm:
+                                continue
+                        items.append(cs)
+                    _SESSIONS_RESP_CACHE[cache_k] = (time.time(), items)
             self._send_json({"ok": True, "sessions": items, "count": len(items), "now": time.time()})
             return
 
@@ -2147,6 +2177,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 _hub.sync_tmux_window_name(win_id, prefix + title)
                 matched.title = title
 
+            _invalidate_sessions_cache()
             self._send_json({
                 "ok": True,
                 "bound": matched is not None,
@@ -2267,12 +2298,14 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     prefix = "cdx:" if conv.engine == "codex" else ""
                     _hub.sync_tmux_window_name(conv.tmux_window_id, prefix + new_title)
                     _hub._nudge_window_redraw(conv.tmux_window_id)
+                _invalidate_sessions_cache()
                 self._send_json({"ok": ok, "title": new_title})
                 return
 
             if action == "pin":
                 pinned = bool(body.get("pinned"))
                 ok = _hub.save_conv_pinned(conv, pinned)
+                _invalidate_sessions_cache()
                 self._send_json({"ok": ok, "pinned": pinned})
                 return
 
@@ -2288,6 +2321,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         stdout=subprocess.DEVNULL,
                     )
                     closed = (r.returncode == 0)
+                _invalidate_sessions_cache()
                 self._send_json({"ok": True, "closed": closed})
                 return
 
@@ -2300,6 +2334,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         stderr=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL,
                     )
+                _invalidate_sessions_cache()
                 self._send_json({"ok": ok, "archived": archived})
                 return
 

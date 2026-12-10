@@ -1834,13 +1834,17 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self._send_bytes(fpath.read_bytes(), ctype, cache_control="public, max-age=86400")
                 return
 
-        # Static vendor assets (xterm.js, css, addons, icons)
+        # Static vendor assets (xterm.js, katex, css, fonts, icons)
         if "/vendor/" in path:
-            fname = os.path.basename(path)
-            fpath = WEB_VENDOR_DIR / fname
-            if not fpath.is_file():
+            rel_v = path.split("/vendor/", 1)[1].lstrip("/")
+            if not rel_v or ".." in rel_v.split("/"):
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
+            fpath = (WEB_VENDOR_DIR / rel_v).resolve()
+            if not str(fpath).startswith(str(WEB_VENDOR_DIR.resolve())) or not fpath.is_file():
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
+            fname = fpath.name
             if fname.endswith(".css"):
                 ctype = "text/css; charset=utf-8"
             elif fname.endswith(".svg"):
@@ -1849,6 +1853,12 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 ctype = "image/png"
             elif fname.endswith(".ico"):
                 ctype = "image/x-icon"
+            elif fname.endswith(".woff2"):
+                ctype = "font/woff2"
+            elif fname.endswith(".woff"):
+                ctype = "font/woff"
+            elif fname.endswith(".ttf"):
+                ctype = "font/ttf"
             else:
                 ctype = "application/javascript; charset=utf-8"
             self._send_bytes(fpath.read_bytes(), ctype, cache_control="public, max-age=86400")

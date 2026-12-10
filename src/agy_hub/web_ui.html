@@ -16,6 +16,7 @@ if (!location.pathname.endsWith('/') && !location.pathname.endsWith('.html')) {
 }
 </script>
 <link rel="stylesheet" href="vendor/xterm.css">
+<link rel="stylesheet" href="vendor/katex.min.css">
 <style>
 :root {
   --bg: #ffffff;
@@ -826,6 +827,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch;
   margin: 10px 0; border-radius: 8px; border: 1px solid var(--line);
 }
+.math-block {
+  width: 100%; overflow-x: auto; overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 4px; margin: 10px 0;
+}
+.math-block .katex-display { margin: 0; }
+.md .katex { font-size: 1.03em; }
 .md table { border-collapse: collapse; width: 100%; margin: 0; font-size: 13px; }
 .md th, .md td { border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 6px 10px; text-align: left; }
 .md th:last-child, .md td:last-child { border-right: none; }
@@ -1350,6 +1358,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 <script src="vendor/xterm.js"></script>
 <script src="vendor/addon-fit.js"></script>
 <script src="vendor/addon-web-links.js"></script>
+<script src="vendor/katex.min.js"></script>
 <script>
 (() => {
   const $ = s => document.querySelector(s);
@@ -1501,11 +1510,25 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     return data;
   }
 
-  // --- Lightweight safe Markdown renderer ---
+  // --- Lightweight safe Markdown + KaTeX LaTeX renderer ---
+  function renderTex(tex, displayMode) {
+    if (window.katex && typeof window.katex.renderToString === 'function') {
+      try {
+        return window.katex.renderToString(tex.trim(), {
+          displayMode: Boolean(displayMode),
+          throwOnError: false,
+          strict: false,
+        });
+      } catch {}
+    }
+    return displayMode ? `<pre><code>${esc(tex.trim())}</code></pre>` : `<code>${esc(tex.trim())}</code>`;
+  }
+
   function renderMd(src) {
     if (!src) return '';
     const blocks = [];
     let s = String(src).replace(/\r\n/g, '\n');
+    // 1. Extract fenced code blocks first so `$` inside code is never touched
     s = s.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = blocks.length;
       const safeLang = esc(lang || 'text');
@@ -1514,20 +1537,59 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       return `\x00BLK${idx}\x00`;
     });
 
+    // 2. Extract display math blocks ($$...$$ and \[...\]) on their own lines
+    s = s.replace(/(^|\n)[ \t]*\$\$([\s\S]+?)\$\$[ \t]*(?=\n|$)/g, (m, lead, tex) => {
+      if (!tex.trim()) return m;
+      const idx = blocks.length;
+      blocks.push(`<div class="math-block">${renderTex(tex, true)}</div>`);
+      return `${lead}\x00BLK${idx}\x00`;
+    });
+    s = s.replace(/(^|\n)[ \t]*\\\[([\s\S]+?)\\\][ \t]*(?=\n|$)/g, (m, lead, tex) => {
+      if (!tex.trim()) return m;
+      const idx = blocks.length;
+      blocks.push(`<div class="math-block">${renderTex(tex, true)}</div>`);
+      return `${lead}\x00BLK${idx}\x00`;
+    });
+
     const lines = s.split('\n');
     const out = [];
     let i = 0;
     const inline = txt => {
-      let t = esc(txt);
       const codes = [];
-      t = t.replace(/`([^`\n]+)`/g, (_, c) => {
-        codes.push(`<code>${c}</code>`);
+      const maths = [];
+      let raw = String(txt ?? '');
+      // 2a. Extract inline code before math & HTML escaping
+      raw = raw.replace(/`([^`\n]+)`/g, (_, c) => {
+        codes.push(`<code>${esc(c)}</code>`);
         return `\x00IC${codes.length - 1}\x00`;
       });
+      // 2b. Extract inline $$...$$ and \(...\) math
+      raw = raw.replace(/\$\$([^$\n]+?)\$\$/g, (m, tex) => {
+        if (!tex.trim()) return m;
+        maths.push(renderTex(tex, false));
+        return `\x00MT${maths.length - 1}\x00`;
+      });
+      raw = raw.replace(/\\\((.+?)\\\)/g, (m, tex) => {
+        if (!tex.trim()) return m;
+        maths.push(renderTex(tex, false));
+        return `\x00MT${maths.length - 1}\x00`;
+      });
+      // 2c. Currency-safe inline $...$:
+      // - Opening $ not preceded by \ / $ / digit, and not followed by space
+      // - Closing $ not preceded by \ / space, and not followed by digit
+      // - Body must not be purely numeric/currency (e.g. $10 or $10.50)
+      raw = raw.replace(/(^|[^\\$\d])\$(?!\s)((?:\\\$|[^$\n])+?)(?<!\s)(?<!\\)\$(?!\d)/g, (m, pre, tex) => {
+        if (/^\d[\d,.\s]*$/.test(tex.trim())) return m;
+        maths.push(renderTex(tex, false));
+        return `${pre}\x00MT${maths.length - 1}\x00`;
+      });
+
+      let t = esc(raw);
       t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
       t = t.replace(/\[([^\]]+)\]\((file:\/\/[^\s)]+)\)/g, '<code>$1</code>');
       t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
       t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+      t = t.replace(/\x00MT(\d+)\x00/g, (_, k) => maths[+k]);
       t = t.replace(/\x00IC(\d+)\x00/g, (_, k) => codes[+k]);
       return t;
     };

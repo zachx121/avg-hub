@@ -1666,19 +1666,26 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
                     latest_action = _hub.sanitize_one_line(content)[:100]
 
             elif stype == "GENERIC":
-                # Task cancelled via manage_task
-                for m_can in re.finditer(r'Task\s+"([^"]+)"\s+(?:cancelled|canceled|stopped|killed)', content, re.I):
-                    c_tid = m_can.group(1).split("/")[-1]
-                    if c_tid in tasks_map:
-                        tasks_map[c_tid]["status"] = "done"
+                body_after_hdr = re.sub(r"^(?:(?:Created|Completed) At:[^\n]*\n)+", "", content)
+                is_cmd_output = body_after_hdr.startswith("Command exited with code") or body_after_hdr.startswith("Command output:")
 
-                # Background task spawn
-                m_bg = re.search(r"background task with task id:\s*([^\s\n]+)", content)
+                # Task cancelled via manage_task (ignore arbitrary command output)
+                if not is_cmd_output:
+                    for m_can in re.finditer(r'Task\s+"([^"]+)"\s+(?:cancelled|canceled|stopped|killed)', body_after_hdr, re.I):
+                        c_tid = m_can.group(1).split("/")[-1]
+                        if c_tid in tasks_map:
+                            tasks_map[c_tid]["status"] = "done"
+
+                # Background task spawn (must be actual tool result, not grep/log output)
+                m_bg = None if is_cmd_output else re.match(
+                    r"(?:[^\n]*\n){0,3}[^\n]*background task with task id:\s*([^\s\n]+)",
+                    body_after_hdr,
+                )
                 if m_bg:
                     full_tid = m_bg.group(1).strip()
                     short_tid = full_tid.split("/")[-1]
                     title = ""
-                    m_desc = re.search(r"Task Description:\s*(.+)", content)
+                    m_desc = re.search(r"Task Description:\s*(.+)", body_after_hdr)
                     if m_desc:
                         title = m_desc.group(1).strip()[:100]
                     if not title:
@@ -1701,9 +1708,9 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
                         "size": 0,
                         "log_tail": "",
                     }
-                # Subagent creation result
-                if include_subagents and "Created the following subagent:" in content:
-                    m_cid = re.search(r'"conversationId"\s*:\s*"([^"]+)"', content)
+                # Subagent creation result (must start with exact tool result header, never command/file output)
+                if include_subagents and body_after_hdr.startswith("Created the following subagent:"):
+                    m_cid = re.search(r'"conversationId"\s*:\s*"([^"]+)"', body_after_hdr)
                     if m_cid:
                         sub_id = m_cid.group(1).strip()
                         role, pr = pending_sub_calls.pop(0) if pending_sub_calls else ("Subagent", "")

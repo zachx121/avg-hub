@@ -1721,6 +1721,7 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
                         subagents_map[snd]["status"] = "done"
 
     # Enrich tasks with live log files
+    now_ts = time.time()
     if tasks_dir.is_dir():
         for lp in sorted(tasks_dir.glob("task-*.log"), key=lambda x: x.stat().st_mtime, reverse=True)[:20]:
             tid = lp.stem
@@ -1744,6 +1745,9 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
             else:
                 rec["updated_at"] = float(st.st_mtime)
                 rec["size"] = int(st.st_size)
+                # If a task log hasn't written anything for >10 min and its finish event was compacted away, treat as done
+                if rec["status"] == "running" and (now_ts - float(st.st_mtime)) > 600.0:
+                    rec["status"] = "done"
             rec["log_tail"] = _read_tail_text(lp, max_bytes=12288, max_lines=32)
 
     # Enrich subagents with their own live transcript & nested background tasks (1 level deep)

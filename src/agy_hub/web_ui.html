@@ -2066,6 +2066,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       $('#chatPane').classList.add('hidden');
       $('#chatPane').classList.remove('preparing-stage');
       $('#termPane').classList.add('hidden');
+      $('#tasksBody').innerHTML = `<div class="td-empty">请先选择一个对话</div>`;
+      if (state.tasksOpen) closeTasksDrawer();
       return;
     }
     if (s._preparing) {
@@ -3413,7 +3415,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         const sc = $('#chatScroll');
         if (sc && !$('#chatPane').classList.contains('hidden')) {
           e.preventDefault();
-          const delta = k === 'u' ? -120 : 120;
+          const delta = k === 'u' ? -240 : 240;
           sc.scrollBy({ top: delta, behavior: e.repeat ? 'auto' : 'smooth' });
         }
         return;

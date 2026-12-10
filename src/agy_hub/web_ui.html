@@ -282,18 +282,26 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
 .sec-hdr {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 8px 4px;
-  font-size: 11px; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .04em; color: var(--ink3);
+  padding: 12px 8px 5px;
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 11.5px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: .04em; color: var(--ink2);
 }
-.sec-hdr:first-child { padding-top: 2px; }
+.sec-hdr:first-child { padding-top: 4px; margin-top: 0; border-top: none; }
 .sec-hdr.collapsible {
   cursor: pointer; border-radius: 6px; user-select: none;
   padding: 8px 8px 6px;
 }
-.sec-hdr.collapsible:hover { background: var(--hover); color: var(--ink2); }
+.sec-hdr.collapsible:hover { background: var(--hover); color: var(--ink); }
 .sec-hdr-r { display: inline-flex; align-items: center; gap: 5px; }
-.sec-chev { display: inline-block; transition: transform .15s; font-size: 10px; }
+.sec-cnt {
+  font-size: 10.5px; font-weight: 600;
+  padding: 0 6px; height: 17px; line-height: 17px;
+  border-radius: 99px; background: var(--surface2); color: var(--ink2);
+  font-variant-numeric: tabular-nums;
+}
+.sec-chev { display: inline-block; transition: transform .15s; font-size: 10px; color: var(--ink3); }
 .sec-hdr.open .sec-chev { transform: rotate(90deg); }
 
 .sess-item {
@@ -1407,6 +1415,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     mode: 'chat',
     engineFilter: 'all',
     allWorkspaces: localStorage.getItem('agyhub.allWs') !== '0',
+    messengerOpen: false,
     completedOpen: false,
     pickId: null,
     kbPicking: false,
@@ -1696,7 +1705,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       s.conv_id.startsWith('pending-')
     );
     const byRecent = (a, b) => (b.updated_at || 0) - (a.updated_at || 0);
-    const pinned = list.filter(s => s.pinned).sort(byRecent);
+    const messengers = list.filter(s => s.is_resident).sort(byRecent);
+    const pinned = list.filter(s => !s.is_resident && s.pinned).sort(byRecent);
     const preparingItems = state.launchingSessions
       .filter(p => state.engineFilter === 'all' || p.engine === state.engineFilter)
       .map(p => ({
@@ -1712,8 +1722,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         updated_at: p.updated_at,
         _preparing: true,
       }));
-    const working = [...preparingItems, ...list.filter(s => !s.pinned && isWorking(s)).sort(byRecent)];
-    const completed = list.filter(s => !s.pinned && !isWorking(s)).sort(byRecent);
+    const working = [...preparingItems, ...list.filter(s => !s.is_resident && !s.pinned && isWorking(s)).sort(byRecent)];
+    const completed = list.filter(s => !s.is_resident && !s.pinned && !isWorking(s)).sort(byRecent);
 
     const renderItems = arr => arr.map(s => {
       if (s._preparing) {
@@ -1769,21 +1779,26 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         </div>`;
     }).join('');
 
-    const renderGroup = (label, arr, collapsible = false, isOpen = true, alwaysShow = false) => {
+    const renderGroup = (label, arr, toggleKey = '', isOpen = true, alwaysShow = false) => {
       if (!arr.length && !alwaysShow) return '';
-      if (!collapsible) {
+      if (!toggleKey) {
         const body = arr.length
           ? renderItems(arr)
           : `<div style="padding:6px 10px 8px;font-size:11.5px;color:var(--ink3)">暂无运行中的对话</div>`;
-        return `<div class="sec-hdr"><span>${label}</span><span>${arr.length}</span></div>` + body;
+        return `<div class="sec-hdr"><span>${label}</span><span class="sec-cnt">${arr.length}</span></div>` + body;
       }
-      return `<div class="sec-hdr collapsible${isOpen ? ' open' : ''}" data-sec-toggle="completed">` +
-        `<span>${label}</span><span class="sec-hdr-r"><span>${arr.length}</span><span class="sec-chev">▸</span></span></div>` +
+      return `<div class="sec-hdr collapsible${isOpen ? ' open' : ''}" data-sec-toggle="${toggleKey}">` +
+        `<span>${label}</span><span class="sec-hdr-r"><span class="sec-cnt">${arr.length}</span><span class="sec-chev">▸</span></span></div>` +
         (isOpen ? renderItems(arr) : '');
     };
 
+    const showMessenger = state.messengerOpen || Boolean(q);
     const showCompleted = state.completedOpen || Boolean(q);
-    const html = renderGroup('Pinned', pinned) + renderGroup('Working', working, false, true, !q) + renderGroup('Completed', completed, true, showCompleted);
+    const html =
+      renderGroup('Messenger', messengers, 'messenger', showMessenger) +
+      renderGroup('Pinned', pinned) +
+      renderGroup('Working', working, '', true, !q) +
+      renderGroup('Completed', completed, 'completed', showCompleted);
     $('#sessList').innerHTML = html || `<div style="padding:24px 12px;text-align:center;font-size:12.5px;color:var(--ink3)">没有匹配的对话</div>`;
   }
 
@@ -2843,9 +2858,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#hdrTitle').onclick = () => { const s = currentSession(); if (s) promptRename(s); };
 
   $('#sessList').addEventListener('click', async e => {
-    const secToggle = e.target.closest('[data-sec-toggle="completed"]');
+    const secToggle = e.target.closest('[data-sec-toggle]');
     if (secToggle) {
-      state.completedOpen = !state.completedOpen;
+      const k = secToggle.dataset.secToggle;
+      if (k === 'completed') state.completedOpen = !state.completedOpen;
+      else if (k === 'messenger') state.messengerOpen = !state.messengerOpen;
       renderSessions();
       return;
     }

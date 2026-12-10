@@ -2676,8 +2676,9 @@ def _deliver_claude_bg_message(bg_id: str, text: str) -> Tuple[bool, str]:
                     os.read(master_fd, 8192)
                 except OSError:
                     break
-        payload = b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~\r"
-        os.write(master_fd, payload)
+        os.write(master_fd, b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~")
+        time.sleep(0.22)
+        os.write(master_fd, b"\r")
         time.sleep(0.45)
         return True, ""
     except Exception as e:
@@ -2943,18 +2944,36 @@ def cmd_send(argv: List[str]) -> None:
     sessions = list_communicable_sessions(args.session)
     target, err, candidates = _resolve_send_target(args.target, sessions)
 
-    # Resolve sender info from ANTIGRAVITY_CONVERSATION_ID or --from
-    sender_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    # Resolve sender info from AGY / Codex / Claude env vars, TMUX_PANE fallback, or --from
+    sender_id = (
+        os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+        or os.environ.get("CODEX_THREAD_ID", "").strip()
+        or os.environ.get("CLAUDE_SESSION_ID", "").strip()
+    )
+    if not sender_id and os.environ.get("TMUX_PANE"):
+        try:
+            uid_val = subprocess.check_output(
+                ["tmux", "display-message", "-p", "-t", os.environ["TMUX_PANE"], "#{@agy_conv_id}"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=1.5,
+            ).strip()
+            if ":" in uid_val:
+                sender_id = uid_val.split(":", 1)[1].strip()
+            elif uid_val:
+                sender_id = uid_val
+        except Exception:
+            pass
     sender_short = sender_id[:8] if sender_id else ""
     sender_title = args.sender_override or ""
     if not sender_title and sender_id:
-        ann = read_annotation(sender_id)
-        sender_title = str(ann.get("title") or "").strip()
+        for s in sessions:
+            if s["conversation_id"] == sender_id or s["conversation_id"].startswith(sender_id):
+                sender_title = s["title"]
+                break
         if not sender_title:
-            for s in sessions:
-                if s["conversation_id"] == sender_id:
-                    sender_title = s["title"]
-                    break
+            ann = read_annotation(sender_id)
+            sender_title = str(ann.get("title") or "").strip()
     if not sender_title:
         sender_title = sender_short or "external"
 

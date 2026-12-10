@@ -991,7 +991,13 @@ def _find_claude_session(conv_id: str, force: bool = False) -> Optional[Dict[str
     return None
 
 
-def _claude_attach_send_bytes(bg_id: str, payload: bytes, wait_before: float = 0.65, wait_after: float = 0.4) -> Tuple[bool, str]:
+def _claude_attach_send_bytes(
+    bg_id: str,
+    payload: bytes,
+    wait_before: float = 0.65,
+    wait_after: float = 0.4,
+    trailing_enter: bool = False,
+) -> Tuple[bool, str]:
     """Briefly attach to a running `claude agents` background session PTY, send bytes, and detach cleanly."""
     claude_bin = shutil.which("claude")
     if not claude_bin:
@@ -1026,6 +1032,9 @@ def _claude_attach_send_bytes(bg_id: str, payload: bytes, wait_before: float = 0
                 except OSError:
                     break
         os.write(master_fd, payload)
+        if trailing_enter:
+            time.sleep(0.22)
+            os.write(master_fd, b"\r")
         time.sleep(wait_after)
         return True, ""
     except Exception as e:
@@ -1078,10 +1087,10 @@ def _send_to_claude(csess: Dict[str, Any], message: str) -> Tuple[bool, Dict[str
     # Alive background session -> briefly attach PTY and send bracketed paste (or literal for slash/bang) + Enter
     bg_id = csess["claude_bg_id"]
     if "\n" not in text and (text.startswith("/") or text.startswith("!")):
-        payload = text.encode("utf-8") + b"\r"
+        payload = text.encode("utf-8")
     else:
-        payload = b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~\r"
-    ok, err = _claude_attach_send_bytes(bg_id, payload)
+        payload = b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~"
+    ok, err = _claude_attach_send_bytes(bg_id, payload, trailing_enter=True)
     _invalidate_claude_cache()
     if ok:
         return True, {"ok": True, "mode": "claude-attach-pty"}

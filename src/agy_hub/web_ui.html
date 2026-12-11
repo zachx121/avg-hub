@@ -4137,10 +4137,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const next = window.prompt('重命名对话', s.title);
     if (next === null || !next.trim() || next.trim() === s.title) return;
     try {
-      await api(`api/sessions/${encodeURIComponent(s.conv_id)}/rename`, {
+      const res = await api(`api/sessions/${encodeURIComponent(s.conv_id)}/rename`, {
         method: 'POST', body: JSON.stringify({ title: next.trim() }),
       });
-      toast('已重命名');
+      toast(res.synced_native === false ? '已更新显示名（对话正忙，原生名称暂未同步）' : '已重命名并同步后台');
       loadSessions();
     } catch (e) { toast(e.message, true); }
   }

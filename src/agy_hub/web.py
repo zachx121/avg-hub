@@ -24,6 +24,7 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -1209,6 +1210,110 @@ def _pick_latest_steps(
     if hub_steps:
         return hub_steps, hub_ts
     return native_steps, native_ts
+
+
+def _read_claude_custom_title(path: Optional[pathlib.Path]) -> str:
+    if not path or not path.is_file():
+        return ""
+    try:
+        st = path.stat()
+        read_size = min(st.st_size, 32768)
+        with open(path, "rb") as f:
+            if st.st_size > read_size:
+                f.seek(st.st_size - read_size)
+            chunk = f.read(read_size).decode("utf-8", errors="replace")
+        for ln in reversed(chunk.splitlines()):
+            if '"custom-title"' not in ln:
+                continue
+            try:
+                obj = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and obj.get("type") == "custom-title":
+                return str(obj.get("customTitle") or "").strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _sync_claude_native_rename(csess: Dict[str, Any], new_title: str) -> Tuple[bool, str]:
+    """Sync rename to Claude Code natively: prefer live `/rename` + verify, fallback to JSONL append when offline."""
+    conv_id = str(csess.get("conv_id") or "")
+    tp = _find_claude_transcript(conv_id, csess.get("workspace", ""))
+    if csess.get("has_tmux") and not csess.get("is_resident") and csess.get("claude_bg_id"):
+        if not _inspect_claude_fg_busy(csess["claude_bg_id"]):
+            ok_send, _ = _send_to_claude(csess, f"/rename {new_title}")
+            if ok_send:
+                deadline = time.time() + 3.2
+                while time.time() < deadline:
+                    if _read_claude_custom_title(tp) == new_title:
+                        return True, "claude_rename"
+                    time.sleep(0.25)
+                if _read_claude_custom_title(tp) == new_title:
+                    return True, "claude_rename"
+        return False, "claude_busy_or_timeout"
+    if tp and tp.is_file():
+        try:
+            rec = json.dumps({"type": "custom-title", "customTitle": new_title, "sessionId": conv_id}, ensure_ascii=False)
+            with open(tp, "a", encoding="utf-8") as f:
+                f.write("\n" + rec + "\n")
+            if _read_claude_custom_title(tp) == new_title:
+                return True, "claude_jsonl"
+        except OSError:
+            pass
+    return False, "claude_no_transcript"
+
+
+def _find_codex_state_db() -> Optional[pathlib.Path]:
+    codex_dir = pathlib.Path.home() / ".codex"
+    if not codex_dir.is_dir():
+        return None
+    dbs = sorted(codex_dir.glob("state_*.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return dbs[0] if dbs else None
+
+
+def _read_codex_db_name(db_path: Optional[pathlib.Path], conv_id: str) -> Optional[str]:
+    if not db_path or not db_path.is_file() or not conv_id:
+        return None
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        try:
+            row = con.execute("SELECT name FROM threads WHERE id = ?", (conv_id,)).fetchone()
+            return str(row[0] or "").strip() if row else None
+        finally:
+            con.close()
+    except Exception:
+        return None
+
+
+def _sync_codex_native_rename(conv: _hub.Conversation, new_title: str, tmux_session: str) -> Tuple[bool, str]:
+    """Sync rename to Codex natively: prefer live tmux `/rename` + verify in state DB, fallback to SQLite update."""
+    db_path = _find_codex_state_db()
+    if conv.tmux_window_id and not conv.resident_info:
+        pending_prompt, activity = _inspect_pane_state(conv.tmux_window_id)
+        if not pending_prompt and not activity.get("busy"):
+            ok_send, _ = _send_to_conv(conv, f"/rename {new_title}", tmux_session)
+            if ok_send and db_path:
+                deadline = time.time() + 3.2
+                while time.time() < deadline:
+                    if _read_codex_db_name(db_path, conv.conv_id) == new_title:
+                        return True, "codex_rename"
+                    time.sleep(0.25)
+                if _read_codex_db_name(db_path, conv.conv_id) == new_title:
+                    return True, "codex_rename"
+    if db_path and db_path.is_file():
+        try:
+            con = sqlite3.connect(str(db_path), timeout=3.0)
+            try:
+                cur = con.execute("UPDATE threads SET name = ? WHERE id = ?", (new_title, conv.conv_id))
+                con.commit()
+                if cur.rowcount > 0:
+                    return True, "codex_sqlite"
+            finally:
+                con.close()
+        except Exception:
+            pass
+    return False, "codex_sync_failed"
 
 
 def _inspect_claude_fg_busy(bg_id: str) -> bool:
@@ -3044,9 +3149,10 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     if not new_title:
                         self._send_json({"ok": False, "error": "empty_title"}, status=400)
                         return
+                    synced_native, via = _sync_claude_native_rename(csess, new_title)
                     ok = _hub._save_ext_meta_field(uid, "title", new_title)
                     _invalidate_claude_cache()
-                    self._send_json({"ok": ok, "title": new_title})
+                    self._send_json({"ok": ok, "title": new_title, "synced_native": synced_native, "via": via})
                     return
                 if action == "pin":
                     pinned = bool(body.get("pinned"))
@@ -3135,13 +3241,17 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 if not new_title:
                     self._send_json({"ok": False, "error": "empty_title"}, status=400)
                     return
+                synced_native = True
+                via = "agy_annotation"
+                if conv.engine == "codex":
+                    synced_native, via = _sync_codex_native_rename(conv, new_title, server.tmux_session)
                 ok = _hub.save_conv_title(conv, new_title)
                 if ok and conv.tmux_window_id:
                     prefix = "cdx:" if conv.engine == "codex" else ""
                     _hub.sync_tmux_window_name(conv.tmux_window_id, prefix + new_title)
                     _hub._nudge_window_redraw(conv.tmux_window_id)
                 _invalidate_sessions_cache()
-                self._send_json({"ok": ok, "title": new_title})
+                self._send_json({"ok": ok, "title": new_title, "synced_native": synced_native, "via": via})
                 return
 
             if action == "pin":

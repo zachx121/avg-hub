@@ -65,7 +65,7 @@ _AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Option
 _AGY_MSG_CACHE_LOCK = threading.Lock()
 _CLAUDE_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _CLAUDE_MSG_CACHE_LOCK = threading.Lock()
-_SNIPPET_CACHE: Dict[str, Tuple[int, int, str, Optional[float]]] = {}
+_SNIPPET_CACHE: Dict[str, Tuple[int, int, str, Optional[float], float]] = {}
 _SNIPPET_CACHE_LOCK = threading.Lock()
 
 
@@ -287,7 +287,7 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
     with _SNIPPET_CACHE_LOCK:
         if len(_SNIPPET_CACHE) > 256:
             _SNIPPET_CACHE.clear()
-        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet, ctx_pct)
+        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet, ctx_pct, mtime)
     return ("" if conv.resident_info else snippet), mtime, ctx_pct
 
 
@@ -811,11 +811,12 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
         with _SNIPPET_CACHE_LOCK:
             cached = _SNIPPET_CACHE.get(key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-                return cached[2], mtime, cached[3]
+                return cached[2], cached[4], cached[3]
         snippet = ""
         fallback_snippet = ""
         ctx_pct: Optional[float] = None
         post_compact_tok: Optional[int] = None
+        last_event_ts: float = 0.0
         spawned_by = _hub.get_spawned_by(path.stem)
         for chunk_size in (262144, 1048576, 4194304):
             read_size = min(st.st_size, chunk_size)
@@ -827,6 +828,15 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
             if st.st_size > read_size and lines:
                 lines = lines[1:]
             for ln in reversed(lines):
+                if last_event_ts == 0.0 and '"timestamp"' in ln:
+                    try:
+                        obj = json.loads(ln)
+                        if isinstance(obj, dict) and obj.get("type") in ("user", "assistant", "system", "attachment"):
+                            ts_val = _statusline.parse_iso_timestamp(str(obj.get("timestamp") or ""))
+                            if ts_val:
+                                last_event_ts = float(ts_val)
+                    except json.JSONDecodeError:
+                        pass
                 if ctx_pct is None and post_compact_tok is None and '"compact_boundary"' in ln:
                     try:
                         obj = json.loads(ln)
@@ -887,9 +897,9 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
                                     fallback_snippet = _hub.sanitize_one_line(txt)[:120]
                             else:
                                 snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
-                if snippet and ctx_pct is not None:
+                if snippet and ctx_pct is not None and last_event_ts > 0.0:
                     break
-            if (snippet and ctx_pct is not None) or read_size >= st.st_size:
+            if (snippet and ctx_pct is not None and last_event_ts > 0.0) or read_size >= st.st_size:
                 break
         if not snippet and fallback_snippet:
             snippet = fallback_snippet
@@ -899,11 +909,12 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
                 ctx_pct = float(ci["used_pct"])
     except OSError:
         return "", 0.0, None
+    effective_mtime = last_event_ts if last_event_ts > 0.0 else mtime
     with _SNIPPET_CACHE_LOCK:
         if len(_SNIPPET_CACHE) > 256:
             _SNIPPET_CACHE.clear()
-        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet, ctx_pct)
-    return snippet, mtime, ctx_pct
+        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet, ctx_pct, effective_mtime)
+    return snippet, effective_mtime, ctx_pct
 
 
 def _infer_claude_context_window(model: str) -> int:
@@ -927,7 +938,7 @@ def parse_claude_messages(
         with _CLAUDE_MSG_CACHE_LOCK:
             cached = _CLAUDE_MSG_CACHE.get(cache_key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == limit:
-                disk_steps, disk_steps_ts = _load_claude_tasklist(session_id)
+                disk_steps, disk_steps_ts = _load_claude_tasklist(conv_id)
                 if disk_steps:
                     return cached[3], cached[4], cached[5], disk_steps, disk_steps_ts
                 return cached[3], cached[4], cached[5], cached[6], cached[7]
@@ -1101,7 +1112,7 @@ def parse_claude_messages(
         if len(_CLAUDE_MSG_CACHE) > 32:
             _CLAUDE_MSG_CACHE.clear()
         _CLAUDE_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total, latest_ctx, latest_steps, latest_steps_ts)
-    disk_steps, disk_steps_ts = _load_claude_tasklist(session_id)
+    disk_steps, disk_steps_ts = _load_claude_tasklist(conv_id)
     if disk_steps:
         return messages, total, latest_ctx, disk_steps, disk_steps_ts
     return messages, total, latest_ctx, latest_steps, latest_steps_ts

@@ -50,6 +50,7 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 CLAUDE_PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
+CLAUDE_TASKS_DIR = pathlib.Path.home() / ".claude" / "tasks"
 _CODEX_INDEX_CACHE: Tuple[float, Dict[str, pathlib.Path]] = (0.0, {})
 _CODEX_INDEX_LOCK = threading.Lock()
 _SESSIONS_RESP_CACHE: Dict[Tuple[bool, bool], Tuple[float, List[Dict[str, Any]]]] = {}
@@ -457,24 +458,11 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
             if isinstance(raw_tcs, list):
                 for tc in raw_tcs:
                     if isinstance(tc, dict) and tc.get("name") == "update_steps":
-                        args = tc.get("args") or tc.get("arguments")
-                        if isinstance(args, str):
-                            try:
-                                args = json.loads(args)
-                            except Exception:
-                                args = None
-                        if isinstance(args, dict) and isinstance(args.get("steps"), list):
-                            parsed_steps: List[Dict[str, str]] = []
-                            for st_item in args["steps"]:
-                                if isinstance(st_item, dict) and st_item.get("title"):
-                                    parsed_steps.append({
-                                        "title": str(st_item.get("title")),
-                                        "status": str(st_item.get("status") or "pending"),
-                                    })
-                            if parsed_steps:
-                                latest_steps = parsed_steps
-                                parsed_ts = _statusline.parse_iso_timestamp(ts) if ts else None
-                                latest_steps_ts = float(parsed_ts or 0.0)
+                        parsed_steps = _parse_agy_steps_arg(tc.get("args") or tc.get("arguments"))
+                        if parsed_steps:
+                            latest_steps = parsed_steps
+                            parsed_ts = _statusline.parse_iso_timestamp(ts) if ts else None
+                            latest_steps_ts = float(parsed_ts or 0.0)
                     tools.append(_summarize_tool_call(tc))
             if not resp_text and not thinking and not tools:
                 continue
@@ -939,6 +927,9 @@ def parse_claude_messages(
         with _CLAUDE_MSG_CACHE_LOCK:
             cached = _CLAUDE_MSG_CACHE.get(cache_key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == limit:
+                disk_steps, disk_steps_ts = _load_claude_tasklist(session_id)
+                if disk_steps:
+                    return cached[3], cached[4], cached[5], disk_steps, disk_steps_ts
                 return cached[3], cached[4], cached[5], cached[6], cached[7]
     except OSError:
         return [], 0, None, [], 0.0
@@ -1110,7 +1101,91 @@ def parse_claude_messages(
         if len(_CLAUDE_MSG_CACHE) > 32:
             _CLAUDE_MSG_CACHE.clear()
         _CLAUDE_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total, latest_ctx, latest_steps, latest_steps_ts)
+    disk_steps, disk_steps_ts = _load_claude_tasklist(session_id)
+    if disk_steps:
+        return messages, total, latest_ctx, disk_steps, disk_steps_ts
     return messages, total, latest_ctx, latest_steps, latest_steps_ts
+
+
+def _parse_agy_steps_arg(raw_args: Any) -> List[Dict[str, Any]]:
+    """Parse AGY update_steps args where args or args['steps'] may be JSON-encoded strings."""
+    args = raw_args
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except Exception:
+            return []
+    if not isinstance(args, dict):
+        return []
+    raw_steps = args.get("steps")
+    if isinstance(raw_steps, str):
+        try:
+            raw_steps = json.loads(raw_steps)
+        except Exception:
+            return []
+    if not isinstance(raw_steps, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for st_item in raw_steps:
+        if isinstance(st_item, dict) and st_item.get("title"):
+            out.append({
+                "title": str(st_item.get("title")),
+                "status": str(st_item.get("status") or "pending"),
+            })
+    return out
+
+
+def _load_claude_tasklist(conv_id: str) -> Tuple[List[Dict[str, Any]], float]:
+    """Read native Claude Code TaskCreate/TaskUpdate files in ~/.claude/tasks/<conv_id>/*.json."""
+    tdir = CLAUDE_TASKS_DIR / conv_id
+    if not conv_id or not tdir.is_dir():
+        return [], 0.0
+    items: List[Tuple[int, str, Dict[str, Any]]] = []
+    latest_mtime = 0.0
+    try:
+        entries = list(tdir.iterdir())
+    except OSError:
+        return [], 0.0
+    for fp in entries:
+        if not fp.is_file() or fp.suffix != ".json":
+            continue
+        try:
+            st = fp.stat()
+            if st.st_mtime > latest_mtime:
+                latest_mtime = float(st.st_mtime)
+            obj = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        raw_status = str(obj.get("status") or "pending").strip().lower()
+        if raw_status == "deleted":
+            continue
+        title = str(obj.get("subject") or obj.get("title") or "").strip()
+        if not title:
+            continue
+        mapped_status = "done" if raw_status in ("completed", "done") else raw_status
+        tid = str(obj.get("id") or fp.stem).strip()
+        try:
+            num_id = int(tid)
+        except ValueError:
+            num_id = 10**9
+        desc = str(obj.get("description") or "").strip()
+        if len(desc) > 220:
+            desc = desc[:219] + "…"
+        rec: Dict[str, Any] = {
+            "id": tid,
+            "title": title,
+            "status": mapped_status,
+        }
+        if desc:
+            rec["description"] = desc
+        blocked_by = [str(x) for x in (obj.get("blockedBy") or []) if str(x).strip()]
+        if blocked_by:
+            rec["blocked_by"] = blocked_by
+        items.append((num_id, tid, rec))
+    items.sort(key=lambda x: (x[0], x[1]))
+    return [x[2] for x in items], latest_mtime
 
 
 def _inspect_claude_fg_busy(bg_id: str) -> bool:
@@ -1856,12 +1931,8 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
                                 args = {}
                         if not isinstance(args, dict):
                             args = {}
-                        if tname == "update_steps" and isinstance(args.get("steps"), list):
-                            parsed = [
-                                {"title": str(x.get("title")), "status": str(x.get("status") or "pending")}
-                                for x in args["steps"]
-                                if isinstance(x, dict) and x.get("title")
-                            ]
+                        if tname == "update_steps":
+                            parsed = _parse_agy_steps_arg(args)
                             if parsed:
                                 latest_steps = parsed
                         elif tname == "invoke_subagent":
@@ -2131,7 +2202,9 @@ def _collect_claude_tasks(conv_id: str, cwd: str) -> Dict[str, Any]:
                 "tasks": [],
             })
 
-    _, _, _, steps_list, _ = parse_claude_messages(conv_id, cwd=cwd, limit=10)
+    steps_list, _ = _load_claude_tasklist(conv_id)
+    if not steps_list:
+        _, _, _, steps_list, _ = parse_claude_messages(conv_id, cwd=cwd, limit=10)
     running_count = sum(1 for t in tasks_list if t["status"] == "running") + sum(
         1 for s in subagents_list if s["status"] == "running"
     )

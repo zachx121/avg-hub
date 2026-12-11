@@ -1401,6 +1401,65 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   display: flex; align-items: center; justify-content: space-between;
   margin-bottom: 6px;
 }
+.td-task-list {
+  display: flex; flex-direction: column; gap: 7px;
+}
+.td-task-item {
+  display: flex; align-items: flex-start; gap: 8px;
+  font-size: 12.5px; line-height: 1.45; color: var(--ink2);
+}
+.td-task-item.done { color: var(--ink3); }
+.td-task-item.in_progress { color: var(--ink); font-weight: 560; }
+.td-task-item.failed { color: var(--err); }
+.td-task-ico {
+  width: 15px; text-align: center; flex-shrink: 0;
+  font-size: 12px; line-height: 1.45;
+}
+.td-task-item.done .td-task-ico { color: var(--ok); }
+.td-task-item.in_progress .td-task-ico { color: var(--acc); }
+.td-task-item.failed .td-task-ico { color: var(--err); }
+.td-task-main { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+.td-task-id {
+  font-family: var(--mono); font-size: 10.5px; color: var(--ink3);
+  margin-right: 4px;
+}
+.td-task-desc {
+  margin-top: 2px; font-size: 11px; font-weight: 400; color: var(--ink3);
+  line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden;
+}
+.td-task-empty {
+  font-size: 12px; color: var(--ink3); padding: 10px 11px;
+  background: var(--surface); border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+.td-bg-sec {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.td-bg-sum {
+  list-style: none; cursor: pointer; user-select: none;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 2px; border-radius: 6px;
+  font-size: 11px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: .04em; color: var(--ink2);
+}
+.td-bg-sum::-webkit-details-marker { display: none; }
+.td-bg-sum:hover { color: var(--ink); }
+.td-bg-sum-l { display: inline-flex; align-items: center; gap: 6px; }
+.td-bg-sum-r { display: inline-flex; align-items: center; gap: 6px; }
+.td-bg-chev {
+  font-size: 10px; color: var(--ink3);
+  transition: transform .16s ease; display: inline-block;
+}
+.td-bg-sec[open] > .td-bg-sum .td-bg-chev { transform: rotate(90deg); }
+.td-bg-body {
+  margin-top: 8px; display: flex; flex-direction: column; gap: 10px;
+}
+.td-sub-label {
+  font-size: 10.5px; font-weight: 600; color: var(--ink3);
+  margin-bottom: 5px; display: flex; align-items: center; justify-content: space-between;
+}
 .td-card {
   background: var(--surface); border: 1px solid var(--line);
   border-radius: 10px; padding: 9px 11px;
@@ -1680,11 +1739,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     </section>
   </main>
 
-  <!-- Right Background Tasks / Subagents Drawer -->
+  <!-- Right Task List & Background Drawer -->
   <aside class="tasks-drawer" id="tasksDrawer">
     <div class="td-hdr">
       <div class="td-title">
-        <span>后台任务与子代理</span>
+        <span>Task List</span>
       </div>
       <div class="td-acts">
         <button class="icon-btn" id="tasksRefreshBtn" title="立即刷新">
@@ -1696,7 +1755,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       </div>
     </div>
     <div class="td-body" id="tasksBody">
-      <div class="td-empty">展开后自动加载当前对话的后台任务…</div>
+      <div class="td-empty">展开后自动加载当前对话的任务清单…</div>
     </div>
   </aside>
 </div>
@@ -4218,12 +4277,14 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (!$('#rail').classList.contains('open')) setPickId(null, false);
   }
 
-  // --- Right Background Tasks / Subagents Drawer (active/running only) ---
+  // --- Right Task List & Collapsible Background Drawer ---
   function renderTasksDrawer(data) {
     const body = $('#tasksBody');
-    // Snapshot scroll & details open states so live 1s refreshes never jump scroll back to top
+    // Snapshot scroll & details open states so live 1s refreshes never jump scroll or collapse sections
     const prevBodyTop = body.scrollTop;
     const prevBodyAtBottom = body.scrollHeight > body.clientHeight + 8 && (body.scrollHeight - body.scrollTop - body.clientHeight < 24);
+    const prevBgDet = body.querySelector('details.td-bg-sec');
+    const prevBgOpen = prevBgDet ? prevBgDet.open : false;
     const prevLogs = {};
     body.querySelectorAll('.td-log[data-log-id]').forEach(el => {
       const lid = el.dataset.logId;
@@ -4236,17 +4297,47 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       };
     });
 
+    const curSess = currentSession();
     const subs = (Array.isArray(data?.subagents) ? data.subagents : []).filter(s => s.status === 'running');
     const tasks = (Array.isArray(data?.tasks) ? data.tasks : []).filter(t => t.status === 'running');
-    const allSteps = Array.isArray(data?.steps) ? data.steps : [];
-    const steps = allSteps.some(x => x.status !== 'done' && x.status !== 'skipped') ? allSteps : [];
+    const steps = Array.isArray(data?.steps) ? data.steps : [];
 
     const pill = () => '<span class="td-pill running">运行中</span>';
+    const ico = st => st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
 
-    const parts = [];
+    // 1. Always show full Task List (never hide completed items)
+    const doneCnt = steps.filter(x => x.status === 'done' || x.status === 'skipped').length;
+    const allDone = steps.length > 0 && doneCnt === steps.length;
+    const taskListHtml = steps.length
+      ? `<div class="td-card">
+          <div class="td-task-list">
+            ${steps.map(x => {
+              const st = x.status || 'pending';
+              const idTag = x.id ? `<span class="td-task-id">#${esc(x.id)}</span>` : '';
+              const descHtml = x.description ? `<div class="td-task-desc" title="${esc(x.description)}">${esc(x.description)}</div>` : '';
+              return `<div class="td-task-item ${esc(st)}">
+                <span class="td-task-ico">${ico(st)}</span>
+                <div class="td-task-main"><div>${idTag}${esc(x.title)}</div>${descHtml}</div>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>`
+      : `<div class="td-task-empty">${curSess?.engine === 'codex' ? 'Codex 当前无原生 Task List 工具' : '当前对话暂无 Task List'}</div>`;
+
+    const taskSecHtml = `<div>
+      <div class="td-sec-title">
+        <span>TASK LIST</span>
+        ${steps.length ? `<span class="steps-cnt ${allDone ? 'done' : ''}">${doneCnt}/${steps.length}</span>` : ''}
+      </div>
+      ${taskListHtml}
+    </div>`;
+
+    // 2. Collapsible BACKGROUND section (default collapsed, click to expand subagents/processes)
+    const bgCount = subs.length + tasks.length;
+    const bgParts = [];
     if (subs.length) {
-      parts.push(`<div>
-        <div class="td-sec-title"><span>运行中的子代理 / Fork</span><span class="sec-cnt">${subs.length}</span></div>
+      bgParts.push(`<div>
+        <div class="td-sub-label"><span>子代理 / Fork</span><span>${subs.length}</span></div>
         ${subs.map(s => {
           const activeNested = (s.tasks || []).filter(t => t.status === 'running');
           const nested = activeNested.map(t => {
@@ -4280,8 +4371,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
 
     if (tasks.length) {
-      parts.push(`<div>
-        <div class="td-sec-title"><span>运行中的后台任务</span><span class="sec-cnt">${tasks.length}</span></div>
+      bgParts.push(`<div>
+        <div class="td-sub-label"><span>后台进程</span><span>${tasks.length}</span></div>
         ${tasks.map(t => {
           const lid = `task:${t.id}`;
           const isOpen = prevLogs[lid] ? prevLogs[lid].open : false;
@@ -4298,19 +4389,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       </div>`);
     }
 
-    if (steps.length) {
-      const ico = st => st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
-      parts.push(`<div>
-        <div class="td-sec-title"><span>进行中的步骤</span><span class="sec-cnt">${steps.length}</span></div>
-        <div class="td-card">
-          <div class="steps-list">
-            ${steps.map(x => `<div class="step-row ${esc(x.status)}"><span class="step-ico">${ico(x.status)}</span><span>${esc(x.title)}</span></div>`).join('')}
-          </div>
-        </div>
-      </div>`);
-    }
+    const bgBadge = bgCount > 0
+      ? `<span class="td-pill running">${bgCount} 运行中</span>`
+      : `<span class="sec-cnt">0</span>`;
+    const bgSecHtml = `<details class="td-bg-sec" ${prevBgOpen ? 'open' : ''}>
+      <summary class="td-bg-sum">
+        <span class="td-bg-sum-l"><span>BACKGROUND</span></span>
+        <span class="td-bg-sum-r">${bgBadge}<span class="td-bg-chev">▸</span></span>
+      </summary>
+      <div class="td-bg-body">
+        ${bgParts.length ? bgParts.join('') : '<div class="td-task-empty">当前暂无运行中的子代理或后台进程</div>'}
+      </div>
+    </details>`;
 
-    body.innerHTML = parts.length ? parts.join('') : `<div class="td-empty">当前对话暂无运行中的后台任务或子代理</div>`;
+    body.innerHTML = taskSecHtml + bgSecHtml;
 
     // Restore log box & outer drawer scroll positions (auto-follow bottom if user was at bottom)
     body.querySelectorAll('.td-log[data-log-id]').forEach(el => {

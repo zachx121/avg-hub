@@ -1739,11 +1739,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     </section>
   </main>
 
-  <!-- Right Task List & Background Drawer -->
+  <!-- Right Milestones & Background Drawer -->
   <aside class="tasks-drawer" id="tasksDrawer">
     <div class="td-hdr">
       <div class="td-title">
-        <span>Task List</span>
+        <span>Milestones</span>
       </div>
       <div class="td-acts">
         <button class="icon-btn" id="tasksRefreshBtn" title="立即刷新">
@@ -1755,7 +1755,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       </div>
     </div>
     <div class="td-body" id="tasksBody">
-      <div class="td-empty">展开后自动加载当前对话的任务清单…</div>
+      <div class="td-empty">展开后自动加载当前对话的 Milestones…</div>
     </div>
   </aside>
 </div>
@@ -4323,11 +4323,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             }).join('')}
           </div>
         </div>`
-      : `<div class="td-task-empty">当前对话暂无 Task List${curSess?.engine === 'codex' ? '（可用 agy-hub tasks 写入）' : ''}</div>`;
+      : `<div class="td-task-empty">当前对话暂无 Milestone（可用 agy-hub milestone 维护）</div>`;
 
     const taskSecHtml = `<div>
       <div class="td-sec-title">
-        <span>TASK LIST</span>
+        <span>MILESTONES</span>
         ${steps.length ? `<span class="steps-cnt ${allDone ? 'done' : ''}">${doneCnt}/${steps.length}</span>` : ''}
       </div>
       ${taskListHtml}

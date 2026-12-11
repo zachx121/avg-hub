@@ -511,14 +511,15 @@ def save_hub_tasklist(conv_id: str, steps: List[Dict[str, Any]]) -> Tuple[List[D
 
 
 def cmd_tasks(argv: List[str]) -> None:
-    """Engine-agnostic task list CLI: agy-hub tasks {set|add|update|list|clear}."""
+    """Engine-agnostic milestone / task list CLI: agy-hub milestone {set|add|update|list|clear}."""
     p = argparse.ArgumentParser(
-        prog="agy-hub tasks",
-        description="Manage engine-agnostic task list shown in the AGY Hub right drawer.",
+        prog="agy-hub milestone",
+        description="Manage engine-agnostic project milestones shown in the AGY Hub right drawer.",
     )
     p.add_argument("action", choices=["set", "add", "update", "list", "clear"], help="Action to perform")
-    p.add_argument("items", nargs="*", help="Task items ('title:status' for set, '<title> [status]' for add, '<index> <status> [title]' for update)")
+    p.add_argument("items", nargs="*", help="Items ('title:status' for set, '<title> [status]' for add, '<index> <status> [title]' for update)")
     p.add_argument("--conv", default="", help="Target conversation ID (defaults to current conversation)")
+    p.add_argument("--note", default="", help="Optional short note / date / key takeaway for add or update")
     p.add_argument("--json", dest="json_payload", default="", help="JSON array of {title, status, description?} for 'set', or JSON output for 'list'")
     args = p.parse_args(argv)
 
@@ -533,11 +534,12 @@ def cmd_tasks(argv: List[str]) -> None:
             print(json.dumps({"conv_id": conv_id, "updated_at": updated_at, "steps": steps}, ensure_ascii=False, indent=2))
             return
         if not steps:
-            print("(empty task list)")
+            print("(empty milestones)")
             return
         ico = {"done": "✓", "in_progress": "●", "failed": "✕", "skipped": "–", "pending": "○"}
         for s in steps:
-            print(f"{s['id']}. {ico.get(s['status'], '○')} [{s['status']}] {s['title']}")
+            note = f"  ({s['description']})" if s.get("description") else ""
+            print(f"{s['id']}. {ico.get(s['status'], '○')} [{s['status']}] {s['title']}{note}")
         return
 
     if args.action == "clear":
@@ -547,7 +549,7 @@ def cmd_tasks(argv: List[str]) -> None:
                 fp.unlink()
             except OSError:
                 pass
-        print(f"Cleared task list for {conv_id[:8]}")
+        print(f"Cleared milestones for {conv_id[:8]}")
         return
 
     if args.action == "set":
@@ -565,12 +567,12 @@ def cmd_tasks(argv: List[str]) -> None:
                     steps_in.append(rec)
         saved, _ = save_hub_tasklist(conv_id, steps_in)
         done_cnt = sum(1 for x in saved if x["status"] in ("done", "skipped"))
-        print(f"Updated task list ({done_cnt}/{len(saved)}) for {conv_id[:8]}")
+        print(f"Updated milestones ({done_cnt}/{len(saved)}) for {conv_id[:8]}")
         return
 
     if args.action == "add":
         if not args.items:
-            print("Usage: agy-hub tasks add \"<title>\" [status]", file=sys.stderr)
+            print("Usage: agy-hub milestone add \"<title>\" [status] [--note \"...\"]", file=sys.stderr)
             sys.exit(1)
         steps, _ = load_hub_tasklist(conv_id)
         if len(args.items) >= 2 and args.items[-1].strip().lower() in _HUB_TASK_STATUS_ALIASES:
@@ -579,14 +581,17 @@ def cmd_tasks(argv: List[str]) -> None:
         else:
             rec = _parse_task_spec(" ".join(args.items))
             title, status = rec["title"], rec["status"]
-        steps.append({"title": title, "status": status})
+        new_rec: Dict[str, Any] = {"title": title, "status": status}
+        if args.note.strip():
+            new_rec["description"] = args.note.strip()
+        steps.append(new_rec)
         saved, _ = save_hub_tasklist(conv_id, steps)
-        print(f"Added #{len(saved)} [{status}] {title}")
+        print(f"Added milestone #{len(saved)} [{status}] {title}")
         return
 
     if args.action == "update":
         if len(args.items) < 2:
-            print("Usage: agy-hub tasks update <index> <status> [new_title]", file=sys.stderr)
+            print("Usage: agy-hub milestone update <index> <status> [new_title] [--note \"...\"]", file=sys.stderr)
             sys.exit(1)
         idx_str, new_status = args.items[0].strip().lstrip("#"), _normalize_task_status(args.items[1])
         new_title = " ".join(args.items[2:]).strip() if len(args.items) > 2 else ""
@@ -597,14 +602,16 @@ def cmd_tasks(argv: List[str]) -> None:
                 target = s
                 break
         if target is None:
-            print(f"Error: task #{idx_str} not found (total {len(steps)})", file=sys.stderr)
+            print(f"Error: milestone #{idx_str} not found (total {len(steps)})", file=sys.stderr)
             sys.exit(1)
         target["status"] = new_status
         if new_title:
             target["title"] = new_title
+        if args.note.strip():
+            target["description"] = args.note.strip()
         saved, _ = save_hub_tasklist(conv_id, steps)
         done_cnt = sum(1 for x in saved if x["status"] in ("done", "skipped"))
-        print(f"Updated #{target['id']} -> {new_status} ({done_cnt}/{len(saved)})")
+        print(f"Updated milestone #{target['id']} -> {new_status} ({done_cnt}/{len(saved)})")
         return
 
 
@@ -4062,7 +4069,7 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "new":
         cmd_new(sys.argv[2:])
         return
-    if len(sys.argv) > 1 and sys.argv[1] in ("tasks", "task"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("milestone", "milestones", "tasks", "task"):
         cmd_tasks(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "update":

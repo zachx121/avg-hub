@@ -94,22 +94,23 @@ EOF
 ```
 完成处理后，用 `agy-hub send <short_id> --stdin` 把结论回传给发信方；若不需要继续往返，避免无意义的礼貌回信以防死循环。
 
-## 5. 跨引擎通用任务清单 (`agy-hub tasks`)
+## 5. 跨引擎项目里程碑 (`agy-hub milestone`)
 
-适用于无原生清单工具（如 Codex）或希望统一维护右侧 `Task List` 栏的任意对话，自动识别当前对话 ID（也可用 `--conv <id>` 指定）：
+用于长程/跨天项目对话的全局里程碑总览（AGY / Codex / CC 通用，不依赖各家原生工具，无条数上限、跨 `/compact` 持久保留；兼容 `agy-hub tasks` 别名）。自动识别当前对话 ID（也可用 `--conv <id>` 指定）：
 
 ```bash
 # 全量设置（title:status，status 支持 pending / in_progress / done / failed / skipped，省略默认 pending）
-agy-hub tasks set "分析数据:done" "修改代码:in_progress" "跑验证并推送:pending"
+agy-hub milestone set "S0->S6 表征迭代:done" "1201 跨日盲测验收:done" "tau 封顶 0.95 固化:in_progress" "下周技术分享:pending"
 
-# 按 1-based 序号更新状态（可选改标题）
-agy-hub tasks update 2 done
-agy-hub tasks update 3 in_progress
+# 追加里程碑（可用 --note 附关键结论/日期）
+agy-hub milestone add "多帧全量试跑" pending --note "预计 12-12 产出指标"
 
-# 追加 / 查看 / 清空
-agy-hub tasks add "补充文档" pending
-agy-hub tasks list
-agy-hub tasks clear
+# 按 1-based 序号更新状态、标题或备注
+agy-hub milestone update 3 done --note "已合入 gpu_daily_v2_prod.py"
+
+# 查看 / 清空
+agy-hub milestone list
+agy-hub milestone clear
 ```
 
 ## 6. 更新 `agy-hub`

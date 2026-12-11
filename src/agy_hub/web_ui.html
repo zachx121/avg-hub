@@ -964,6 +964,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   width: 100%; min-width: 0;
   display: flex; flex-direction: column; gap: 8px;
 }
+/* Prevent iOS Safari selection box from exploding across KaTeX hidden MathML or chrome UI */
+.katex-mathml { user-select: none; -webkit-user-select: none; pointer-events: none; }
+.stage-hdr, .composer-wrap, .scroll-btm-btn { user-select: none; -webkit-user-select: none; }
+.composer-wrap textarea, .composer-wrap input { user-select: text; -webkit-user-select: text; }
 .msg-meta {
   display: flex; align-items: center; gap: 8px;
   font-size: 11px; color: var(--ink3);
@@ -2991,7 +2995,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     renderLightboxItem();
   }
   function openLightbox(src, cap, clickedImg) {
-    const allImgs = [...document.querySelectorAll('#chatInner img[data-lightbox]')];
+    const scope = (clickedImg && clickedImg.closest('.msg')) || $('#chatInner');
+    const allImgs = [...scope.querySelectorAll('img[data-lightbox]')];
     lbState.items = allImgs.map(el => ({
       src: el.getAttribute('src') || '',
       cap: el.dataset.cap || el.alt || '',
@@ -3360,10 +3365,20 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       hideSelCommentBtn();
       return;
     }
-    let rect = range.getBoundingClientRect();
-    if ((!rect || (rect.width === 0 && rect.height === 0)) && range.getClientRects) {
-      const rects = [...range.getClientRects()].filter(r => r.width > 0 || r.height > 0);
-      if (rects.length) rect = rects[0];
+    const rawRects = range.getClientRects ? [...range.getClientRects()] : [];
+    const visRects = rawRects.filter(r => r.width > 0 && r.height > 0 && r.height < window.innerHeight * 0.55);
+    let rect = null;
+    if (visRects.length) {
+      let minL = Infinity, maxR = -Infinity, minT = Infinity, maxB = -Infinity;
+      for (const r of visRects) {
+        if (r.left < minL) minL = r.left;
+        if (r.right > maxR) maxR = r.right;
+        if (r.top < minT) minT = r.top;
+        if (r.bottom > maxB) maxB = r.bottom;
+      }
+      rect = { left: minL, right: maxR, top: minT, bottom: maxB, width: maxR - minL, height: maxB - minT };
+    } else {
+      rect = range.getBoundingClientRect();
     }
     if (!rect || (rect.width === 0 && rect.height === 0) || rect.bottom < 0 || rect.top > window.innerHeight) {
       hideSelCommentBtn();
@@ -3379,10 +3394,22 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const btnW = btn.offsetWidth || 68;
     const btnH = btn.offsetHeight || 30;
     if (TOUCH.matches) {
-      // Position slightly below selection on touch devices to avoid iOS Safari's native Copy/Lookup bar
-      const left = rect.left + (rect.width - btnW) / 2;
-      let top = rect.bottom + 10;
-      if (top + btnH > window.innerHeight - 10) top = rect.top - btnH - 10;
+      // On touch devices, NEVER flip above selection (iOS Safari places its native Copy/Lookup bar there).
+      // Keep strictly below selection, or dock cleanly above the right side of the composer if selection extends low.
+      const compEl = document.querySelector('.composer-wrap');
+      const hdrEl = document.querySelector('.stage-hdr');
+      const minTop = (hdrEl ? hdrEl.getBoundingClientRect().bottom : 54) + 8;
+      const maxTop = (compEl ? compEl.getBoundingClientRect().top : window.innerHeight) - btnH - 12;
+      const lastRect = visRects.length ? visRects[visRects.length - 1] : rect;
+      let left = lastRect.left + (lastRect.width - btnW) / 2;
+      let top = lastRect.bottom + 12;
+      if (top > maxTop) {
+        top = Math.max(minTop, maxTop);
+        // Dock right-aligned above composer so it never collides with centered "↓ 回到最新" pill
+        left = window.innerWidth - btnW - 14;
+      } else if (top < minTop) {
+        top = minTop;
+      }
       clampFixedPosition(btn, left, top);
     } else {
       // Desktop: slightly above-right of selection rect
@@ -3515,13 +3542,14 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const fileHtml = state.attachments.map((a, idx) => {
       const upCls = a.uploading ? ' uploading' : '';
       const pct = Math.max(0, Math.min(100, Number(a.progress || 0)));
+      const uidAttr = a.uid ? ` data-att-uid="${esc(a.uid)}"` : '';
       const ringSvg = (r, circ) => `<svg class="att-ring" viewBox="0 0 32 32"><circle class="att-ring-bg" cx="16" cy="16" r="${r}"/><circle class="att-ring-fg" cx="16" cy="16" r="${r}" stroke-dasharray="${circ}" stroke-dashoffset="${(circ * (1 - pct / 100)).toFixed(2)}"/></svg>`;
       if (a.is_image && a.previewUrl) {
         const ringHtml = a.uploading ? `<div class="att-ring-overlay">${ringSvg(12, 75.4)}</div>` : '';
-        return `<div class="att-item img${upCls}" data-att-idx="${idx}" title="${esc(a.name)}"><img src="${esc(a.previewUrl)}" alt="${esc(a.name)}">${ringHtml}<button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
+        return `<div class="att-item img${upCls}"${uidAttr} title="${esc(a.name)}"><img src="${esc(a.previewUrl)}" alt="${esc(a.name)}">${ringHtml}<button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
       }
       const fileRing = a.uploading ? ringSvg(12, 75.4) : '';
-      return `<div class="att-item file${upCls}" data-att-idx="${idx}" title="${esc(a.name)}">${fileRing}<span class="att-fname">${esc(a.name)}</span><button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
+      return `<div class="att-item file${upCls}"${uidAttr} title="${esc(a.name)}">${fileRing}<span class="att-fname">${esc(a.name)}</span><button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
     }).join('');
     bar.innerHTML = commentHtml + fileHtml;
     bar.classList.add('has');
@@ -3566,11 +3594,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     renderAttachments();
   });
 
+  let attUidSeq = 0;
   function updateAttProgress(rec, pct) {
     rec.progress = Math.max(0, Math.min(100, pct));
-    const idx = state.attachments.indexOf(rec);
-    if (idx < 0) return;
-    const fg = document.querySelector(`.att-item[data-att-idx="${idx}"] .att-ring-fg`);
+    if (!rec.uid) return;
+    const fg = document.querySelector(`.att-item[data-att-uid="${rec.uid}"] .att-ring-fg`);
     if (fg) fg.style.strokeDashoffset = (75.4 * (1 - rec.progress / 100)).toFixed(2);
   }
 
@@ -3599,6 +3627,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   async function uploadFiles(fileList) {
     const files = [...(fileList || [])];
     if (!files.length) return;
+    // 1. Immediately enqueue all thumbnails with progress rings before starting uploads
+    const jobs = [];
     for (const file of files) {
       if (file.size > 20 * 1024 * 1024) {
         toast(`${file.name} 超过 20MB 上限`, true);
@@ -3606,9 +3636,24 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       }
       const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|heic)$/i.test(file.name);
       const blobUrl = isImg ? URL.createObjectURL(file) : '';
-      const rec = { name: file.name || 'image.png', is_image: isImg, previewUrl: blobUrl, blobUrl, uploading: true, progress: 6, path: '' };
+      const rec = {
+        uid: 'att-' + (++attUidSeq),
+        name: file.name || 'image.png',
+        is_image: isImg,
+        previewUrl: blobUrl,
+        blobUrl,
+        uploading: true,
+        progress: 6,
+        path: '',
+      };
       state.attachments.push(rec);
-      renderAttachments();
+      jobs.push({ file, rec });
+    }
+    if (!jobs.length) return;
+    renderAttachments();
+
+    // 2. Upload all selected files in parallel, updating each ring independently
+    await Promise.all(jobs.map(async ({ file, rec }) => {
       try {
         const b64 = await new Promise((resolve, reject) => {
           const fr = new FileReader();
@@ -3636,7 +3681,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         renderAttachments();
         toast('上传失败: ' + err.message, true);
       }
-    }
+    }));
   }
 
   $('#attachBtn').onclick = () => $('#filePicker').click();

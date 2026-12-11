@@ -1204,9 +1204,9 @@ def _pick_latest_steps(
     native_ts: float,
     conv_id: str,
 ) -> Tuple[List[Dict[str, Any]], float]:
-    """Merge engine-native task list with `agy-hub tasks` store, preferring whichever is newer."""
+    """Prefer engine-agnostic `agy-hub tasks` store when present; fallback to engine-native steps."""
     hub_steps, hub_ts = _hub.load_hub_tasklist(conv_id)
-    if hub_steps and (not native_steps or hub_ts >= native_ts):
+    if hub_steps:
         return hub_steps, hub_ts
     return native_steps, native_ts
 

@@ -45,6 +45,7 @@ ANNOTATIONS_DIR = APP_DATA_DIR / "annotations"
 PRESENCE_DIR = APP_DATA_DIR / "presence"
 AUDIT_LOG_PATH = APP_DATA_DIR / "agy-hub-messages.jsonl"
 EXT_META_PATH = APP_DATA_DIR / "agy-hub-ext-meta.json"
+HUB_TASKS_DIR = APP_DATA_DIR / "agy-hub-tasks"
 CODEX_HOME = pathlib.Path(os.environ.get("CODEX_HOME", str(pathlib.Path.home() / ".codex")))
 TMUX_SESSION_DEFAULT = "agy-hub"
 
@@ -398,6 +399,213 @@ def _detect_caller_conv_id() -> str:
         except Exception:
             pass
     return ""
+
+
+_HUB_TASK_STATUS_ALIASES = {
+    "done": "done",
+    "completed": "done",
+    "complete": "done",
+    "finished": "done",
+    "ok": "done",
+    "x": "done",
+    "in_progress": "in_progress",
+    "in-progress": "in_progress",
+    "inprogress": "in_progress",
+    "doing": "in_progress",
+    "running": "in_progress",
+    "wip": "in_progress",
+    "active": "in_progress",
+    "failed": "failed",
+    "fail": "failed",
+    "error": "failed",
+    "skipped": "skipped",
+    "skip": "skipped",
+    "pending": "pending",
+    "todo": "pending",
+}
+
+
+def _normalize_task_status(raw: str) -> str:
+    return _HUB_TASK_STATUS_ALIASES.get(str(raw or "").strip().lower(), "pending")
+
+
+def _parse_task_spec(spec: str) -> Dict[str, Any]:
+    """Parse 'title:status' (only split on trailing :status when suffix is a known status alias)."""
+    text = str(spec or "").strip()
+    status = "pending"
+    if ":" in text:
+        head, tail = text.rsplit(":", 1)
+        tail_key = tail.strip().lower()
+        if head.strip() and tail_key in _HUB_TASK_STATUS_ALIASES:
+            text = head.strip()
+            status = _HUB_TASK_STATUS_ALIASES[tail_key]
+    return {"title": text, "status": status}
+
+
+def _hub_task_file(conv_id: str) -> Optional[pathlib.Path]:
+    safe = re.sub(r"[^0-9A-Za-z._-]", "", str(conv_id or "").strip())
+    if not safe:
+        return None
+    return HUB_TASKS_DIR / f"{safe}.json"
+
+
+def load_hub_tasklist(conv_id: str) -> Tuple[List[Dict[str, Any]], float]:
+    """Load engine-agnostic task list written via `agy-hub tasks`."""
+    fp = _hub_task_file(conv_id)
+    if not fp or not fp.is_file():
+        return [], 0.0
+    try:
+        st = fp.stat()
+        obj = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return [], 0.0
+    raw_steps = obj.get("steps") if isinstance(obj, dict) else obj
+    if not isinstance(raw_steps, list):
+        return [], 0.0
+    out: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_steps, 1):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("subject") or "").strip()
+        if not title:
+            continue
+        rec: Dict[str, Any] = {
+            "id": str(item.get("id") or idx),
+            "title": title,
+            "status": _normalize_task_status(str(item.get("status") or "pending")),
+        }
+        desc = str(item.get("description") or "").strip()
+        if desc:
+            rec["description"] = desc[:220]
+        out.append(rec)
+    updated_at = float(obj.get("updated_at") or st.st_mtime) if isinstance(obj, dict) else float(st.st_mtime)
+    return out, updated_at
+
+
+def save_hub_tasklist(conv_id: str, steps: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], float]:
+    fp = _hub_task_file(conv_id)
+    if not fp:
+        raise ValueError("invalid conv_id")
+    norm: List[Dict[str, Any]] = []
+    for idx, item in enumerate(steps, 1):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("subject") or "").strip()
+        if not title:
+            continue
+        rec: Dict[str, Any] = {
+            "id": str(idx),
+            "title": title,
+            "status": _normalize_task_status(str(item.get("status") or "pending")),
+        }
+        desc = str(item.get("description") or "").strip()
+        if desc:
+            rec["description"] = desc[:220]
+        norm.append(rec)
+    now = time.time()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = fp.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"updated_at": now, "steps": norm}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(fp)
+    return norm, now
+
+
+def cmd_tasks(argv: List[str]) -> None:
+    """Engine-agnostic task list CLI: agy-hub tasks {set|add|update|list|clear}."""
+    p = argparse.ArgumentParser(
+        prog="agy-hub tasks",
+        description="Manage engine-agnostic task list shown in the AGY Hub right drawer.",
+    )
+    p.add_argument("action", choices=["set", "add", "update", "list", "clear"], help="Action to perform")
+    p.add_argument("items", nargs="*", help="Task items ('title:status' for set, '<title> [status]' for add, '<index> <status> [title]' for update)")
+    p.add_argument("--conv", default="", help="Target conversation ID (defaults to current conversation)")
+    p.add_argument("--json", dest="json_payload", default="", help="JSON array of {title, status, description?} for 'set', or JSON output for 'list'")
+    args = p.parse_args(argv)
+
+    conv_id = args.conv.strip() or _detect_caller_conv_id()
+    if not conv_id:
+        print("Error: could not detect current conversation ID. Pass --conv <conv_id>.", file=sys.stderr)
+        sys.exit(1)
+
+    if args.action == "list":
+        steps, updated_at = load_hub_tasklist(conv_id)
+        if args.json_payload == "1" or "--json" in argv:
+            print(json.dumps({"conv_id": conv_id, "updated_at": updated_at, "steps": steps}, ensure_ascii=False, indent=2))
+            return
+        if not steps:
+            print("(empty task list)")
+            return
+        ico = {"done": "✓", "in_progress": "●", "failed": "✕", "skipped": "–", "pending": "○"}
+        for s in steps:
+            print(f"{s['id']}. {ico.get(s['status'], '○')} [{s['status']}] {s['title']}")
+        return
+
+    if args.action == "clear":
+        fp = _hub_task_file(conv_id)
+        if fp and fp.is_file():
+            try:
+                fp.unlink()
+            except OSError:
+                pass
+        print(f"Cleared task list for {conv_id[:8]}")
+        return
+
+    if args.action == "set":
+        steps_in: List[Dict[str, Any]] = []
+        if args.json_payload:
+            raw = json.loads(args.json_payload)
+            if not isinstance(raw, list):
+                print("Error: --json must be a JSON array", file=sys.stderr)
+                sys.exit(1)
+            steps_in = [x for x in raw if isinstance(x, dict)]
+        else:
+            for spec in args.items:
+                rec = _parse_task_spec(spec)
+                if rec["title"]:
+                    steps_in.append(rec)
+        saved, _ = save_hub_tasklist(conv_id, steps_in)
+        done_cnt = sum(1 for x in saved if x["status"] in ("done", "skipped"))
+        print(f"Updated task list ({done_cnt}/{len(saved)}) for {conv_id[:8]}")
+        return
+
+    if args.action == "add":
+        if not args.items:
+            print("Usage: agy-hub tasks add \"<title>\" [status]", file=sys.stderr)
+            sys.exit(1)
+        steps, _ = load_hub_tasklist(conv_id)
+        if len(args.items) >= 2 and args.items[-1].strip().lower() in _HUB_TASK_STATUS_ALIASES:
+            title = " ".join(args.items[:-1]).strip()
+            status = _normalize_task_status(args.items[-1])
+        else:
+            rec = _parse_task_spec(" ".join(args.items))
+            title, status = rec["title"], rec["status"]
+        steps.append({"title": title, "status": status})
+        saved, _ = save_hub_tasklist(conv_id, steps)
+        print(f"Added #{len(saved)} [{status}] {title}")
+        return
+
+    if args.action == "update":
+        if len(args.items) < 2:
+            print("Usage: agy-hub tasks update <index> <status> [new_title]", file=sys.stderr)
+            sys.exit(1)
+        idx_str, new_status = args.items[0].strip().lstrip("#"), _normalize_task_status(args.items[1])
+        new_title = " ".join(args.items[2:]).strip() if len(args.items) > 2 else ""
+        steps, _ = load_hub_tasklist(conv_id)
+        target = None
+        for i, s in enumerate(steps):
+            if str(s.get("id")) == idx_str or str(i + 1) == idx_str:
+                target = s
+                break
+        if target is None:
+            print(f"Error: task #{idx_str} not found (total {len(steps)})", file=sys.stderr)
+            sys.exit(1)
+        target["status"] = new_status
+        if new_title:
+            target["title"] = new_title
+        saved, _ = save_hub_tasklist(conv_id, steps)
+        done_cnt = sum(1 for x in saved if x["status"] in ("done", "skipped"))
+        print(f"Updated #{target['id']} -> {new_status} ({done_cnt}/{len(saved)})")
+        return
 
 
 # ---------------------------------------------------------------------------
@@ -3853,6 +4061,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] == "new":
         cmd_new(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] in ("tasks", "task"):
+        cmd_tasks(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "update":
         cmd_update()

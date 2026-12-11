@@ -1199,6 +1199,18 @@ def _load_claude_tasklist(conv_id: str) -> Tuple[List[Dict[str, Any]], float]:
     return [x[2] for x in items], latest_mtime
 
 
+def _pick_latest_steps(
+    native_steps: List[Dict[str, Any]],
+    native_ts: float,
+    conv_id: str,
+) -> Tuple[List[Dict[str, Any]], float]:
+    """Merge engine-native task list with `agy-hub tasks` store, preferring whichever is newer."""
+    hub_steps, hub_ts = _hub.load_hub_tasklist(conv_id)
+    if hub_steps and (not native_steps or hub_ts >= native_ts):
+        return hub_steps, hub_ts
+    return native_steps, native_ts
+
+
 def _inspect_claude_fg_busy(bg_id: str) -> bool:
     """Distinguish true foreground generation ('esc to interrupt' in recent log tail) from idle-with-bg-shells."""
     if not bg_id:
@@ -2213,9 +2225,10 @@ def _collect_claude_tasks(conv_id: str, cwd: str) -> Dict[str, Any]:
                 "tasks": [],
             })
 
-    steps_list, _ = _load_claude_tasklist(conv_id)
+    steps_list, steps_ts = _load_claude_tasklist(conv_id)
     if not steps_list:
-        _, _, _, steps_list, _ = parse_claude_messages(conv_id, cwd=cwd, limit=10)
+        _, _, _, steps_list, steps_ts = parse_claude_messages(conv_id, cwd=cwd, limit=10)
+    steps_list, _ = _pick_latest_steps(steps_list, steps_ts, conv_id)
     running_count = sum(1 for t in tasks_list if t["status"] == "running") + sum(
         1 for s in subagents_list if s["status"] == "running"
     )
@@ -2766,8 +2779,11 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             if conv:
                 if conv.engine == "agy":
                     info = _inspect_agy_conv_tasks(conv.conv_id, include_subagents=True)
+                    merged_steps, _ = _pick_latest_steps(info.get("steps") or [], float(info.get("updated_at") or 0.0), conv.conv_id)
+                    info["steps"] = merged_steps
                 else:
-                    info = {"tasks": [], "subagents": [], "steps": [], "running_count": 0}
+                    hub_steps, _ = _hub.load_hub_tasklist(conv.conv_id)
+                    info = {"tasks": [], "subagents": [], "steps": hub_steps, "running_count": 0}
                 self._send_json({"ok": True, "now": time.time(), **info})
                 return
             csess = _find_claude_session(conv_id)
@@ -2793,6 +2809,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 msgs, total, ctx_info, steps_list, steps_ts = parse_claude_messages(
                     csess["conv_id"], cwd=csess.get("workspace", ""), limit=fetch_limit
                 )
+                steps_list, steps_ts = _pick_latest_steps(steps_list, steps_ts, csess["conv_id"])
                 msgs, total, hidden_agent_count = _apply_agent_message_filter(
                     msgs, total, limit, csess["conv_id"], include_agent
                 )
@@ -2817,10 +2834,10 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 return
             if conv.engine == "codex":
                 msgs, total, ctx_info = parse_codex_messages(conv.conv_id, limit=fetch_limit)
-                steps_list: List[Dict[str, str]] = []
-                steps_ts = 0.0
+                steps_list, steps_ts = _hub.load_hub_tasklist(conv.conv_id)
             else:
                 msgs, total, ctx_info, steps_list, steps_ts = parse_agy_messages(conv.conv_id, limit=fetch_limit)
+                steps_list, steps_ts = _pick_latest_steps(steps_list, steps_ts, conv.conv_id)
             msgs, total, hidden_agent_count = _apply_agent_message_filter(
                 msgs, total, limit, conv.conv_id, include_agent
             )

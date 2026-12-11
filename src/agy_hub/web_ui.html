@@ -2764,6 +2764,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
 
     const active = arr.find(x => x.status === 'in_progress') || arr.find(x => x.status === 'pending') || arr[arr.length - 1];
+    const visibleArr = arr.length > 4 ? arr.slice(-4) : arr;
     const ico = st => st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
     const wasOpen = card.querySelector('details')?.open ?? (!allDone);
     card.innerHTML = `
@@ -2774,7 +2775,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
           <span class="trace-chev">▸</span>
         </summary>
         <div class="steps-list">
-          ${arr.map(x => `<div class="step-row ${esc(x.status)}"><span class="step-ico">${ico(x.status)}</span><span>${esc(x.title)}</span></div>`).join('')}
+          ${visibleArr.map(x => `<div class="step-row ${esc(x.status)}"><span class="step-ico">${ico(x.status)}</span><span>${esc(x.title)}</span></div>`).join('')}
         </div>
       </details>`;
     card.classList.add('show');
@@ -4322,7 +4323,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
             }).join('')}
           </div>
         </div>`
-      : `<div class="td-task-empty">${curSess?.engine === 'codex' ? 'Codex 当前无原生 Task List 工具' : '当前对话暂无 Task List'}</div>`;
+      : `<div class="td-task-empty">当前对话暂无 Task List${curSess?.engine === 'codex' ? '（可用 agy-hub tasks 写入）' : ''}</div>`;
 
     const taskSecHtml = `<div>
       <div class="td-sec-title">

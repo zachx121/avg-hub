@@ -94,14 +94,32 @@ EOF
 ```
 完成处理后，用 `agy-hub send <short_id> --stdin` 把结论回传给发信方；若不需要继续往返，避免无意义的礼貌回信以防死循环。
 
-## 5. 更新 `agy-hub`
+## 5. 跨引擎通用任务清单 (`agy-hub tasks`)
+
+适用于无原生清单工具（如 Codex）或希望统一维护右侧 `Task List` 栏的任意对话，自动识别当前对话 ID（也可用 `--conv <id>` 指定）：
+
+```bash
+# 全量设置（title:status，status 支持 pending / in_progress / done / failed / skipped，省略默认 pending）
+agy-hub tasks set "分析数据:done" "修改代码:in_progress" "跑验证并推送:pending"
+
+# 按 1-based 序号更新状态（可选改标题）
+agy-hub tasks update 2 done
+agy-hub tasks update 3 in_progress
+
+# 追加 / 查看 / 清空
+agy-hub tasks add "补充文档" pending
+agy-hub tasks list
+agy-hub tasks clear
+```
+
+## 6. 更新 `agy-hub`
 
 ```bash
 agy-hub --update
 ```
 自动拉取最新代码、重新执行 `setup.sh` 并热刷新在线 hub 面板窗口。
 
-## 6. 安全与异常处理
+## 7. 安全与异常处理
 
 - `target_blocked_on_prompt`：目标停留在权限确认弹窗或非输入态，已拒绝投递，切勿强行 `tmux send-keys`。
 - `target_not_agy`：目标 pane 已退回普通 shell，已拒绝投递。

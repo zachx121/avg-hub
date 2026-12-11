@@ -654,7 +654,22 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   font-size: 12px; color: var(--ink2);
 }
 .att-fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.att-item.uploading { opacity: .55; }
+.att-item.uploading { opacity: 1; }
+.att-item.img.uploading img { filter: brightness(.55); }
+.att-ring-overlay {
+  position: absolute; inset: 0; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(15, 20, 30, .28); pointer-events: none;
+}
+.att-ring { width: 28px; height: 28px; transform: rotate(-90deg); }
+.att-item.file .att-ring { width: 16px; height: 16px; flex-shrink: 0; }
+.att-ring-bg { fill: none; stroke: rgba(255, 255, 255, .28); stroke-width: 3; }
+.att-item.file .att-ring-bg { stroke: var(--line2); }
+.att-ring-fg {
+  fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round;
+  transition: stroke-dashoffset .12s linear;
+}
+.att-item.file .att-ring-fg { stroke: var(--acc); }
 .att-rm {
   position: absolute; top: -6px; right: -6px;
   width: 18px; height: 18px; border-radius: 50%;
@@ -891,30 +906,57 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   display: block; background: var(--bg);
 }
 .img-lightbox {
-  position: fixed; inset: 0; z-index: 220;
+  position: fixed; top: 56px; bottom: 88px; left: 0; right: 0; z-index: 220;
   display: none; flex-direction: column; align-items: center; justify-content: center;
-  background: rgba(10, 12, 18, 0.88); backdrop-filter: blur(4px);
-  padding: 20px; gap: 10px;
+  background: rgba(10, 12, 18, 0.78); backdrop-filter: blur(5px);
+  padding: 14px 16px 12px; gap: 8px;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  opacity: 0; transition: opacity .16s ease;
 }
-.img-lightbox.open { display: flex; }
+.img-lightbox.open { display: flex; opacity: 1; }
+.img-lightbox.closing { opacity: 0; }
+.img-lb-stage {
+  position: relative; width: 100%; flex: 1 1 auto; min-height: 0;
+  display: flex; align-items: center; justify-content: center;
+}
 .img-lightbox img {
-  max-width: 96vw; max-height: 86vh; object-fit: contain;
-  border-radius: 8px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
-  background: #111;
+  max-width: calc(100% - 16px); max-height: 100%; object-fit: contain;
+  border-radius: 10px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.48);
+  background: #111; cursor: zoom-out;
+  transform: scale(1); transition: transform .18s cubic-bezier(.22, 1, .36, 1), opacity .16s ease;
 }
-.img-lb-close {
-  position: fixed; top: 14px; right: 16px;
+.img-lightbox.closing img { transform: scale(.92); opacity: 0; }
+.img-lb-nav {
+  position: absolute; top: 50%; transform: translateY(-50%);
   width: 36px; height: 36px; border-radius: 999px;
-  border: 1px solid rgba(255,255,255,.22); background: rgba(20,24,34,.75);
+  border: 1px solid rgba(255,255,255,.22); background: rgba(18,22,32,.68);
   color: #fff; font-size: 20px; line-height: 1; cursor: pointer;
+  display: none; align-items: center; justify-content: center;
+  z-index: 3; transition: background .12s, opacity .12s;
+}
+.img-lb-nav.show { display: inline-flex; }
+.img-lb-nav:hover { background: rgba(255,255,255,.22); }
+.img-lb-nav.prev { left: 4px; }
+.img-lb-nav.next { right: 4px; }
+.img-lb-close {
+  position: absolute; top: 8px; right: 10px; z-index: 4;
+  width: 30px; height: 30px; border-radius: 999px;
+  border: 1px solid rgba(255,255,255,.22); background: rgba(18,22,32,.72);
+  color: #fff; font-size: 18px; line-height: 1; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
 }
-.img-lb-close:hover { background: rgba(255,255,255,.18); }
+.img-lb-close:hover { background: rgba(255,255,255,.2); }
 .img-lb-bar {
-  display: flex; align-items: center; gap: 12px;
-  font-size: 12px; color: rgba(255,255,255,.82); max-width: 92vw;
+  display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+  font-size: 11.5px; color: rgba(255,255,255,.86); max-width: 100%;
 }
-.img-lb-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.img-lb-idx {
+  padding: 1px 7px; border-radius: 999px;
+  background: rgba(255,255,255,.14); font-variant-numeric: tabular-nums;
+  white-space: nowrap; display: none;
+}
+.img-lb-idx.show { display: inline-block; }
+.img-lb-bar span#imgLbCap { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .img-lb-bar a { color: #93c5fd; text-decoration: none; white-space: nowrap; }
 .img-lb-bar a:hover { text-decoration: underline; }
 
@@ -1658,13 +1700,18 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 <!-- Session Action Popover -->
 <div class="pop-menu" id="moreMenu"></div>
 
-<!-- Image Lightbox -->
+<!-- Image Lightbox (bounded inside message stage, between header & composer) -->
 <div class="img-lightbox" id="imgLightbox" role="dialog" aria-label="查看大图">
   <button type="button" class="img-lb-close" id="imgLbClose" title="关闭 (Esc)">×</button>
-  <img id="imgLbImg" src="" alt="">
+  <div class="img-lb-stage">
+    <button type="button" class="img-lb-nav prev" id="imgLbPrev" title="上一张 (←)" aria-label="上一张">‹</button>
+    <img id="imgLbImg" src="" alt="">
+    <button type="button" class="img-lb-nav next" id="imgLbNext" title="下一张 (→)" aria-label="下一张">›</button>
+  </div>
   <div class="img-lb-bar">
+    <span class="img-lb-idx" id="imgLbIdx"></span>
     <span id="imgLbCap"></span>
-    <a id="imgLbOpen" href="#" target="_blank" rel="noopener">新标签页打开原图</a>
+    <a id="imgLbOpen" href="#" target="_blank" rel="noopener">原图</a>
   </div>
 </div>
 
@@ -2903,27 +2950,152 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#jumpBtn').onclick = () => {
     $('#chatScroll').scrollTo({ top: $('#chatScroll').scrollHeight, behavior: 'smooth' });
   };
-  function openLightbox(src, cap) {
+  const lbState = { items: [], idx: 0, closing: false };
+  function syncLightboxBounds() {
     const lb = $('#imgLightbox');
-    $('#imgLbImg').src = src;
-    $('#imgLbImg').alt = cap || '';
-    $('#imgLbCap').textContent = cap || '';
-    $('#imgLbOpen').href = src;
+    const hdr = document.querySelector('.stage-hdr');
+    const comp = document.querySelector('.composer-wrap');
+    const sc = $('#chatScroll');
+    const top = hdr ? Math.max(0, Math.round(hdr.getBoundingClientRect().bottom)) : 56;
+    const compTop = comp ? comp.getBoundingClientRect().top : window.innerHeight;
+    const bottom = Math.max(0, Math.round(window.innerHeight - compTop));
+    const scRect = sc ? sc.getBoundingClientRect() : null;
+    const left = scRect ? Math.max(0, Math.round(scRect.left)) : 0;
+    const right = scRect ? Math.max(0, Math.round(window.innerWidth - scRect.right)) : 0;
+    lb.style.top = top + 'px';
+    lb.style.bottom = bottom + 'px';
+    lb.style.left = left + 'px';
+    lb.style.right = right + 'px';
+  }
+  function renderLightboxItem() {
+    const item = lbState.items[lbState.idx];
+    if (!item) return;
+    const imgEl = $('#imgLbImg');
+    imgEl.style.transition = '';
+    imgEl.style.transform = '';
+    imgEl.style.opacity = '';
+    imgEl.src = item.src;
+    imgEl.alt = item.cap || '';
+    $('#imgLbCap').textContent = item.cap || '';
+    $('#imgLbOpen').href = item.src;
+    const multi = lbState.items.length > 1;
+    $('#imgLbPrev').classList.toggle('show', multi);
+    $('#imgLbNext').classList.toggle('show', multi);
+    const idxEl = $('#imgLbIdx');
+    idxEl.classList.toggle('show', multi);
+    if (multi) idxEl.textContent = `${lbState.idx + 1} / ${lbState.items.length}`;
+  }
+  function stepLightbox(delta) {
+    if (lbState.items.length <= 1) return;
+    lbState.idx = (lbState.idx + delta + lbState.items.length) % lbState.items.length;
+    renderLightboxItem();
+  }
+  function openLightbox(src, cap, clickedImg) {
+    const allImgs = [...document.querySelectorAll('#chatInner img[data-lightbox]')];
+    lbState.items = allImgs.map(el => ({
+      src: el.getAttribute('src') || '',
+      cap: el.dataset.cap || el.alt || '',
+    })).filter(it => it.src);
+    lbState.idx = clickedImg ? Math.max(0, allImgs.indexOf(clickedImg)) : 0;
+    if (!lbState.items.length && src) {
+      lbState.items = [{ src, cap: cap || '' }];
+      lbState.idx = 0;
+    }
+    lbState.closing = false;
+    syncLightboxBounds();
+    const lb = $('#imgLightbox');
+    lb.classList.remove('closing');
+    lb.style.background = '';
+    renderLightboxItem();
     lb.classList.add('open');
   }
   function closeLightbox() {
     const lb = $('#imgLightbox');
-    lb.classList.remove('open');
-    $('#imgLbImg').src = '';
+    if (!lb.classList.contains('open') || lbState.closing) return;
+    lbState.closing = true;
+    lb.classList.add('closing');
+    setTimeout(() => {
+      lb.classList.remove('open', 'closing');
+      lb.style.background = '';
+      const imgEl = $('#imgLbImg');
+      imgEl.src = '';
+      imgEl.style.transform = '';
+      imgEl.style.opacity = '';
+      lbState.closing = false;
+    }, 160);
   }
-  $('#imgLbClose').onclick = closeLightbox;
-  $('#imgLightbox').addEventListener('click', e => {
-    if (e.target === $('#imgLightbox')) closeLightbox();
+  $('#imgLbClose').onclick = e => { e.stopPropagation(); closeLightbox(); };
+  $('#imgLbPrev').onclick = e => { e.stopPropagation(); stepLightbox(-1); };
+  $('#imgLbNext').onclick = e => { e.stopPropagation(); stepLightbox(1); };
+  $('#imgLbImg').addEventListener('click', e => {
+    e.stopPropagation();
+    closeLightbox();
   });
+  $('#imgLightbox').addEventListener('click', e => {
+    if (e.target === $('#imgLightbox') || e.target.classList.contains('img-lb-stage')) closeLightbox();
+  });
+  // Touch gesture inside lightbox: swipe down to close, swipe left/right to switch photos
+  (() => {
+    const lb = $('#imgLightbox');
+    const imgEl = $('#imgLbImg');
+    let sx = 0, sy = 0, axis = '', tracking = false, lastDy = 0, lastDx = 0;
+    lb.addEventListener('touchstart', e => {
+      if (e.touches.length !== 1) { tracking = false; return; }
+      if (e.target.closest('button, a')) { tracking = false; return; }
+      const t = e.touches[0];
+      sx = t.clientX; sy = t.clientY;
+      axis = ''; tracking = true; lastDy = 0; lastDx = 0;
+    }, { passive: true });
+    lb.addEventListener('touchmove', e => {
+      if (!tracking || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      const dx = t.clientX - sx, dy = t.clientY - sy;
+      if (!axis) {
+        if (Math.hypot(dx, dy) < 10) return;
+        axis = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x';
+      }
+      if (axis === 'y' && dy > 0) {
+        lastDy = dy;
+        const ratio = Math.min(1, dy / 220);
+        imgEl.style.transition = 'none';
+        imgEl.style.transform = `translateY(${dy}px) scale(${(1 - ratio * 0.14).toFixed(3)})`;
+        lb.style.background = `rgba(10, 12, 18, ${(0.78 * (1 - ratio * 0.7)).toFixed(3)})`;
+      } else if (axis === 'x' && lbState.items.length > 1) {
+        lastDx = dx;
+        imgEl.style.transition = 'none';
+        imgEl.style.transform = `translateX(${dx * 0.45}px)`;
+      }
+    }, { passive: true });
+    const finishTouch = () => {
+      if (!tracking) return;
+      tracking = false;
+      imgEl.style.transition = '';
+      if (axis === 'y' && lastDy > 65) {
+        closeLightbox();
+        return;
+      }
+      if (axis === 'x' && Math.abs(lastDx) > 55 && lbState.items.length > 1) {
+        stepLightbox(lastDx < 0 ? 1 : -1);
+        return;
+      }
+      imgEl.style.transform = '';
+      lb.style.background = '';
+    };
+    lb.addEventListener('touchend', finishTouch, { passive: true });
+    lb.addEventListener('touchcancel', finishTouch, { passive: true });
+    window.addEventListener('resize', () => { if (lb.classList.contains('open')) syncLightboxBounds(); });
+  })();
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && $('#imgLightbox').classList.contains('open')) {
+    if (!$('#imgLightbox').classList.contains('open')) return;
+    if (e.key === 'Escape') {
       e.preventDefault();
       closeLightbox();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      stepLightbox(-1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepLightbox(1);
     }
   }, true);
 
@@ -2931,7 +3103,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const lbImg = e.target.closest('img[data-lightbox]');
     if (lbImg) {
       e.preventDefault();
-      openLightbox(lbImg.getAttribute('src') || '', lbImg.dataset.cap || lbImg.alt || '');
+      openLightbox(lbImg.getAttribute('src') || '', lbImg.dataset.cap || lbImg.alt || '', lbImg);
       return;
     }
     if (e.target.closest('#loadOlderBtn')) {
@@ -3342,10 +3514,14 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }).join('');
     const fileHtml = state.attachments.map((a, idx) => {
       const upCls = a.uploading ? ' uploading' : '';
+      const pct = Math.max(0, Math.min(100, Number(a.progress || 0)));
+      const ringSvg = (r, circ) => `<svg class="att-ring" viewBox="0 0 32 32"><circle class="att-ring-bg" cx="16" cy="16" r="${r}"/><circle class="att-ring-fg" cx="16" cy="16" r="${r}" stroke-dasharray="${circ}" stroke-dashoffset="${(circ * (1 - pct / 100)).toFixed(2)}"/></svg>`;
       if (a.is_image && a.previewUrl) {
-        return `<div class="att-item img${upCls}" title="${esc(a.name)}"><img src="${esc(a.previewUrl)}" alt="${esc(a.name)}"><button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
+        const ringHtml = a.uploading ? `<div class="att-ring-overlay">${ringSvg(12, 75.4)}</div>` : '';
+        return `<div class="att-item img${upCls}" data-att-idx="${idx}" title="${esc(a.name)}"><img src="${esc(a.previewUrl)}" alt="${esc(a.name)}">${ringHtml}<button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
       }
-      return `<div class="att-item file${upCls}" title="${esc(a.name)}"><span class="att-fname">${esc(a.name)}</span><button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
+      const fileRing = a.uploading ? ringSvg(12, 75.4) : '';
+      return `<div class="att-item file${upCls}" data-att-idx="${idx}" title="${esc(a.name)}">${fileRing}<span class="att-fname">${esc(a.name)}</span><button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
     }).join('');
     bar.innerHTML = commentHtml + fileHtml;
     bar.classList.add('has');
@@ -3390,6 +3566,36 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     renderAttachments();
   });
 
+  function updateAttProgress(rec, pct) {
+    rec.progress = Math.max(0, Math.min(100, pct));
+    const idx = state.attachments.indexOf(rec);
+    if (idx < 0) return;
+    const fg = document.querySelector(`.att-item[data-att-idx="${idx}"] .att-ring-fg`);
+    if (fg) fg.style.strokeDashoffset = (75.4 * (1 - rec.progress / 100)).toFixed(2);
+  }
+
+  function postUploadWithProgress(payload, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', 'api/upload');
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.upload.onprogress = e => {
+        if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total);
+      };
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
+        if (xhr.status >= 200 && xhr.status < 300 && data.ok !== false) {
+          resolve(data);
+        } else {
+          reject(new Error(data.detail || data.error || `HTTP ${xhr.status}`));
+        }
+      };
+      xhr.onerror = () => reject(new Error('网络错误'));
+      xhr.send(JSON.stringify(payload));
+    });
+  }
+
   async function uploadFiles(fileList) {
     const files = [...(fileList || [])];
     if (!files.length) return;
@@ -3400,20 +3606,25 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       }
       const isImg = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp|gif|heic)$/i.test(file.name);
       const blobUrl = isImg ? URL.createObjectURL(file) : '';
-      const rec = { name: file.name || 'image.png', is_image: isImg, previewUrl: blobUrl, blobUrl, uploading: true, path: '' };
+      const rec = { name: file.name || 'image.png', is_image: isImg, previewUrl: blobUrl, blobUrl, uploading: true, progress: 6, path: '' };
       state.attachments.push(rec);
       renderAttachments();
       try {
         const b64 = await new Promise((resolve, reject) => {
           const fr = new FileReader();
+          fr.onprogress = ev => {
+            if (ev.lengthComputable && ev.total > 0) updateAttProgress(rec, 6 + (ev.loaded / ev.total) * 14);
+          };
           fr.onload = () => resolve(String(fr.result || ''));
           fr.onerror = () => reject(new Error('读取文件失败'));
           fr.readAsDataURL(file);
         });
-        const res = await api('api/upload', {
-          method: 'POST',
-          body: JSON.stringify({ name: rec.name, mime: file.type || '', data_base64: b64 }),
-        });
+        updateAttProgress(rec, 20);
+        const res = await postUploadWithProgress(
+          { name: rec.name, mime: file.type || '', data_base64: b64 },
+          frac => updateAttProgress(rec, 20 + frac * 76)
+        );
+        updateAttProgress(rec, 100);
         rec.uploading = false;
         rec.path = res.path;
         rec.is_image = res.is_image;

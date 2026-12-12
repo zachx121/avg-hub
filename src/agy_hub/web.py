@@ -2140,6 +2140,16 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
                             "log_tail": "",
                             "tasks": [],
                         }
+                # Re-dispatching work to an existing subagent via send_message
+                if include_subagents and body_after_hdr.startswith('Message sent to "'):
+                    m_to = re.match(r'Message sent to "([^"]+)"', body_after_hdr)
+                    if m_to:
+                        sub_id = m_to.group(1).strip()
+                        if sub_id in subagents_map:
+                            entry_ts = _statusline.parse_iso_timestamp(str(obj.get("created_at") or ""))
+                            subagents_map[sub_id]["status"] = "running"
+                            if entry_ts:
+                                subagents_map[sub_id]["updated_at"] = float(entry_ts)
 
             elif stype == "SYSTEM_MESSAGE":
                 # Task finished notification (commands with exit code, timers, or cancelled tasks)
@@ -2216,6 +2226,8 @@ def _inspect_agy_conv_tasks(conv_id: str, include_subagents: bool = True) -> Dic
             srec["tasks"] = child["tasks"][:8]
             srec["steps"] = child["steps"]
             if any(t["status"] == "running" for t in srec["tasks"]):
+                srec["status"] = "running"
+            elif child["updated_at"] > 0 and (now_ts - child["updated_at"]) < 45.0:
                 srec["status"] = "running"
             subagents_list.append(srec)
 

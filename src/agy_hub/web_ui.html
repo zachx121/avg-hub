@@ -4400,8 +4400,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
                 const msKey = `${x.id || (idx + 1)}:${x.title}`;
                 const cdone = children.filter(c => c.status === 'done' || c.status === 'skipped').length;
                 const callDone = cdone === children.length;
-                const defaultOpen = (st === 'in_progress');
-                const isOpen = (msKey in prevMsOpen) ? prevMsOpen[msKey] : defaultOpen;
+                const isOpen = (msKey in prevMsOpen) ? prevMsOpen[msKey] : false;
                 const cntCls = callDone ? 'done' : (st === 'in_progress' ? 'in_progress' : '');
                 const childHtml = children.map(c => {
                   const cst = c.status || 'pending';

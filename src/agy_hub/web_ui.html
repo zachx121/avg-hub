@@ -4636,40 +4636,17 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       return `${location.origin}${boxPrefix}filebrowser/files${encoded}`;
     };
     const resGroupMeta = {
-      online: { label: '线上资源', order: 1, cls: 'online' },
-      webapp: { label: 'WebApp', order: 2, cls: 'webapp' },
-      doc:    { label: '文档', order: 3, cls: 'doc' },
-      code:   { label: '代码与数据', order: 4, cls: 'code' },
-      other:  { label: '其他', order: 99, cls: 'other' },
-    };
-    const resSubBadge = (r, grpKey) => {
-      const t = String(r.type || '').toLowerCase();
-      const target = String(r.target || '');
-      const low = target.toLowerCase();
-      if (grpKey === 'online') {
-        const m = { dorado: 'Dorado', cron: 'Cron', merlin: 'Merlin', tensortok: 'TensorTok', maxwell: 'Maxwell', tce: 'TCE', aeolus: 'Aeolus', viking: 'Viking' };
-        return m[t] || '';
-      }
-      if (grpKey === 'doc') {
-        if (low.endsWith('.md') || low.endsWith('.markdown')) return 'MD';
-        if (low.includes('larkoffice.com') || low.includes('feishu.cn')) return '飞书';
-        if (low.endsWith('.pdf')) return 'PDF';
-        return '';
-      }
-      if (grpKey === 'code') {
-        if (t === 'repo') return 'Repo';
-        if (low.startsWith('tos://')) return 'TOS';
-        if (low.startsWith('hdfs://')) return 'HDFS';
-        if (t === 'dir' || target.startsWith('/')) return 'Dir';
-        return '';
-      }
-      return '';
+      '线上资源':   { order: 1, cls: 'online' },
+      'WebApp':     { order: 2, cls: 'webapp' },
+      '文档':       { order: 3, cls: 'doc' },
+      '代码与数据': { order: 4, cls: 'code' },
+      '其他':       { order: 99, cls: 'other' },
     };
     const resGroupsMap = new Map();
     for (const r of resources) {
-      const gKey = String(r.group || 'other');
-      if (!resGroupsMap.has(gKey)) resGroupsMap.set(gKey, []);
-      resGroupsMap.get(gKey).push(r);
+      const gName = String(r.group || '其他').trim() || '其他';
+      if (!resGroupsMap.has(gName)) resGroupsMap.set(gName, []);
+      resGroupsMap.get(gName).push(r);
     }
     const sortedResGroups = [...resGroupsMap.entries()].sort((a, b) => {
       const oa = resGroupMeta[a[0]] ? resGroupMeta[a[0]].order : 50;
@@ -4678,15 +4655,15 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     });
     const resCardsHtml = sortedResGroups.length
       ? `<div class="td-card td-res-card">
-          ${sortedResGroups.map(([gKey, items]) => {
-            const meta = resGroupMeta[gKey] || { label: gKey, cls: 'other' };
-            const isOpen = (gKey in prevResGrpOpen) ? prevResGrpOpen[gKey] : false;
+          ${sortedResGroups.map(([gName, items]) => {
+            const meta = resGroupMeta[gName] || { cls: 'other' };
+            const isOpen = (gName in prevResGrpOpen) ? prevResGrpOpen[gName] : false;
             const rowsHtml = items.map(r => {
               const target = String(r.target || '');
               const isUrl = /^https?:\/\//i.test(target);
               const boxUrl = !isUrl ? buildBoxFileUrl(target) : '';
               const openHref = isUrl ? target : boxUrl;
-              const badge = resSubBadge(r, gKey);
+              const badge = String(r.tag || '').trim();
               const badgeHtml = badge ? `<span class="td-res-subtag ${esc(meta.cls)}">${esc(badge)}</span>` : '';
               const nameHtml = openHref
                 ? `<a class="td-res-name" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer" title="${esc(target)}">${esc(r.title)}</a>`
@@ -4707,10 +4684,10 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
                 ${noteHtml}
               </div>`;
             }).join('');
-            return `<details class="td-res-grp" data-res-grp="${esc(gKey)}" ${isOpen ? 'open' : ''}>
+            return `<details class="td-res-grp" data-res-grp="${esc(gName)}" ${isOpen ? 'open' : ''}>
               <summary class="td-res-grp-sum">
                 <span class="td-res-grp-dot ${esc(meta.cls)}"></span>
-                <span>${esc(meta.label)}</span>
+                <span>${esc(gName)}</span>
                 <span class="td-res-grp-r">
                   <span class="td-res-grp-cnt">${items.length}</span>
                   <span class="td-res-grp-chev">▸</span>

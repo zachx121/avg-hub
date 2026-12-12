@@ -679,93 +679,30 @@ def cmd_tasks(argv: List[str]) -> None:
         return
 
 
-_HUB_RESOURCE_TYPES = {
-    "web", "webapp", "doc", "online",
-    "dorado", "cron", "merlin", "tensortok", "maxwell", "tce", "aeolus", "viking",
-    "repo", "dir", "data", "other",
+_HUB_RESOURCE_GROUP_ALIASES = {
+    "online": "线上资源",
+    "线上": "线上资源",
+    "线上资源": "线上资源",
+    "webapp": "WebApp",
+    "web": "WebApp",
+    "doc": "文档",
+    "docs": "文档",
+    "文档": "文档",
+    "code": "代码与数据",
+    "data": "代码与数据",
+    "repo": "代码与数据",
+    "dir": "代码与数据",
+    "代码与数据": "代码与数据",
+    "other": "其他",
+    "其他": "其他",
 }
-_HUB_ONLINE_TYPES = {"online", "dorado", "cron", "merlin", "tensortok", "maxwell", "tce", "aeolus", "viking"}
-_HUB_DOC_EXTS = (".md", ".markdown", ".pdf", ".txt", ".docx", ".doc", ".pptx", ".xlsx", ".csv")
 
 
-def _infer_resource_type(target: str, explicit: str = "", title: str = "") -> str:
-    ex = str(explicit or "").strip().lower()
-    if ex in _HUB_RESOURCE_TYPES:
-        return "webapp" if ex == "web" and not _looks_like_online_platform(target, title) else ex
-    t = str(target or "").strip()
-    low = t.lower()
-    tlow = f"{low} {str(title or '').lower()}"
-    if any(k in low for k in ("larkoffice.com", "feishu.cn", "docs.google.com", "/docx/", "/wiki/", "/sheets/", "/base/")):
-        return "doc"
-    if t.startswith(("/", "~/")) and low.endswith(_HUB_DOC_EXTS):
-        return "doc"
-    if any(k in low for k in ("github.com", "gitlab.", "code.byted.org", ".git")) or low.startswith("git@"):
-        return "repo"
-    online_sub = _infer_online_subtype(low, tlow)
-    if online_sub:
-        return online_sub
-    if low.startswith(("http://", "https://")):
-        return "webapp"
-    if low.startswith(("tos://", "hdfs://", "s3://")):
-        return "data"
-    if t.startswith(("/", "~/")):
-        return "dir"
-    return "other"
-
-
-def _infer_online_subtype(target_low: str, combined_low: str) -> str:
-    if any(k in combined_low for k in ("dataleap", "dorado")):
-        return "dorado"
-    if any(k in combined_low for k in ("cronjob", "abox cron", "crontab")):
-        return "cron"
-    if any(k in combined_low for k in ("tensortok",)):
-        return "tensortok"
-    if any(k in combined_low for k in ("ml.tiktok-row.net", "merlin")):
-        return "merlin"
-    if any(k in combined_low for k in ("maxwell", "galileo", "shark")):
-        return "maxwell"
-    if any(k in combined_low for k in ("tce.", "tce ", "tce服务", "tce 服务", "bytecloud", "argos", "tcc")):
-        return "tce"
-    if "aeolus" in combined_low:
-        return "aeolus"
-    if "viking" in combined_low:
-        return "viking"
-    return ""
-
-
-def _looks_like_online_platform(target: str, title: str = "") -> bool:
-    low = str(target or "").strip().lower()
-    # Keep ABox / Miaoda webapps as webapp even if their title mentions dorado/maxwell
-    if any(k in low for k in ("devbox.tiktok-row.net", "devbox.tiktokr.org", "aiforce.cloud")):
-        return False
-    return bool(_infer_online_subtype(low, f"{low} {str(title or '').lower()}"))
-
-
-def _infer_resource_group(target: str, rtype: str, title: str = "", explicit_group: str = "") -> str:
-    eg = str(explicit_group or "").strip()
-    if eg:
-        low_g = eg.lower()
-        alias_map = {
-            "online": "online", "线上": "online", "线上资源": "online", "service": "online", "services": "online",
-            "doc": "doc", "docs": "doc", "文档": "doc",
-            "web": "webapp", "webapp": "webapp", "webapps": "webapp", "app": "webapp",
-            "code": "code", "data": "code", "repo": "code", "dir": "code", "代码与数据": "code", "代码": "code", "数据": "code",
-            "other": "other", "其他": "other",
-        }
-        return alias_map.get(low_g, eg)
-    rt = str(rtype or "").strip().lower()
-    if rt in _HUB_ONLINE_TYPES or (rt in ("web", "webapp", "other") and _looks_like_online_platform(target, title)):
-        return "online"
-    if rt == "doc":
-        return "doc"
-    if rt in ("web", "webapp"):
-        return "webapp"
-    if rt in ("repo", "dir", "data"):
-        return "code"
-    t = str(target or "").strip().lower()
-    if t.startswith(("/", "~/", "tos://", "hdfs://", "s3://")):
-        return "code"
-    return "other"
+def _norm_resource_group(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return "其他"
+    return _HUB_RESOURCE_GROUP_ALIASES.get(s.lower(), s)
 
 
 def _hub_resource_file(conv_id: str) -> Optional[pathlib.Path]:
@@ -788,19 +725,16 @@ def _normalize_resources(raw_items: Any) -> List[Dict[str, Any]]:
             continue
         if not title:
             title = target
-        raw_type = str(item.get("type") or "")
-        rtype = _infer_resource_type(target, raw_type, title)
-        # Re-upgrade legacy type='web' pointing to Dorado/Merlin/Maxwell/TCE into online subtype
-        if rtype == "web" and _looks_like_online_platform(target, title):
-            rtype = _infer_online_subtype(target.lower(), f"{target.lower()} {title.lower()}") or "online"
-        group = _infer_resource_group(target, rtype, title, str(item.get("group") or ""))
+        group = _norm_resource_group(item.get("group"))
+        tag = str(item.get("tag") or item.get("type") or "").strip()[:20]
         rec: Dict[str, Any] = {
             "id": str(idx),
+            "group": group,
             "title": title,
             "target": target,
-            "type": rtype,
-            "group": group,
         }
+        if tag:
+            rec["tag"] = tag
         desc = str(item.get("description") or item.get("note") or "").strip()
         if desc:
             rec["description"] = desc[:240]
@@ -845,8 +779,8 @@ def cmd_resources(argv: List[str]) -> None:
     p.add_argument("action", choices=["set", "add", "remove", "rm", "list", "clear"], help="Action to perform")
     p.add_argument("items", nargs="*", help="Arguments: add '<title>' '<url_or_path>'; remove '<id_or_target>'")
     p.add_argument("--conv", default="", help="Target conversation ID (defaults to current conversation)")
-    p.add_argument("--type", dest="rtype", default="", help="Resource type: webapp|doc|online|dorado|cron|merlin|tensortok|maxwell|tce|aeolus|viking|repo|dir|data|other (auto-inferred if omitted)")
-    p.add_argument("--group", default="", help="Optional 2nd-level group: online|webapp|doc|code|other or custom label (auto-inferred if omitted)")
+    p.add_argument("--group", default="", help="2nd-level section name: 线上资源|WebApp|文档|代码与数据 (or custom group name)")
+    p.add_argument("--tag", "--type", dest="tag", default="", help="Optional short badge label (e.g. Dorado, Merlin, Cron, MD, 飞书, Repo)")
     p.add_argument("--note", default="", help="Optional short description")
     p.add_argument("--json", dest="json_payload", default="", help="JSON array for 'set', or JSON output for 'list'")
     p.add_argument("--stdin", action="store_true", help="Read JSON array from stdin for 'set'")
@@ -867,8 +801,9 @@ def cmd_resources(argv: List[str]) -> None:
             return
         for r in res:
             note = f"  ({r['description']})" if r.get("description") else ""
-            grp = r.get("group", "other")
-            print(f"{r['id']}. [{grp}/{r['type'].upper()}] {r['title']} -> {r['target']}{note}")
+            grp = r.get("group", "其他")
+            tag = f"/{r['tag']}" if r.get("tag") else ""
+            print(f"{r['id']}. [{grp}{tag}] {r['title']} -> {r['target']}{note}")
         return
 
     if args.action == "clear":
@@ -896,7 +831,7 @@ def cmd_resources(argv: List[str]) -> None:
 
     if args.action == "add":
         if len(args.items) < 2:
-            print('Usage: agy-hub resource add "<title>" "<url_or_path>" [--type ...] [--group online|webapp|doc|code|other] [--note "..."]', file=sys.stderr)
+            print('Usage: agy-hub resource add "<title>" "<url_or_path>" --group "<分组>" [--tag "<标签>"] [--note "..."]', file=sys.stderr)
             sys.exit(1)
         title, target = args.items[0].strip(), args.items[1].strip()
         res, _ = load_hub_resources(conv_id)
@@ -904,18 +839,18 @@ def cmd_resources(argv: List[str]) -> None:
         for r in res:
             if r["target"] == target:
                 r["title"] = title
-                if args.rtype:
-                    r["type"] = args.rtype
                 if args.group.strip():
-                    r["group"] = args.group.strip()
+                    r["group"] = _norm_resource_group(args.group)
+                if args.tag.strip():
+                    r["tag"] = args.tag.strip()
                 if args.note.strip():
                     r["description"] = args.note.strip()
                 updated = True
                 break
         if not updated:
-            rec: Dict[str, Any] = {"title": title, "target": target, "type": _infer_resource_type(target, args.rtype, title)}
-            if args.group.strip():
-                rec["group"] = args.group.strip()
+            rec: Dict[str, Any] = {"group": _norm_resource_group(args.group), "title": title, "target": target}
+            if args.tag.strip():
+                rec["tag"] = args.tag.strip()
             if args.note.strip():
                 rec["description"] = args.note.strip()
             res.append(rec)

@@ -134,30 +134,39 @@ agy-hub milestone clear
 
 ## 6. 跨引擎项目资源 (`agy-hub resource`)
 
-用于把与当前项目相关的关键入口沉淀到 AGY Hub 右侧 `Workspace -> RESOURCES` 栏（AGY / Codex / CC 通用，跨 `/compact` 持久保留）。WebApp 内自动按**二级分栏**折叠归类并以紧凑列表行展示：
-- **线上资源 (`online`)**：Dorado 任务 (`dorado`)、Abox CronJob (`cron`)、Merlin 实时 GPU 服务 (`merlin`)、Tensortok 调度 (`tensortok`)、Maxwell 规则/因子 (`maxwell`)、TCE 服务 (`tce`)、Aeolus (`aeolus`)、Viking (`viking`) 等。
-- **WebApp (`webapp`)**：ABox / 妙搭 WebApp 页面。
-- **文档 (`doc`)**：飞书文档/表格/Wiki/Base，以及本机 `.md` / `.pdf` 等文档（本机绝对路径在右侧自动带「复制路径 + File Browser 打开」双按钮）。
-- **代码与数据 (`code`)**：Git 仓库 (`repo`)、本机目录 (`dir`)、TOS/HDFS 数据前缀 (`data`)。
-- 也支持 `--group <自定义组名>` 显式指定分组；不传 `--type` / `--group` 时会按 URL/路径/标题自动推断。同 `target` 重复 `add` 会幂等更新。
+用于把与当前项目相关的关键入口沉淀到 AGY Hub 右侧 `Workspace -> RESOURCES` 栏（AGY / Codex / CC 通用，跨 `/compact` 持久保留）。**代码不做正则/关键词猜测，完全由 Agent 按下列设计思路显式指定 `group`（二级分栏）与 `tag`（短微标）**。
+
+**分级合并设计原则**：
+- 右侧空间有限，**必须先按资源性质合并到二级分栏**（默认折叠，点开看紧凑列表行），不要把所有链接和路径平铺成一长串。
+- 推荐按以下 4 个标准二级分栏归类（若项目有特殊模块，也允许自定义简洁的中文 `group` 名）：
+  1. **`线上资源`**（`group: "线上资源"`）：一切**在线运行/调度的生产与准生产实体**——如 Dorado 调度任务（`tag: "Dorado"`）、Abox CronJob（`tag: "Cron"`）、Merlin 实时 GPU 服务（`tag: "Merlin"`）、TensorTok 调度（`tag: "TensorTok"`）、Maxwell 规则与因子（`tag: "Maxwell"`）、TCE 服务（`tag: "TCE"`）、Aeolus 看板（`tag: "Aeolus"`）、Viking 向量库（`tag: "Viking"`）等。
+  2. **`WebApp`**（`group: "WebApp"`）：给人打开浏览、复核、交互的 Web 页面（如 ABox 上的审阅台 / 看板、妙搭页面等）。
+  3. **`文档`**（`group: "文档"`）：飞书文档/表格/Wiki/Base（`tag: "飞书"`）以及本机 `.md` / `.pdf` 评测报告与设计文档（`tag: "MD"`）。本机文件务必写**绝对路径**（如 `/root/workspace/.../report.md`），WebApp 会自动在右侧生成「`⧉` 复制绝对路径 + `↗` 在 File Browser 打开」双按钮。
+  4. **`代码与数据`**（`group: "代码与数据"`）：Git 代码仓（`tag: "Repo"`）、关键本机数据/脚本目录（`tag: "Dir"`）、TOS/HDFS 存储前缀（`tag: "TOS"` / `"HDFS"`）。
+- **字段书写规范**：
+  - `title`：简洁一眼能懂的名称（如 `Dorado 每日导出 (308673834)`、`多帧聚类方案定稿`），不塞完整 URL 或长路径。
+  - `target`：完整 URL、本机绝对路径（`/root/...`）、TOS 路径或线上服务/规则标识；HTTP 链接与本机绝对路径会自动生成跳转按钮。
+  - `tag`（可选）：2~8 字简短微标，用于区分同组内的具体平台或格式（如 `Dorado` / `Merlin` / `Cron` / `MD` / `飞书` / `Repo` / `TOS`）；同组无需区分时（如 `WebApp`）可省略。
+  - `description` / `--note`（可选）：一句极简说明（用途、分支、调度时间或关键版本），不重复路径。
 
 ```bash
-# 增量添加（自动识别当前对话 ID，也可用 --conv <id> 指定）
-agy-hub resource add "Dorado 每日导出 (308673834)" "https://dataleap-sg.tiktok-row.net/..." --type dorado --note "每日 09:10 触发"
-agy-hub resource add "Merlin 2B v6.0 服务" "zp2b_q35_serving" --type merlin --note "ROW A10G 实时推理"
-agy-hub resource add "zp-bench 复核页" "https://devbox.tiktok-row.net/bric_tong.zhou1/zp-bench" --type webapp --note "冲突簇与每日Trend复核"
-agy-hub resource add "评测报告" "/root/workspace/reports/eval.md" --type doc
-agy-hub resource add "训练代码仓" "/root/workspace/sft_v5" --type repo
-
-# 批量整理写入（推荐）
+# 方式 1：批量整理写入（最推荐，由 Agent 统筹分级后一次性写入）
 agy-hub resource set --stdin <<'EOF'
 [
-  {"title": "Dorado 每日导出", "target": "https://dataleap-sg.tiktok-row.net/...", "type": "dorado", "description": "09:10 调度"},
-  {"title": "zp-bench 复核页", "target": "https://devbox.tiktok-row.net/bric_tong.zhou1/zp-bench", "type": "webapp"},
-  {"title": "方案定稿", "target": "/root/workspace/reports/design.md", "type": "doc"},
-  {"title": "训练脚本仓", "target": "/root/workspace/sft_v5", "type": "repo"}
+  {"group": "线上资源", "tag": "Dorado", "title": "每日导出任务 (308673834)", "target": "https://dataleap-sg.tiktok-row.net/...", "description": "09:10 导出并触发 ABox + GPU 聚类"},
+  {"group": "线上资源", "tag": "Merlin", "title": "Qwen3.5-2B v6.0 推理服务", "target": "zp2b_q35_serving", "description": "ROW A10G vLLM 0.31.0"},
+  {"group": "线上资源", "tag": "Cron",   "title": "每日聚类汇总定时任务", "target": "abox cron: daily_cluster_report", "description": "每天 10:00 推送飞书"},
+  {"group": "WebApp",   "title": "zp-bench 审阅台", "target": "https://devbox.tiktok-row.net/bric_tong.zhou1/zp-bench", "description": "规则命中 / 每日Trend / 冲突簇复核"},
+  {"group": "文档",     "tag": "飞书",   "title": "项目主方案文档", "target": "https://bytedance.my.larkoffice.com/docx/xxxx", "description": "整体架构与评测结论"},
+  {"group": "文档",     "tag": "MD",     "title": "多帧聚类方案定稿", "target": "/root/workspace/reports/design.md", "description": "S0~S3 架构与 H1/H2 实测"},
+  {"group": "代码与数据", "tag": "Repo", "title": "Serving 服务仓 (bric_feed_cn_issue)", "target": "/root/workspace/bric_feed_cn_issue", "description": "master 分支"},
+  {"group": "代码与数据", "tag": "TOS",  "title": "SG LoRA 权重前缀", "target": "tos://bric-feed-frame-extract-v3-sg/...", "description": "4B v5.3 与 2B v6.0 权重"}
 ]
 EOF
+
+# 方式 2：增量添加 / 更新（同 target 幂等更新；自动识别当前对话 ID，也可用 --conv <id>）
+agy-hub resource add "每日导出任务" "https://dataleap-sg.tiktok-row.net/..." --group "线上资源" --tag "Dorado" --note "09:10 触发"
+agy-hub resource add "评测报告" "/root/workspace/reports/eval.md" --group "文档" --tag "MD"
 
 # 查看 / 删除 / 清空
 agy-hub resource list

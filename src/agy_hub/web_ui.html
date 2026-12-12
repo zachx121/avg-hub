@@ -3428,6 +3428,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
 
     lb.addEventListener('touchstart', e => {
+      e.stopPropagation();
       if (e.target.closest('button, a')) { mode = ''; return; }
       if (e.touches.length === 2) {
         startPinch(e.touches[0], e.touches[1]);
@@ -5400,7 +5401,8 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       $('#newModal').classList.contains('open') ||
       $('#moreMenu').classList.contains('open') ||
       $('#slashMenu').classList.contains('open') ||
-      $('#commentPop').classList.contains('open')
+      $('#commentPop').classList.contains('open') ||
+      $('#imgLightbox').classList.contains('open')
     ) return;
     const t = e.touches[0];
     const isOpen = $('#rail').classList.contains('open');

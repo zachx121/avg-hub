@@ -46,6 +46,7 @@ PRESENCE_DIR = APP_DATA_DIR / "presence"
 AUDIT_LOG_PATH = APP_DATA_DIR / "agy-hub-messages.jsonl"
 EXT_META_PATH = APP_DATA_DIR / "agy-hub-ext-meta.json"
 HUB_TASKS_DIR = APP_DATA_DIR / "agy-hub-tasks"
+HUB_RESOURCES_DIR = APP_DATA_DIR / "agy-hub-resources"
 CODEX_HOME = pathlib.Path(os.environ.get("CODEX_HOME", str(pathlib.Path.home() / ".codex")))
 TMUX_SESSION_DEFAULT = "agy-hub"
 
@@ -675,6 +676,184 @@ def cmd_tasks(argv: List[str]) -> None:
         saved, _ = save_hub_tasklist(conv_id, steps)
         done_cnt = sum(1 for x in saved if x["status"] in ("done", "skipped"))
         print(f"Updated milestone #{idx_str} -> {new_status} ({done_cnt}/{len(saved)})")
+        return
+
+
+_HUB_RESOURCE_TYPES = {"web", "doc", "repo", "dir", "other"}
+
+
+def _infer_resource_type(target: str, explicit: str = "") -> str:
+    ex = str(explicit or "").strip().lower()
+    if ex in _HUB_RESOURCE_TYPES:
+        return ex
+    t = str(target or "").strip()
+    low = t.lower()
+    if any(k in low for k in ("larkoffice.com", "feishu.cn", "docs.google.com", "/docx/", "/wiki/", "/sheets/", "/base/")):
+        return "doc"
+    if any(k in low for k in ("github.com", "gitlab.", "code.byted.org", ".git")) or low.startswith("git@"):
+        return "repo"
+    if low.startswith(("http://", "https://")):
+        return "web"
+    if t.startswith(("/", "~/", "tos://", "hdfs://", "s3://")):
+        return "dir"
+    return "other"
+
+
+def _hub_resource_file(conv_id: str) -> Optional[pathlib.Path]:
+    safe = re.sub(r"[^0-9A-Za-z._-]", "", str(conv_id or "").strip())
+    if not safe:
+        return None
+    return HUB_RESOURCES_DIR / f"{safe}.json"
+
+
+def _normalize_resources(raw_items: Any) -> List[Dict[str, Any]]:
+    if not isinstance(raw_items, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_items, 1):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("name") or "").strip()
+        target = str(item.get("target") or item.get("url") or item.get("path") or "").strip()
+        if not title and not target:
+            continue
+        if not title:
+            title = target
+        rtype = _infer_resource_type(target, str(item.get("type") or ""))
+        rec: Dict[str, Any] = {
+            "id": str(idx),
+            "title": title,
+            "target": target,
+            "type": rtype,
+        }
+        desc = str(item.get("description") or item.get("note") or "").strip()
+        if desc:
+            rec["description"] = desc[:240]
+        out.append(rec)
+    return out
+
+
+def load_hub_resources(conv_id: str) -> Tuple[List[Dict[str, Any]], float]:
+    fp = _hub_resource_file(conv_id)
+    if not fp or not fp.is_file():
+        return [], 0.0
+    try:
+        st = fp.stat()
+        obj = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return [], 0.0
+    raw_items = obj.get("resources") if isinstance(obj, dict) else obj
+    out = _normalize_resources(raw_items)
+    updated_at = float(obj.get("updated_at") or st.st_mtime) if isinstance(obj, dict) else float(st.st_mtime)
+    return out, updated_at
+
+
+def save_hub_resources(conv_id: str, items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], float]:
+    fp = _hub_resource_file(conv_id)
+    if not fp:
+        raise ValueError("invalid conv_id")
+    norm = _normalize_resources(items)
+    now = time.time()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = fp.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"updated_at": now, "resources": norm}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(fp)
+    return norm, now
+
+
+def cmd_resources(argv: List[str]) -> None:
+    """Engine-agnostic project resources CLI: agy-hub resource {set|add|remove|list|clear}."""
+    p = argparse.ArgumentParser(
+        prog="agy-hub resource",
+        description="Manage project resources (webapps, docs, repos, data dirs) shown in AGY Hub Workspace drawer.",
+    )
+    p.add_argument("action", choices=["set", "add", "remove", "rm", "list", "clear"], help="Action to perform")
+    p.add_argument("items", nargs="*", help="Arguments: add '<title>' '<url_or_path>'; remove '<id_or_target>'")
+    p.add_argument("--conv", default="", help="Target conversation ID (defaults to current conversation)")
+    p.add_argument("--type", dest="rtype", default="", choices=["", "web", "doc", "repo", "dir", "other"], help="Resource type (auto-inferred if omitted)")
+    p.add_argument("--note", default="", help="Optional short description")
+    p.add_argument("--json", dest="json_payload", default="", help="JSON array for 'set', or JSON output for 'list'")
+    p.add_argument("--stdin", action="store_true", help="Read JSON array from stdin for 'set'")
+    args = p.parse_args(argv)
+
+    conv_id = args.conv.strip() or _detect_caller_conv_id()
+    if not conv_id:
+        print("Error: could not detect current conversation ID. Pass --conv <conv_id>.", file=sys.stderr)
+        sys.exit(1)
+
+    if args.action == "list":
+        res, updated_at = load_hub_resources(conv_id)
+        if args.json_payload == "1" or "--json" in argv:
+            print(json.dumps({"conv_id": conv_id, "updated_at": updated_at, "resources": res}, ensure_ascii=False, indent=2))
+            return
+        if not res:
+            print("(empty resources)")
+            return
+        for r in res:
+            note = f"  ({r['description']})" if r.get("description") else ""
+            print(f"{r['id']}. [{r['type'].upper()}] {r['title']} -> {r['target']}{note}")
+        return
+
+    if args.action == "clear":
+        fp = _hub_resource_file(conv_id)
+        if fp and fp.is_file():
+            try:
+                fp.unlink()
+            except OSError:
+                pass
+        print(f"Cleared resources for {conv_id[:8]}")
+        return
+
+    if args.action == "set":
+        raw_json_str = sys.stdin.read().strip() if args.stdin else args.json_payload
+        if not raw_json_str:
+            print("Usage: agy-hub resource set --stdin < resources.json  (or --json '[...]')", file=sys.stderr)
+            sys.exit(1)
+        raw = json.loads(raw_json_str)
+        if not isinstance(raw, list):
+            print("Error: --json / --stdin must be a JSON array", file=sys.stderr)
+            sys.exit(1)
+        saved, _ = save_hub_resources(conv_id, [x for x in raw if isinstance(x, dict)])
+        print(f"Updated resources ({len(saved)}) for {conv_id[:8]}")
+        return
+
+    if args.action == "add":
+        if len(args.items) < 2:
+            print('Usage: agy-hub resource add "<title>" "<url_or_path>" [--type web|doc|repo|dir|other] [--note "..."]', file=sys.stderr)
+            sys.exit(1)
+        title, target = args.items[0].strip(), args.items[1].strip()
+        res, _ = load_hub_resources(conv_id)
+        updated = False
+        for r in res:
+            if r["target"] == target:
+                r["title"] = title
+                if args.rtype:
+                    r["type"] = args.rtype
+                if args.note.strip():
+                    r["description"] = args.note.strip()
+                updated = True
+                break
+        if not updated:
+            rec: Dict[str, Any] = {"title": title, "target": target, "type": _infer_resource_type(target, args.rtype)}
+            if args.note.strip():
+                rec["description"] = args.note.strip()
+            res.append(rec)
+        saved, _ = save_hub_resources(conv_id, res)
+        print(f"{'Updated' if updated else 'Added'} resource ({len(saved)} total): {title}")
+        return
+
+    if args.action in ("remove", "rm"):
+        if not args.items:
+            print("Usage: agy-hub resource remove <id_or_target>", file=sys.stderr)
+            sys.exit(1)
+        needle = args.items[0].strip().lstrip("#")
+        res, _ = load_hub_resources(conv_id)
+        kept = [r for r in res if str(r.get("id")) != needle and r.get("target") != needle]
+        if len(kept) == len(res):
+            print(f"Error: resource '{needle}' not found", file=sys.stderr)
+            sys.exit(1)
+        saved, _ = save_hub_resources(conv_id, kept)
+        print(f"Removed resource '{needle}' ({len(saved)} remaining)")
         return
 
 
@@ -4134,6 +4313,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] in ("milestone", "milestones", "tasks", "task"):
         cmd_tasks(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] in ("resource", "resources", "res"):
+        cmd_resources(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "update":
         cmd_update()

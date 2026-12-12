@@ -1,9 +1,9 @@
 ---
 name: agy-hub
 description: >-
-  使用 agy-hub 在多个并行运行的 Antigravity (agy) / Codex 对话及常驻飞书信使 Abox信使(Agy) 之间发现彼此、互发消息、拉起独立新对话或更新 agy-hub 本身。
-  注意：若当前是 Claude Code (cc) 对话，找 cc 对话或 cc 信使（飞书信使 / Abox信使(cc)）默认先用 cc 自带的 ListAgents + SendMessage，不走本 skill；只有目标是 agy / codex 对话或 Abox信使(Agy) 时才用 agy-hub。
-  当用户要求「查一下当前在线的其他对话」「给某个对话或信使发消息 / 通知另一个对话 / 问一下 xxx 对话的进展」「让信使/新开一个 Neon/Carbon/Opus/Codex 独立对话去做某件事」「更新 agy-hub」，或当前对话收到 `【来自 <标题> (<short_id>)】` 格式的跨对话来信需要回复时触发。
+  使用 agy-hub 在多个并行运行的 Antigravity (agy) / Codex / Claude Code 对话及常驻飞书信使之间发现彼此、互发消息、拉起独立新对话，或维护 AGY Hub WebApp 右侧 Workspace 栏的项目里程碑（`agy-hub milestone`）与项目资源（`agy-hub resource`），以及更新 agy-hub 本身。
+  注意：若当前是 Claude Code (cc) 对话，找 cc 对话或 cc 信使（Abox信使(cc)）默认先用 cc 自带的 ListAgents + SendMessage，不走本 skill；跨引擎发消息或维护 milestone / resource 时均使用本 skill。
+  当用户要求「查一下当前在线的其他对话」「给某个对话或信使发消息 / 通知另一个对话」「拉起新对话 / 智囊团」「更新 milestone / 里程碑」「把 webapp / 飞书文档 / repo / 数据目录记到右侧 resources / workspace」「更新 agy-hub」，或当前对话收到 `【来自 <标题> (<short_id>)】` 格式的跨对话来信需要回复时触发。
 ---
 
 # agy-hub 多会话协作与管理
@@ -132,14 +132,42 @@ agy-hub milestone list
 agy-hub milestone clear
 ```
 
-## 6. 更新 `agy-hub`
+## 6. 跨引擎项目资源 (`agy-hub resource`)
+
+用于把与当前项目相关的关键入口沉淀到 AGY Hub 右侧 `Workspace -> RESOURCES` 栏（WebApp、飞书文档/表格、Git Repo、关键数据目录 / TOS 路径等；AGY / Codex / CC 通用，跨 `/compact` 持久保留）。WebApp 中 `http(s)://` 链接点击直接新标签打开，本地/TOS 路径点击一键复制。
+
+- 类型 `--type` 支持 `web` / `doc` / `repo` / `dir` / `other`（不传时按 URL/路径自动推断）。
+- 同 `target` 重复 `add` 会幂等更新标题/备注，不会重复追加。
+
+```bash
+# 增量添加（自动识别当前对话 ID，也可用 --conv <id> 指定）
+agy-hub resource add "zp-bench 复核页" "https://devbox.tiktok-row.net/bric_tong.zhou1/_a/zp-bench/" --type web --note "冲突簇与每日Trend复核"
+agy-hub resource add "项目设计文档" "https://bytedance.larkoffice.com/docx/xxxx" --type doc
+agy-hub resource add "训练代码仓" "/root/workspace/sft_v5" --type repo
+agy-hub resource add "全量数据目录" "/root/workspace/data/v5" --type dir
+
+# 批量整理写入（推荐）
+agy-hub resource set --stdin <<'EOF'
+[
+  {"title": "zp-bench 复核页", "target": "https://devbox.tiktok-row.net/bric_tong.zhou1/_a/zp-bench/", "type": "web", "description": "冲突簇复核"},
+  {"title": "训练脚本仓", "target": "/root/workspace/sft_v5", "type": "repo"}
+]
+EOF
+
+# 查看 / 删除 / 清空
+agy-hub resource list
+agy-hub resource remove 2
+agy-hub resource clear
+```
+
+## 7. 更新 `agy-hub`
 
 ```bash
 agy-hub --update
 ```
 自动拉取最新代码、重新执行 `setup.sh` 并热刷新在线 hub 面板窗口。
 
-## 7. 安全与异常处理
+## 8. 安全与异常处理
 
 - `target_blocked_on_prompt`：目标停留在权限确认弹窗或非输入态，已拒绝投递，切勿强行 `tmux send-keys`。
 - `target_not_agy`：目标 pane 已退回普通 shell，已拒绝投递。

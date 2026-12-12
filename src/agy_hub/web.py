@@ -2348,6 +2348,7 @@ def _collect_claude_tasks(conv_id: str, cwd: str) -> Dict[str, Any]:
     if not steps_list:
         _, _, _, steps_list, _ = parse_claude_messages(conv_id, cwd=cwd, limit=10)
     milestones, _ = _hub.load_hub_tasklist(conv_id)
+    resources, _ = _hub.load_hub_resources(conv_id)
     running_count = sum(1 for t in tasks_list if t["status"] == "running") + sum(
         1 for s in subagents_list if s["status"] == "running"
     )
@@ -2356,6 +2357,7 @@ def _collect_claude_tasks(conv_id: str, cwd: str) -> Dict[str, Any]:
         "subagents": subagents_list,
         "steps": steps_list,
         "milestones": milestones,
+        "resources": resources,
         "running_count": running_count,
     }
 
@@ -2898,11 +2900,13 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             conv = _find_conv_by_id(conv_id, server.tmux_session)
             if conv:
                 milestones, _ = _hub.load_hub_tasklist(conv.conv_id)
+                resources, _ = _hub.load_hub_resources(conv.conv_id)
                 if conv.engine == "agy":
                     info = _inspect_agy_conv_tasks(conv.conv_id, include_subagents=True)
                     info["milestones"] = milestones
+                    info["resources"] = resources
                 else:
-                    info = {"tasks": [], "subagents": [], "steps": [], "milestones": milestones, "running_count": 0}
+                    info = {"tasks": [], "subagents": [], "steps": [], "milestones": milestones, "resources": resources, "running_count": 0}
                 self._send_json({"ok": True, "now": time.time(), **info})
                 return
             csess = _find_claude_session(conv_id)

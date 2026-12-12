@@ -1488,6 +1488,36 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .td-council-snip {
   flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.td-res-item {
+  display: flex; align-items: flex-start; gap: 8px;
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 8px 10px;
+  color: inherit; text-decoration: none; cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.td-res-item:hover { border-color: var(--acc); background: var(--surface2); }
+.td-res-tag {
+  font-family: var(--mono); font-size: 9.5px; font-weight: 700;
+  padding: 2px 5px; border-radius: 5px; flex-shrink: 0; margin-top: 1px;
+  letter-spacing: .03em; background: var(--surface2); color: var(--ink2);
+}
+.td-res-tag.web { background: rgba(37, 99, 235, .12); color: #2563eb; }
+.td-res-tag.doc { background: rgba(22, 163, 74, .12); color: #16a34a; }
+.td-res-tag.repo { background: rgba(124, 58, 237, .12); color: #7c3aed; }
+.td-res-tag.dir { background: rgba(217, 119, 6, .12); color: #d97706; }
+.td-res-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.td-res-title {
+  font-size: 12.5px; font-weight: 560; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.td-res-target {
+  font-family: var(--mono); font-size: 10.5px; color: var(--ink3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.td-res-act {
+  font-size: 12px; color: var(--ink3); flex-shrink: 0; padding-top: 1px;
+}
+.td-res-item:hover .td-res-act { color: var(--acc); }
 .hdr-parent-btn {
   display: inline-flex; align-items: center; gap: 3px;
   max-width: 170px; height: 20px; padding: 0 7px; border-radius: 99px;
@@ -1808,11 +1838,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     </section>
   </main>
 
-  <!-- Right Milestones & Background Drawer -->
+  <!-- Right Workspace Drawer (Milestones / Resources / Council / Background) -->
   <aside class="tasks-drawer" id="tasksDrawer">
     <div class="td-hdr">
       <div class="td-title">
-        <span>Milestones</span>
+        <span>Workspace</span>
       </div>
       <div class="td-acts">
         <button class="icon-btn" id="tasksRefreshBtn" title="立即刷新">
@@ -1824,7 +1854,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       </div>
     </div>
     <div class="td-body" id="tasksBody">
-      <div class="td-empty">展开后自动加载当前对话的 Milestones…</div>
+      <div class="td-empty">展开后自动加载当前对话的 Workspace…</div>
     </div>
   </aside>
 </div>
@@ -4360,8 +4390,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     // Snapshot scroll & details open states so live 1s refreshes never jump scroll or reset expanded groups
     const prevBodyTop = body.scrollTop;
     const prevBodyAtBottom = body.scrollHeight > body.clientHeight + 8 && (body.scrollHeight - body.scrollTop - body.clientHeight < 24);
-    const prevBgDet = body.querySelector('details.td-bg-sec:not(.td-council-sec)');
+    const prevBgDet = body.querySelector('details.td-bg-sec:not(.td-council-sec):not(.td-res-sec)');
     const prevBgOpen = prevBgDet ? prevBgDet.open : false;
+    const prevResDet = body.querySelector('details.td-res-sec');
+    const prevResOpen = prevResDet ? prevResDet.open : false;
     const prevCouncilDet = body.querySelector('details.td-council-sec');
     const prevCouncilOpen = prevCouncilDet ? prevCouncilDet.open : false;
     const prevMsOpen = {};
@@ -4383,6 +4415,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const subs = (Array.isArray(data?.subagents) ? data.subagents : []).filter(s => s.status === 'running');
     const tasks = (Array.isArray(data?.tasks) ? data.tasks : []).filter(t => t.status === 'running');
     const milestones = Array.isArray(data?.milestones) ? data.milestones : [];
+    const resources = Array.isArray(data?.resources) ? data.resources : [];
 
     const pill = () => '<span class="td-pill running">运行中</span>';
     const ico = st => st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
@@ -4440,7 +4473,40 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       ${taskListHtml}
     </div>`;
 
-    // 2. COUNCIL section: spawned child sessions belonging to current project (default open when non-empty)
+    // 2. RESOURCES section (default collapsed; URLs open in new tab, local/TOS paths copy on click)
+    const resTypeLabel = t => ({ web: 'WEB', doc: 'DOC', repo: 'REPO', dir: 'DIR' }[t] || 'LINK');
+    const shortTarget = t => {
+      const s = String(t || '');
+      return s.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    };
+    const resCardsHtml = resources.length
+      ? resources.map(r => {
+          const isUrl = /^https?:\/\//i.test(r.target || '');
+          const rtype = r.type || 'other';
+          const descHtml = r.description ? `<div class="td-task-desc">${esc(r.description)}</div>` : '';
+          const inner = `
+            <span class="td-res-tag ${esc(rtype)}">${resTypeLabel(rtype)}</span>
+            <div class="td-res-main">
+              <div class="td-res-title">${esc(r.title)}</div>
+              <div class="td-res-target" title="${esc(r.target)}">${esc(shortTarget(r.target))}</div>
+              ${descHtml}
+            </div>
+            <span class="td-res-act" title="${isUrl ? '新标签打开' : '复制路径'}">${isUrl ? '↗' : '⧉'}</span>`;
+          if (isUrl) {
+            return `<a class="td-res-item" href="${esc(r.target)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+          }
+          return `<div class="td-res-item" data-copy-res="${esc(r.target)}">${inner}</div>`;
+        }).join('')
+      : `<div class="td-task-empty">暂无项目资源（可让 Agent 通过 agy-hub resource 维护）</div>`;
+    const resSecHtml = `<details class="td-bg-sec td-res-sec" ${prevResOpen ? 'open' : ''}>
+      <summary class="td-bg-sum">
+        <span class="td-bg-sum-l"><span>RESOURCES</span></span>
+        <span class="td-bg-sum-r"><span class="sec-cnt">${resources.length}</span><span class="td-bg-chev">▸</span></span>
+      </summary>
+      <div class="td-bg-body">${resCardsHtml}</div>
+    </details>`;
+
+    // 3. COUNCIL section: spawned child sessions belonging to current project (default collapsed)
     const curSess = currentSession();
     const councilOwnerId = curSess ? (curSess.spawned_by || curSess.conv_id) : '';
     const councilList = councilOwnerId
@@ -4545,7 +4611,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       </div>
     </details>`;
 
-    body.innerHTML = taskSecHtml + councilSecHtml + bgSecHtml;
+    body.innerHTML = taskSecHtml + resSecHtml + councilSecHtml + bgSecHtml;
 
     // Restore log box & outer drawer scroll positions (auto-follow bottom if user was at bottom)
     body.querySelectorAll('.td-log[data-log-id]').forEach(el => {
@@ -4572,7 +4638,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         const curS = currentSession();
         const ownerId = curS ? (curS.spawned_by || curS.conv_id) : '';
         const cSig = ownerId ? state.sessions.filter(x => x.spawned_by === ownerId).map(x => [x.conv_id, x.title, x.updated_at, x.summary, x.claude_busy, x.conv_id === id]) : [];
-        const sig = JSON.stringify([data.subagents || [], data.tasks || [], data.milestones || [], cSig]);
+        const sig = JSON.stringify([data.subagents || [], data.tasks || [], data.milestones || [], data.resources || [], cSig]);
         if (sig !== state.lastTasksSig) {
           state.lastTasksSig = sig;
           renderTasksDrawer(data);
@@ -4617,6 +4683,15 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#closeTasksBtn').onclick = closeTasksDrawer;
   $('#tasksRefreshBtn').onclick = () => loadTasks(false);
   $('#tasksBody').addEventListener('click', e => {
+    const resEl = e.target.closest('[data-copy-res]');
+    if (resEl) {
+      const val = resEl.dataset.copyRes || '';
+      if (val) {
+        navigator.clipboard?.writeText(val);
+        toast('已复制路径: ' + (val.length > 42 ? '…' + val.slice(-40) : val));
+      }
+      return;
+    }
     const cCard = e.target.closest('[data-council-id]');
     if (cCard) {
       const cid = cCard.dataset.councilId || '';

@@ -4363,7 +4363,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const prevBgDet = body.querySelector('details.td-bg-sec:not(.td-council-sec)');
     const prevBgOpen = prevBgDet ? prevBgDet.open : false;
     const prevCouncilDet = body.querySelector('details.td-council-sec');
-    const prevCouncilOpen = prevCouncilDet ? prevCouncilDet.open : true;
+    const prevCouncilOpen = prevCouncilDet ? prevCouncilDet.open : false;
     const prevMsOpen = {};
     body.querySelectorAll('details.td-ms-group[data-ms-id]').forEach(el => {
       prevMsOpen[el.dataset.msId] = el.open;

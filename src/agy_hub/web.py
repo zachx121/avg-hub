@@ -69,6 +69,134 @@ _CLAUDE_MSG_CACHE_LOCK = threading.Lock()
 _SNIPPET_CACHE: Dict[str, Tuple[int, int, str, Optional[float], float]] = {}
 _SNIPPET_CACHE_LOCK = threading.Lock()
 
+# Server-managed outgoing queue for busy sessions (enables true cancel / edit / retry)
+_MSG_QUEUE: Dict[str, List[Dict[str, Any]]] = {}
+_MSG_QUEUE_LAST_DISPATCH: Dict[str, float] = {}
+_MSG_QUEUE_LOCK = threading.Lock()
+_MSG_QUEUE_COND = threading.Condition(_MSG_QUEUE_LOCK)
+
+
+def _get_conv_queue(conv_id: str) -> List[Dict[str, Any]]:
+    with _MSG_QUEUE_LOCK:
+        return [dict(x) for x in _MSG_QUEUE.get(conv_id, [])]
+
+
+def _enqueue_message(conv_id: str, text: str, engine: str) -> Dict[str, Any]:
+    item: Dict[str, Any] = {
+        "id": f"sq-{int(time.time() * 1000)}-{random.randint(1000, 9999)}",
+        "text": text,
+        "ts": time.time() * 1000.0,
+        "engine": engine,
+        "error": "",
+    }
+    with _MSG_QUEUE_COND:
+        _MSG_QUEUE.setdefault(conv_id, []).append(item)
+        _MSG_QUEUE_COND.notify_all()
+    return dict(item)
+
+
+def _cancel_queued_message(conv_id: str, qid: str) -> Optional[Dict[str, Any]]:
+    with _MSG_QUEUE_LOCK:
+        arr = _MSG_QUEUE.get(conv_id)
+        if not arr:
+            return None
+        for i, item in enumerate(arr):
+            if item.get("id") == qid:
+                removed = arr.pop(i)
+                if not arr:
+                    _MSG_QUEUE.pop(conv_id, None)
+                return dict(removed)
+    return None
+
+
+def _retry_queued_message(conv_id: str, qid: str) -> bool:
+    with _MSG_QUEUE_COND:
+        arr = _MSG_QUEUE.get(conv_id)
+        if not arr:
+            return False
+        for item in arr:
+            if item.get("id") == qid:
+                item["error"] = ""
+                _MSG_QUEUE_LAST_DISPATCH.pop(conv_id, None)
+                _MSG_QUEUE_COND.notify_all()
+                return True
+    return False
+
+
+def _queue_dispatcher_loop(tmux_session: str) -> None:
+    """Background daemon that flushes server-queued messages as soon as a session becomes idle."""
+    while True:
+        with _MSG_QUEUE_COND:
+            while not any(
+                any(not x.get("error") for x in items)
+                for items in _MSG_QUEUE.values()
+            ):
+                _MSG_QUEUE_COND.wait()
+            conv_ids = list(_MSG_QUEUE.keys())
+
+        now = time.time()
+        for cid in conv_ids:
+            with _MSG_QUEUE_LOCK:
+                arr = _MSG_QUEUE.get(cid)
+                if not arr:
+                    continue
+                head = arr[0]
+                if head.get("error"):
+                    continue
+                if (now - _MSG_QUEUE_LAST_DISPATCH.get(cid, 0.0)) < 3.0:
+                    continue
+                engine = str(head.get("engine") or "")
+                qid = str(head.get("id") or "")
+
+            try:
+                can_send = False
+                is_claude = (engine == "claude")
+                conv_obj = None
+                csess_obj = None
+                if is_claude:
+                    csess_obj = _find_claude_session(cid)
+                    if csess_obj and csess_obj.get("has_tmux") and not csess_obj.get("is_resident"):
+                        can_send = not _inspect_claude_fg_busy(csess_obj.get("claude_bg_id", ""))
+                else:
+                    conv_obj = _find_conv_by_id(cid, tmux_session)
+                    if conv_obj and not conv_obj.resident_info:
+                        if conv_obj.tmux_window_id:
+                            pending_prompt, activity = _inspect_pane_state(conv_obj.tmux_window_id)
+                            can_send = (not pending_prompt) and (not activity.get("busy"))
+                        else:
+                            can_send = True
+
+                if not can_send:
+                    continue
+
+                # Pop head atomically right before sending so user cancel wins if raced
+                popped: Optional[Dict[str, Any]] = None
+                with _MSG_QUEUE_LOCK:
+                    arr = _MSG_QUEUE.get(cid)
+                    if arr and arr[0].get("id") == qid and not arr[0].get("error"):
+                        popped = arr.pop(0)
+                        if not arr:
+                            _MSG_QUEUE.pop(cid, None)
+                        _MSG_QUEUE_LAST_DISPATCH[cid] = time.time()
+                if not popped:
+                    continue
+
+                if is_claude and csess_obj:
+                    ok, res = _send_to_claude(csess_obj, popped["text"])
+                elif conv_obj:
+                    ok, res = _send_to_conv(conv_obj, popped["text"], tmux_session)
+                else:
+                    ok, res = False, {"error": "session_not_found"}
+
+                if not ok:
+                    popped["error"] = str(res.get("detail") or res.get("error") or "send_failed")
+                    with _MSG_QUEUE_LOCK:
+                        _MSG_QUEUE.setdefault(cid, []).insert(0, popped)
+            except Exception:
+                pass
+
+        time.sleep(1.2)
+
 
 def _conv_transcript_path(conv: _hub.Conversation) -> Optional[pathlib.Path]:
     if conv.engine == "codex":
@@ -2949,6 +3077,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     "context": ctx_info,
                     "steps": steps_list,
                     "steps_updated_at": steps_ts,
+                    "queued": _get_conv_queue(csess["conv_id"]),
                     "now": time.time(),
                     "pending_prompt": None,
                     "activity": activity,
@@ -2976,6 +3105,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "context": ctx_info,
                 "steps": steps_list,
                 "steps_updated_at": steps_ts,
+                "queued": _get_conv_queue(conv.conv_id),
                 "now": time.time(),
                 "pending_prompt": pending_prompt,
                 "activity": activity,
@@ -3146,7 +3276,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             })
             return
 
-        m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|rename|pin|archive|close|ensure-tmux|keys|prompt-reply)", path)
+        m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|queue|queue-cancel|queue-retry|rename|pin|archive|close|ensure-tmux|keys|prompt-reply)", path)
         if m_act:
             conv_id = urllib.parse.unquote(m_act.group(1))
             action = m_act.group(2)
@@ -3160,6 +3290,27 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 if action == "send":
                     ok, res = _send_to_claude(csess, str(body.get("message") or ""))
                     self._send_json(res, status=200 if ok else 400)
+                    return
+                if action == "queue":
+                    msg_txt = str(body.get("message") or "").strip()
+                    if not msg_txt:
+                        self._send_json({"ok": False, "error": "empty_message"}, status=400)
+                        return
+                    item = _enqueue_message(csess["conv_id"], msg_txt, "claude")
+                    self._send_json({"ok": True, "item": item, "queued": _get_conv_queue(csess["conv_id"])})
+                    return
+                if action == "queue-cancel":
+                    qid = str(body.get("qid") or "").strip()
+                    removed = _cancel_queued_message(csess["conv_id"], qid)
+                    if not removed:
+                        self._send_json({"ok": False, "error": "already_sent_or_missing"}, status=404)
+                        return
+                    self._send_json({"ok": True, "removed": removed, "queued": _get_conv_queue(csess["conv_id"])})
+                    return
+                if action == "queue-retry":
+                    qid = str(body.get("qid") or "").strip()
+                    ok_r = _retry_queued_message(csess["conv_id"], qid)
+                    self._send_json({"ok": ok_r, "queued": _get_conv_queue(csess["conv_id"])}, status=200 if ok_r else 404)
                     return
                 if action == "rename":
                     new_title = str(body.get("title") or "").strip()
@@ -3243,6 +3394,30 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             if action == "send":
                 ok, res = _send_to_conv(conv, str(body.get("message") or ""), server.tmux_session)
                 self._send_json(res, status=200 if ok else 400)
+                return
+
+            if action == "queue":
+                msg_txt = str(body.get("message") or "").strip()
+                if not msg_txt:
+                    self._send_json({"ok": False, "error": "empty_message"}, status=400)
+                    return
+                item = _enqueue_message(conv.conv_id, msg_txt, conv.engine)
+                self._send_json({"ok": True, "item": item, "queued": _get_conv_queue(conv.conv_id)})
+                return
+
+            if action == "queue-cancel":
+                qid = str(body.get("qid") or "").strip()
+                removed = _cancel_queued_message(conv.conv_id, qid)
+                if not removed:
+                    self._send_json({"ok": False, "error": "already_sent_or_missing"}, status=404)
+                    return
+                self._send_json({"ok": True, "removed": removed, "queued": _get_conv_queue(conv.conv_id)})
+                return
+
+            if action == "queue-retry":
+                qid = str(body.get("qid") or "").strip()
+                ok_r = _retry_queued_message(conv.conv_id, qid)
+                self._send_json({"ok": ok_r, "queued": _get_conv_queue(conv.conv_id)}, status=200 if ok_r else 404)
                 return
 
             if action == "ensure-tmux":
@@ -3401,6 +3576,7 @@ def run_web_server(
     cwd: Optional[str] = None,
 ) -> None:
     default_cwd = os.path.abspath(cwd or os.getcwd())
+    threading.Thread(target=_queue_dispatcher_loop, args=(tmux_session,), daemon=True).start()
     httpd = AgyHubWebServer((host, port), tmux_session=tmux_session, default_cwd=default_cwd)
     sys.stderr.write(f"[agy-hub web] Listening on http://{host}:{port} (session={tmux_session}, cwd={default_cwd})\n")
     sys.stderr.flush()

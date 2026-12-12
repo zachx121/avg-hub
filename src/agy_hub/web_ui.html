@@ -1007,11 +1007,25 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   display: inline-flex; align-items: center; gap: 4px;
   color: var(--acc); font-weight: 500;
 }
+.queued-tag.err { color: var(--err); }
 .queued-tag i {
   width: 5px; height: 5px; border-radius: 50%;
   background: var(--acc); display: inline-block;
   animation: wbounce 1.2s infinite ease-in-out;
 }
+.queued-tag.err i { background: var(--err); animation: none; }
+.q-acts {
+  display: inline-flex; align-items: center; gap: 5px; margin-left: 6px;
+}
+.q-btn {
+  height: 20px; padding: 0 7px; border-radius: 99px;
+  border: 1px solid var(--line); background: var(--surface);
+  color: var(--ink2); font-size: 11px; font-weight: 500;
+  display: inline-flex; align-items: center; gap: 3px;
+  cursor: pointer; transition: border-color .15s, color .15s, background .15s;
+}
+.q-btn:hover { border-color: var(--acc); color: var(--acc); background: var(--acc-soft); }
+.q-btn.danger:hover { border-color: var(--err); color: var(--err); background: rgba(220, 38, 38, .08); }
 
 /* Live working / busy indicator at bottom of chat stream */
 .working-pill {
@@ -2968,10 +2982,12 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         });
         if (droppedSlash) setTimeout(loadSessions, 400);
       }
+      const serverQueued = Array.isArray(data.queued) ? data.queued : [];
       const activeQueued = state.pendingSends[id] || [];
       const firstId = msgs.length ? msgs[0].id : 'empty';
       const lastPart = msgs.length ? `${msgs[msgs.length - 1].id}:${msgs[msgs.length - 1].text.length}:${msgs[msgs.length - 1].tools.length}` : 'empty';
-      const sig = `${state.msgTotal}:${msgs.length}:${activeQueued.length}:${firstId}:${lastPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}`;
+      const sqSig = serverQueued.map(x => `${x.id}:${x.error || ''}`).join(',');
+      const sig = `${state.msgTotal}:${msgs.length}:${activeQueued.length}:${sqSig}:${firstId}:${lastPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}`;
       if (sig === state.lastMsgSig && !forceScroll && !preserveAnchor) {
         renderPromptCard(data.pending_prompt || null);
         return;
@@ -2984,7 +3000,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const prevScrollH = sc.scrollHeight;
       const prevScrollTop = sc.scrollTop;
 
-      if (!msgs.length && !activeQueued.length) {
+      if (!msgs.length && !activeQueued.length && !serverQueued.length) {
         $('#chatInner').innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">暂无可展示的对话记录。你可以直接在下方发消息，或切到「终端」查看实时输出。</div>`;
         revealSwitchedChat();
         return;
@@ -2995,14 +3011,27 @@ button:disabled { opacity: .42; cursor: not-allowed; }
         ? `<div class="load-older-bar"><button type="button" class="load-older-btn" id="loadOlderBtn" ${state.loadingOlder ? 'disabled' : ''}>${state.loadingOlder ? '正在加载更早的消息…' : `↑ 下拉加载更早 ${Math.min(MSG_PAGE_SIZE, remOlder)} 条（还有 ${remOlder} 条）`}</button></div>`
         : (state.msgTotal > MSG_PAGE_SIZE ? `<div class="msg-sys-divider"><span>已到对话最早消息</span></div>` : '');
 
-      const queuedHtml = activeQueued.map(p => {
+      const sqIds = new Set(serverQueued.map(x => x.id));
+      const localQueuedHtml = activeQueued.filter(p => !sqIds.has(p.id)).map(p => {
         const tStr = fmtMsgTime(new Date(p.ts).toISOString());
         const isCompact = /^\/compact(\s|$)/i.test(p.text.trim());
         const statusTxt = state.activity.busy
           ? '排队中，等待当前步骤完成'
           : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');
-        return `<div class="msg user queued"><div class="msg-user-bubble">${esc(p.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
+        return `<div class="msg user queued"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
       }).join('');
+      const serverQueuedHtml = serverQueued.map(p => {
+        const tStr = fmtMsgTime(new Date(p.ts).toISOString());
+        const hasErr = Boolean(p.error);
+        const statusTxt = hasErr
+          ? `发送失败: ${esc(p.error)}`
+          : '排队中，等待当前步骤完成';
+        const retryBtn = hasErr
+          ? `<button type="button" class="q-btn" data-q-retry="${esc(p.id)}" title="重新发送">↻ 重发</button>`
+          : '';
+        return `<div class="msg user queued" data-sq-id="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag ${hasErr ? 'err' : ''}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span><span class="q-acts">${retryBtn}<button type="button" class="q-btn" data-q-edit="${esc(p.id)}" title="撤回并编辑重发">✎ 编辑</button><button type="button" class="q-btn danger" data-q-cancel="${esc(p.id)}" title="取消发送">✕ 取消</button></span></div></div>`;
+      }).join('');
+      const queuedHtml = localQueuedHtml + serverQueuedHtml;
 
       $('#chatInner').innerHTML = olderBarHtml + msgs.map(m => {
         const tStr = fmtMsgTime(m.ts);
@@ -3897,6 +3926,50 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     }
   });
 
+  // --- Queued message edit / cancel / retry actions ---
+  $('#chatInner').addEventListener('click', async e => {
+    const cancelBtn = e.target.closest('[data-q-cancel]');
+    const editBtn = e.target.closest('[data-q-edit]');
+    const retryBtn = e.target.closest('[data-q-retry]');
+    if (!cancelBtn && !editBtn && !retryBtn) return;
+    const convId = state.selectedId;
+    if (!convId) return;
+    if (retryBtn) {
+      const qid = retryBtn.dataset.qRetry;
+      try {
+        await api(`api/sessions/${encodeURIComponent(convId)}/queue-retry`, {
+          method: 'POST', body: JSON.stringify({ qid }),
+        });
+        toast('已重新加入排队');
+        state.lastMsgSig = '';
+        loadMessages(false);
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    const qid = (editBtn ? editBtn.dataset.qEdit : cancelBtn.dataset.qCancel) || '';
+    try {
+      const res = await api(`api/sessions/${encodeURIComponent(convId)}/queue-cancel`, {
+        method: 'POST', body: JSON.stringify({ qid }),
+      });
+      if (editBtn && res.removed && res.removed.text) {
+        const ta = $('#msgInput');
+        ta.value = ta.value.trim() ? (res.removed.text + '\n' + ta.value) : res.removed.text;
+        ta.style.height = 'auto';
+        ta.style.height = Math.min(ta.scrollHeight, 160) + 'px';
+        ta.focus();
+        toast('已撤回至输入框，修改后可重发');
+      } else {
+        toast('已取消排队消息');
+      }
+      state.lastMsgSig = '';
+      loadMessages(false);
+    } catch (err) {
+      toast('该消息可能已发出，无法撤回', true);
+      state.lastMsgSig = '';
+      loadMessages(false);
+    }
+  });
+
   // --- Send message (zero-latency optimistic render before network round-trip) ---
   let sendingLock = false;
   async function sendMessage() {
@@ -3950,8 +4023,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       }, 450);
       return;
     }
+    const shouldServerQueue = Boolean(state.activity.busy && !s.is_resident && !msg.startsWith('/') && !convId.startsWith('pending-'));
     const tuiOnlySlash = /^\/(usage|model|effort|rename|clear|new|context|cost|status|memory|tasks|agents|skills|mcp|permissions|approvals|resume|rewind|diff|export|fork|config|help|fast|copy)(\s|$)/i.test(msg);
-    const pendingItem = (!tuiOnlySlash || state.activity.busy) ? {
+    const pendingItem = (!shouldServerQueue && (!tuiOnlySlash || state.activity.busy)) ? {
       id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
       text: msg,
       ts: Date.now(),
@@ -3980,7 +4054,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       const wrap = document.createElement('div');
       wrap.className = 'msg user queued';
       wrap.dataset.qid = pendingItem.id;
-      wrap.innerHTML = `<div class="msg-user-bubble">${esc(pendingItem.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div>`;
+      wrap.innerHTML = `<div class="msg-user-bubble">${renderUserBubbleHtml(pendingItem.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div>`;
       $('#chatInner').appendChild(wrap);
       state.lastMsgSig = '';
       scrollChatToBottom();
@@ -3993,6 +4067,16 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 
     sendingLock = true;
     try {
+      if (shouldServerQueue) {
+        await api(`api/sessions/${encodeURIComponent(convId)}/queue`, {
+          method: 'POST',
+          body: JSON.stringify({ message: msg }),
+        });
+        savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
+        state.lastMsgSig = '';
+        await loadMessages(true);
+        return;
+      }
       const sendRes = await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
         method: 'POST',
         body: JSON.stringify({ message: msg }),

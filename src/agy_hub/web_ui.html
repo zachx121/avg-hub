@@ -1425,9 +1425,48 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 }
 .td-task-desc {
   margin-top: 2px; font-size: 11px; font-weight: 400; color: var(--ink3);
-  line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical; overflow: hidden;
+  line-height: 1.45; word-break: break-word;
 }
+.td-ms-group {
+  display: block;
+}
+.td-ms-sum {
+  list-style: none; cursor: pointer; user-select: none;
+  display: flex; align-items: flex-start; gap: 8px;
+  font-size: 12.5px; line-height: 1.45; color: var(--ink2);
+  padding: 2px 0; border-radius: 6px;
+}
+.td-ms-sum::-webkit-details-marker { display: none; }
+.td-ms-sum:hover { color: var(--ink); }
+.td-ms-sum.done { color: var(--ink3); }
+.td-ms-sum.in_progress { color: var(--ink); font-weight: 560; }
+.td-ms-sum.failed { color: var(--err); }
+.td-ms-sum.done .td-task-ico { color: var(--ok); }
+.td-ms-sum.in_progress .td-task-ico { color: var(--acc); }
+.td-ms-sum.failed .td-task-ico { color: var(--err); }
+.td-ms-sum-r {
+  display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+  margin-left: auto; padding-top: 1px;
+}
+.td-ms-cnt {
+  font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+  color: var(--ink2); background: var(--surface2);
+  padding: 0 6px; border-radius: 99px; line-height: 18px;
+}
+.td-ms-cnt.in_progress { color: var(--acc); background: var(--acc-soft); }
+.td-ms-cnt.done { color: var(--ok); background: rgba(22, 163, 74, .12); }
+.td-ms-chev {
+  font-size: 10px; color: var(--ink3);
+  transition: transform .16s ease; display: inline-block;
+}
+.td-ms-group[open] > .td-ms-sum .td-ms-chev { transform: rotate(90deg); }
+.td-ms-children {
+  margin: 6px 0 4px 7px;
+  padding-left: 11px;
+  border-left: 1.5px solid var(--line);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.td-ms-children .td-task-item { font-size: 12px; }
 .td-task-empty {
   font-size: 12px; color: var(--ink3); padding: 10px 11px;
   background: var(--surface); border: 1px dashed var(--line);
@@ -4278,14 +4317,18 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     if (!$('#rail').classList.contains('open')) setPickId(null, false);
   }
 
-  // --- Right Task List & Collapsible Background Drawer ---
+  // --- Right Milestones (2-level collapsible) & Collapsible Background Drawer ---
   function renderTasksDrawer(data) {
     const body = $('#tasksBody');
-    // Snapshot scroll & details open states so live 1s refreshes never jump scroll or collapse sections
+    // Snapshot scroll & details open states so live 1s refreshes never jump scroll or reset expanded groups
     const prevBodyTop = body.scrollTop;
     const prevBodyAtBottom = body.scrollHeight > body.clientHeight + 8 && (body.scrollHeight - body.scrollTop - body.clientHeight < 24);
     const prevBgDet = body.querySelector('details.td-bg-sec');
     const prevBgOpen = prevBgDet ? prevBgDet.open : false;
+    const prevMsOpen = {};
+    body.querySelectorAll('details.td-ms-group[data-ms-id]').forEach(el => {
+      prevMsOpen[el.dataset.msId] = el.open;
+    });
     const prevLogs = {};
     body.querySelectorAll('.td-log[data-log-id]').forEach(el => {
       const lid = el.dataset.logId;
@@ -4298,37 +4341,63 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       };
     });
 
-    const curSess = currentSession();
     const subs = (Array.isArray(data?.subagents) ? data.subagents : []).filter(s => s.status === 'running');
     const tasks = (Array.isArray(data?.tasks) ? data.tasks : []).filter(t => t.status === 'running');
-    const steps = Array.isArray(data?.steps) ? data.steps : [];
+    const milestones = Array.isArray(data?.milestones) ? data.milestones : [];
 
     const pill = () => '<span class="td-pill running">运行中</span>';
     const ico = st => st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
 
-    // 1. Always show full Task List (never hide completed items)
-    const doneCnt = steps.filter(x => x.status === 'done' || x.status === 'skipped').length;
-    const allDone = steps.length > 0 && doneCnt === steps.length;
-    const taskListHtml = steps.length
+    // 1. 2-level Milestones (strictly from `agy-hub milestone`, never mixed with engine-native Task List)
+    const doneCnt = milestones.filter(x => x.status === 'done' || x.status === 'skipped').length;
+    const allDone = milestones.length > 0 && doneCnt === milestones.length;
+    const taskListHtml = milestones.length
       ? `<div class="td-card">
           <div class="td-task-list">
-            ${steps.map(x => {
+            ${milestones.map((x, idx) => {
               const st = x.status || 'pending';
-              const idTag = x.id ? `<span class="td-task-id">#${esc(x.id)}</span>` : '';
-              const descHtml = x.description ? `<div class="td-task-desc" title="${esc(x.description)}">${esc(x.description)}</div>` : '';
+              const children = Array.isArray(x.children) ? x.children : [];
+              if (children.length) {
+                const msKey = `${x.id || (idx + 1)}:${x.title}`;
+                const cdone = children.filter(c => c.status === 'done' || c.status === 'skipped').length;
+                const callDone = cdone === children.length;
+                const defaultOpen = (st === 'in_progress');
+                const isOpen = (msKey in prevMsOpen) ? prevMsOpen[msKey] : defaultOpen;
+                const cntCls = callDone ? 'done' : (st === 'in_progress' ? 'in_progress' : '');
+                const childHtml = children.map(c => {
+                  const cst = c.status || 'pending';
+                  const cdesc = c.description ? `<div class="td-task-desc">${esc(c.description)}</div>` : '';
+                  return `<div class="td-task-item ${esc(cst)}">
+                    <span class="td-task-ico">${ico(cst)}</span>
+                    <div class="td-task-main"><div>${esc(c.title)}</div>${cdesc}</div>
+                  </div>`;
+                }).join('');
+                return `<details class="td-ms-group" data-ms-id="${esc(msKey)}" ${isOpen ? 'open' : ''}>
+                  <summary class="td-ms-sum ${esc(st)}">
+                    <span class="td-task-ico">${ico(st)}</span>
+                    <div class="td-task-main">${esc(x.title)}</div>
+                    <span class="td-ms-sum-r">
+                      <span class="td-ms-cnt ${cntCls}">${cdone}/${children.length}</span>
+                      <span class="td-ms-chev">▸</span>
+                    </span>
+                  </summary>
+                  <div class="td-ms-children">${childHtml}</div>
+                </details>`;
+              }
+              const descHtml = x.description ? `<div class="td-task-desc">${esc(x.description)}</div>` : '';
               return `<div class="td-task-item ${esc(st)}">
                 <span class="td-task-ico">${ico(st)}</span>
-                <div class="td-task-main"><div>${idTag}${esc(x.title)}</div>${descHtml}</div>
+                <div class="td-task-main"><div>${esc(x.title)}</div>${descHtml}</div>
               </div>`;
             }).join('')}
           </div>
         </div>`
-      : `<div class="td-task-empty">当前对话暂无 Milestone（可用 agy-hub milestone 维护）</div>`;
+      : `<div class="td-task-empty">当前对话暂无 Milestone（可让 Agent 通过 agy-hub milestone 维护）</div>`;
 
     const taskSecHtml = `<div>
       <div class="td-sec-title">
         <span>MILESTONES</span>
-        ${steps.length ? `<span class="steps-cnt ${allDone ? 'done' : ''}">${doneCnt}/${steps.length}</span>` : ''}
+        ${milestones.length ? `<span class="steps-cnt ${allDone ? 'done' : ''}">${doneCnt}/${milestones.length}</span>` : ''}
       </div>
       ${taskListHtml}
     </div>`;
@@ -4427,7 +4496,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     try {
       const data = await api(`api/sessions/${encodeURIComponent(id)}/tasks`);
       if (state.selectedId === id && state.tasksOpen) {
-        const sig = JSON.stringify([data.subagents || [], data.tasks || [], data.steps || []]);
+        const sig = JSON.stringify([data.subagents || [], data.tasks || [], data.milestones || []]);
         if (sig !== state.lastTasksSig) {
           state.lastTasksSig = sig;
           renderTasksDrawer(data);

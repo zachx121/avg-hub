@@ -96,17 +96,36 @@ EOF
 
 ## 5. 跨引擎项目里程碑 (`agy-hub milestone`)
 
-用于长程/跨天项目对话的全局里程碑总览（AGY / Codex / CC 通用，不依赖各家原生工具，无条数上限、跨 `/compact` 持久保留；兼容 `agy-hub tasks` 别名）。自动识别当前对话 ID（也可用 `--conv <id>` 指定）：
+用于长程/跨天项目对话的**两级项目总览**（AGY / Codex / CC 通用，跨 `/compact` 持久保留，展示在 WebApp 右侧 `Milestones` 栏；与各引擎原生的短期 `Task List` 完全独立、互不冲突）。
+
+**组织原则**：
+- 按项目主线建**一级 Milestone**（建议 3~7 条，避免平铺十几条流水账）；同一主线下的阶段/实验放入**二级 `children`**，并用 `description`/`--note` 记录日期与关键结论。
+- 带 `children` 的一级会自动聚合状态和 `done/total` 进度（WebApp 中**已完成默认折叠、进行中默认展开**，收起态仅展示标题 + `done/total` 计数）。
 
 ```bash
-# 全量设置（title:status，status 支持 pending / in_progress / done / failed / skipped，省略默认 pending）
-agy-hub milestone set "S0->S6 表征迭代:done" "1201 跨日盲测验收:done" "tau 封顶 0.95 固化:in_progress" "下周技术分享:pending"
+# 方式 1：用 --stdin 一次性写入/整理两级 JSON（最推荐）
+agy-hub milestone set --stdin <<'EOF'
+[
+  {
+    "title": "v5.3 (4B DPO) 上线 ROW 生产环境",
+    "status": "done",
+    "description": "2026-12-10: F1 95.06%, ROW 3 机房全量生效"
+  },
+  {
+    "title": "Qwen3.5-2B 模型迭代与上线 (v6.0)",
+    "children": [
+      {"title": "同源 SFT 训练与回测", "status": "done", "description": "12-10: v3.1 F1 94.51%"},
+      {"title": "训练集 Rollout 与 DPO", "status": "done", "description": "12-11: v3.1 F1 94.83%, v3.0 F1 96.21%"},
+      {"title": "部署 v6.0 与 ROW 50/50 双跑", "status": "in_progress", "description": "12-11: A10G vLLM 0.31.0 实测中"}
+    ]
+  }
+]
+EOF
 
-# 追加里程碑（可用 --note 附关键结论/日期）
-agy-hub milestone add "多帧全量试跑" pending --note "预计 12-12 产出指标"
-
-# 按 1-based 序号更新状态、标题或备注
-agy-hub milestone update 3 done --note "已合入 gpu_daily_v2_prod.py"
+# 方式 2：增量添加 / 点号路径更新（自动识别当前对话 ID，也可用 --conv <id> 指定）
+agy-hub milestone add "19k 数据集冲突清洗" pending
+agy-hub milestone add --parent 2 "完成 ROW 全量切流" pending --note "待双跑观察 48h"
+agy-hub milestone update 2.3 done --note "12-12: 双跑无回退"
 
 # 查看 / 清空
 agy-hub milestone list

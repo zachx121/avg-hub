@@ -449,8 +449,71 @@ def _hub_task_file(conv_id: str) -> Optional[pathlib.Path]:
     return HUB_TASKS_DIR / f"{safe}.json"
 
 
+def _derive_parent_status(children: List[Dict[str, Any]]) -> str:
+    statuses = [str(c.get("status") or "pending") for c in children]
+    if not statuses:
+        return "pending"
+    if all(s in ("done", "skipped") for s in statuses):
+        return "done"
+    if any(s == "in_progress" for s in statuses):
+        return "in_progress"
+    if any(s in ("done", "skipped") for s in statuses):
+        return "in_progress"
+    if any(s == "failed" for s in statuses):
+        return "failed"
+    return "pending"
+
+
+def _normalize_milestone_items(raw_steps: Any) -> List[Dict[str, Any]]:
+    """Normalize 1- or 2-level milestones (top-level + optional `children`), deriving parent status."""
+    if not isinstance(raw_steps, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_steps, 1):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or item.get("subject") or "").strip()
+        if not title:
+            continue
+        raw_children = item.get("children")
+        if raw_children is None:
+            raw_children = item.get("subtasks") or item.get("items")
+        norm_children: List[Dict[str, Any]] = []
+        if isinstance(raw_children, list):
+            for cidx, c in enumerate(raw_children, 1):
+                if isinstance(c, str):
+                    c = _parse_task_spec(c)
+                if not isinstance(c, dict):
+                    continue
+                ctitle = str(c.get("title") or c.get("subject") or "").strip()
+                if not ctitle:
+                    continue
+                crec: Dict[str, Any] = {
+                    "id": f"{idx}.{cidx}",
+                    "title": ctitle,
+                    "status": _normalize_task_status(str(c.get("status") or "pending")),
+                }
+                cdesc = str(c.get("description") or c.get("note") or "").strip()
+                if cdesc:
+                    crec["description"] = cdesc[:320]
+                norm_children.append(crec)
+        status = _derive_parent_status(norm_children) if norm_children else _normalize_task_status(str(item.get("status") or "pending"))
+        rec: Dict[str, Any] = {
+            "id": str(idx),
+            "title": title,
+            "status": status,
+        }
+        desc = str(item.get("description") or item.get("note") or "").strip()
+        if desc and not norm_children:
+            rec["description"] = desc[:320]
+        if norm_children:
+            rec["children"] = norm_children
+        out.append(rec)
+    return out
+
+
 def load_hub_tasklist(conv_id: str) -> Tuple[List[Dict[str, Any]], float]:
-    """Load engine-agnostic task list written via `agy-hub tasks`."""
+    """Load engine-agnostic 2-level milestones written via `agy-hub milestone`."""
     fp = _hub_task_file(conv_id)
     if not fp or not fp.is_file():
         return [], 0.0
@@ -460,24 +523,7 @@ def load_hub_tasklist(conv_id: str) -> Tuple[List[Dict[str, Any]], float]:
     except Exception:
         return [], 0.0
     raw_steps = obj.get("steps") if isinstance(obj, dict) else obj
-    if not isinstance(raw_steps, list):
-        return [], 0.0
-    out: List[Dict[str, Any]] = []
-    for idx, item in enumerate(raw_steps, 1):
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title") or item.get("subject") or "").strip()
-        if not title:
-            continue
-        rec: Dict[str, Any] = {
-            "id": str(item.get("id") or idx),
-            "title": title,
-            "status": _normalize_task_status(str(item.get("status") or "pending")),
-        }
-        desc = str(item.get("description") or "").strip()
-        if desc:
-            rec["description"] = desc[:220]
-        out.append(rec)
+    out = _normalize_milestone_items(raw_steps)
     updated_at = float(obj.get("updated_at") or st.st_mtime) if isinstance(obj, dict) else float(st.st_mtime)
     return out, updated_at
 
@@ -486,22 +532,7 @@ def save_hub_tasklist(conv_id: str, steps: List[Dict[str, Any]]) -> Tuple[List[D
     fp = _hub_task_file(conv_id)
     if not fp:
         raise ValueError("invalid conv_id")
-    norm: List[Dict[str, Any]] = []
-    for idx, item in enumerate(steps, 1):
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title") or item.get("subject") or "").strip()
-        if not title:
-            continue
-        rec: Dict[str, Any] = {
-            "id": str(idx),
-            "title": title,
-            "status": _normalize_task_status(str(item.get("status") or "pending")),
-        }
-        desc = str(item.get("description") or "").strip()
-        if desc:
-            rec["description"] = desc[:220]
-        norm.append(rec)
+    norm = _normalize_milestone_items(steps)
     now = time.time()
     fp.parent.mkdir(parents=True, exist_ok=True)
     tmp = fp.with_suffix(".json.tmp")
@@ -511,16 +542,18 @@ def save_hub_tasklist(conv_id: str, steps: List[Dict[str, Any]]) -> Tuple[List[D
 
 
 def cmd_tasks(argv: List[str]) -> None:
-    """Engine-agnostic milestone / task list CLI: agy-hub milestone {set|add|update|list|clear}."""
+    """Engine-agnostic 2-level milestone CLI: agy-hub milestone {set|add|update|list|clear}."""
     p = argparse.ArgumentParser(
         prog="agy-hub milestone",
-        description="Manage engine-agnostic project milestones shown in the AGY Hub right drawer.",
+        description="Manage engine-agnostic 2-level project milestones shown in the AGY Hub right drawer.",
     )
     p.add_argument("action", choices=["set", "add", "update", "list", "clear"], help="Action to perform")
-    p.add_argument("items", nargs="*", help="Items ('title:status' for set, '<title> [status]' for add, '<index> <status> [title]' for update)")
+    p.add_argument("items", nargs="*", help="Items ('title:status' for set, '<title> [status]' for add, '<id|parent.child> <status> [title]' for update)")
     p.add_argument("--conv", default="", help="Target conversation ID (defaults to current conversation)")
-    p.add_argument("--note", default="", help="Optional short note / date / key takeaway for add or update")
-    p.add_argument("--json", dest="json_payload", default="", help="JSON array of {title, status, description?} for 'set', or JSON output for 'list'")
+    p.add_argument("--parent", default="", help="Parent 1-based milestone ID when adding a child item (e.g. --parent 2)")
+    p.add_argument("--note", default="", help="Optional short note / date / key takeaway (shown on leaf/child items)")
+    p.add_argument("--json", dest="json_payload", default="", help="JSON array of {title, status?, description?, children?} for 'set', or JSON output for 'list'")
+    p.add_argument("--stdin", action="store_true", help="Read JSON array from stdin for 'set'")
     args = p.parse_args(argv)
 
     conv_id = args.conv.strip() or _detect_caller_conv_id()
@@ -538,8 +571,16 @@ def cmd_tasks(argv: List[str]) -> None:
             return
         ico = {"done": "✓", "in_progress": "●", "failed": "✕", "skipped": "–", "pending": "○"}
         for s in steps:
-            note = f"  ({s['description']})" if s.get("description") else ""
-            print(f"{s['id']}. {ico.get(s['status'], '○')} [{s['status']}] {s['title']}{note}")
+            children = s.get("children") or []
+            if children:
+                cdone = sum(1 for c in children if c["status"] in ("done", "skipped"))
+                print(f"{s['id']}. {ico.get(s['status'], '○')} [{s['status']}] {s['title']} ({cdone}/{len(children)})")
+                for c in children:
+                    cnote = f"  ({c['description']})" if c.get("description") else ""
+                    print(f"   {c['id']} {ico.get(c['status'], '○')} [{c['status']}] {c['title']}{cnote}")
+            else:
+                note = f"  ({s['description']})" if s.get("description") else ""
+                print(f"{s['id']}. {ico.get(s['status'], '○')} [{s['status']}] {s['title']}{note}")
         return
 
     if args.action == "clear":
@@ -554,10 +595,11 @@ def cmd_tasks(argv: List[str]) -> None:
 
     if args.action == "set":
         steps_in: List[Dict[str, Any]] = []
-        if args.json_payload:
-            raw = json.loads(args.json_payload)
+        raw_json_str = sys.stdin.read().strip() if args.stdin else args.json_payload
+        if raw_json_str:
+            raw = json.loads(raw_json_str)
             if not isinstance(raw, list):
-                print("Error: --json must be a JSON array", file=sys.stderr)
+                print("Error: --json / --stdin must be a JSON array", file=sys.stderr)
                 sys.exit(1)
             steps_in = [x for x in raw if isinstance(x, dict)]
         else:
@@ -572,7 +614,7 @@ def cmd_tasks(argv: List[str]) -> None:
 
     if args.action == "add":
         if not args.items:
-            print("Usage: agy-hub milestone add \"<title>\" [status] [--note \"...\"]", file=sys.stderr)
+            print("Usage: agy-hub milestone add [--parent <id>] \"<title>\" [status] [--note \"...\"]", file=sys.stderr)
             sys.exit(1)
         steps, _ = load_hub_tasklist(conv_id)
         if len(args.items) >= 2 and args.items[-1].strip().lower() in _HUB_TASK_STATUS_ALIASES:
@@ -584,6 +626,17 @@ def cmd_tasks(argv: List[str]) -> None:
         new_rec: Dict[str, Any] = {"title": title, "status": status}
         if args.note.strip():
             new_rec["description"] = args.note.strip()
+        parent_id = args.parent.strip().lstrip("#")
+        if parent_id:
+            parent = next((s for i, s in enumerate(steps) if str(s.get("id")) == parent_id or str(i + 1) == parent_id), None)
+            if parent is None:
+                print(f"Error: parent milestone #{parent_id} not found (total {len(steps)})", file=sys.stderr)
+                sys.exit(1)
+            parent.setdefault("children", []).append(new_rec)
+            saved, _ = save_hub_tasklist(conv_id, steps)
+            sp = next(s for i, s in enumerate(saved) if str(s.get("id")) == parent_id or str(i + 1) == parent_id)
+            print(f"Added sub-milestone #{sp['children'][-1]['id']} [{status}] {title}")
+            return
         steps.append(new_rec)
         saved, _ = save_hub_tasklist(conv_id, steps)
         print(f"Added milestone #{len(saved)} [{status}] {title}")
@@ -591,18 +644,28 @@ def cmd_tasks(argv: List[str]) -> None:
 
     if args.action == "update":
         if len(args.items) < 2:
-            print("Usage: agy-hub milestone update <index> <status> [new_title] [--note \"...\"]", file=sys.stderr)
+            print("Usage: agy-hub milestone update <id|parent.child> <status> [new_title] [--note \"...\"]", file=sys.stderr)
             sys.exit(1)
         idx_str, new_status = args.items[0].strip().lstrip("#"), _normalize_task_status(args.items[1])
         new_title = " ".join(args.items[2:]).strip() if len(args.items) > 2 else ""
         steps, _ = load_hub_tasklist(conv_id)
         target = None
-        for i, s in enumerate(steps):
-            if str(s.get("id")) == idx_str or str(i + 1) == idx_str:
-                target = s
-                break
+        if "." in idx_str:
+            p_id, c_id = idx_str.split(".", 1)
+            parent = next((s for i, s in enumerate(steps) if str(s.get("id")) == p_id or str(i + 1) == p_id), None)
+            if parent is not None:
+                children = parent.get("children") or []
+                for ci, c in enumerate(children):
+                    if str(c.get("id")) == idx_str or str(ci + 1) == c_id:
+                        target = c
+                        break
+        else:
+            for i, s in enumerate(steps):
+                if str(s.get("id")) == idx_str or str(i + 1) == idx_str:
+                    target = s
+                    break
         if target is None:
-            print(f"Error: milestone #{idx_str} not found (total {len(steps)})", file=sys.stderr)
+            print(f"Error: milestone #{idx_str} not found", file=sys.stderr)
             sys.exit(1)
         target["status"] = new_status
         if new_title:
@@ -611,7 +674,7 @@ def cmd_tasks(argv: List[str]) -> None:
             target["description"] = args.note.strip()
         saved, _ = save_hub_tasklist(conv_id, steps)
         done_cnt = sum(1 for x in saved if x["status"] in ("done", "skipped"))
-        print(f"Updated milestone #{target['id']} -> {new_status} ({done_cnt}/{len(saved)})")
+        print(f"Updated milestone #{idx_str} -> {new_status} ({done_cnt}/{len(saved)})")
         return
 
 

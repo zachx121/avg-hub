@@ -1467,6 +1467,36 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   display: flex; flex-direction: column; gap: 7px;
 }
 .td-ms-children .td-task-item { font-size: 12px; }
+.td-council-card {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 4px;
+  cursor: pointer; transition: border-color .15s, background .15s;
+}
+.td-council-card:hover { border-color: var(--acc); background: var(--surface2); }
+.td-council-card.active { border-color: var(--acc); background: var(--acc-soft); }
+.td-council-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0;
+}
+.td-council-title {
+  font-size: 12.5px; font-weight: 560; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto;
+}
+.td-council-meta {
+  display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink3); min-width: 0;
+}
+.td-council-snip {
+  flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hdr-parent-btn {
+  display: inline-flex; align-items: center; gap: 3px;
+  max-width: 170px; height: 20px; padding: 0 7px; border-radius: 99px;
+  border: 1px solid var(--line); background: var(--surface2);
+  color: var(--ink2); font-size: 11px; font-weight: 520;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer; transition: border-color .15s, color .15s, background .15s;
+}
+.hdr-parent-btn:hover { border-color: var(--acc); color: var(--acc); background: var(--acc-soft); }
 .td-task-empty {
   font-size: 12px; color: var(--ink3); padding: 10px 11px;
   background: var(--surface); border: 1px dashed var(--line);
@@ -2309,6 +2339,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const q = state.search.trim().toLowerCase();
     const list = state.sessions.filter(s => {
       if (state.engineFilter !== 'all' && s.engine !== state.engineFilter) return false;
+      if (!q && s.spawned_by && !s.pinned && !s.is_resident) return false;
       if (q && !(s.title.toLowerCase().includes(q) || s.short_id.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q))) return false;
       return true;
     });
@@ -2559,7 +2590,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     const quotaHtml = qBars.length
       ? `<span class="hdr-sep">·</span><span class="hdr-qstack" id="hdrQuotaStack" data-tip="${esc(qTips.join(' · ') + ' (点击刷新)')}">${qBars.join('')}</span>`
       : '';
-    $('#hdrSub').innerHTML = `<span class="id-chip" id="copyIdChip" title="点击复制完整 ID">${esc(s.short_id)}</span>${ctxHtml}${quotaHtml}`;
+    const parentSess = s.spawned_by ? state.sessions.find(x => x.conv_id === s.spawned_by) : null;
+    const parentBtnHtml = parentSess
+      ? `<button type="button" class="hdr-parent-btn" id="hdrParentBtn" title="返回主对话: ${esc(parentSess.title)}">← ${esc(parentSess.title)}</button>`
+      : '';
+    $('#hdrSub').innerHTML = `${parentBtnHtml}<span class="id-chip" id="copyIdChip" title="点击复制完整 ID">${esc(s.short_id)}</span>${ctxHtml}${quotaHtml}`;
+    const pBtn = $('#hdrParentBtn');
+    if (pBtn && parentSess) pBtn.onclick = () => selectSession(parentSess.conv_id);
     const chip = $('#copyIdChip');
     if (chip) chip.onclick = () => { navigator.clipboard?.writeText(s.conv_id); toast('已复制 ID: ' + s.short_id); };
     const ring = $('#ctxRing');
@@ -4323,8 +4360,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     // Snapshot scroll & details open states so live 1s refreshes never jump scroll or reset expanded groups
     const prevBodyTop = body.scrollTop;
     const prevBodyAtBottom = body.scrollHeight > body.clientHeight + 8 && (body.scrollHeight - body.scrollTop - body.clientHeight < 24);
-    const prevBgDet = body.querySelector('details.td-bg-sec');
+    const prevBgDet = body.querySelector('details.td-bg-sec:not(.td-council-sec)');
     const prevBgOpen = prevBgDet ? prevBgDet.open : false;
+    const prevCouncilDet = body.querySelector('details.td-council-sec');
+    const prevCouncilOpen = prevCouncilDet ? prevCouncilDet.open : true;
     const prevMsOpen = {};
     body.querySelectorAll('details.td-ms-group[data-ms-id]').forEach(el => {
       prevMsOpen[el.dataset.msId] = el.open;
@@ -4402,7 +4441,42 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       ${taskListHtml}
     </div>`;
 
-    // 2. Collapsible BACKGROUND section (default collapsed, click to expand subagents/processes)
+    // 2. COUNCIL section: spawned child sessions belonging to current project (default open when non-empty)
+    const curSess = currentSession();
+    const councilOwnerId = curSess ? (curSess.spawned_by || curSess.conv_id) : '';
+    const councilList = councilOwnerId
+      ? state.sessions.filter(x => x.spawned_by === councilOwnerId).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
+      : [];
+    const councilSecHtml = councilList.length
+      ? `<details class="td-bg-sec td-council-sec" ${prevCouncilOpen ? 'open' : ''}>
+          <summary class="td-bg-sum">
+            <span class="td-bg-sum-l"><span>COUNCIL</span></span>
+            <span class="td-bg-sum-r"><span class="sec-cnt">${councilList.length}</span><span class="td-bg-chev">▸</span></span>
+          </summary>
+          <div class="td-bg-body">
+            ${councilList.map(cs => {
+              const isAct = curSess && cs.conv_id === curSess.conv_id;
+              const badge = cs.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
+                : (cs.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>');
+              const busyDot = (cs.claude_busy || cs.status === 'CASCADE_RUN_STATUS_RUNNING')
+                ? '<span class="si-busy" title="运行中"></span>' : '';
+              return `<div class="td-council-card ${isAct ? 'active' : ''}" data-council-id="${esc(cs.conv_id)}">
+                <div class="td-council-top">
+                  <span class="td-council-title">${esc(cs.title)}</span>
+                  ${busyDot}
+                  <span class="si-time">${esc(relTime(cs.updated_at))}</span>
+                </div>
+                <div class="td-council-meta">
+                  ${badge}
+                  <span class="td-council-snip">${esc(cs.summary || cs.short_id)}</span>
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
+        </details>`
+      : '';
+
+    // 3. Collapsible BACKGROUND section (default collapsed, click to expand subagents/processes)
     const bgCount = subs.length + tasks.length;
     const bgParts = [];
     if (subs.length) {
@@ -4472,7 +4546,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       </div>
     </details>`;
 
-    body.innerHTML = taskSecHtml + bgSecHtml;
+    body.innerHTML = taskSecHtml + councilSecHtml + bgSecHtml;
 
     // Restore log box & outer drawer scroll positions (auto-follow bottom if user was at bottom)
     body.querySelectorAll('.td-log[data-log-id]').forEach(el => {
@@ -4496,7 +4570,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     try {
       const data = await api(`api/sessions/${encodeURIComponent(id)}/tasks`);
       if (state.selectedId === id && state.tasksOpen) {
-        const sig = JSON.stringify([data.subagents || [], data.tasks || [], data.milestones || []]);
+        const curS = currentSession();
+        const ownerId = curS ? (curS.spawned_by || curS.conv_id) : '';
+        const cSig = ownerId ? state.sessions.filter(x => x.spawned_by === ownerId).map(x => [x.conv_id, x.title, x.updated_at, x.summary, x.claude_busy, x.conv_id === id]) : [];
+        const sig = JSON.stringify([data.subagents || [], data.tasks || [], data.milestones || [], cSig]);
         if (sig !== state.lastTasksSig) {
           state.lastTasksSig = sig;
           renderTasksDrawer(data);
@@ -4541,6 +4618,15 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#closeTasksBtn').onclick = closeTasksDrawer;
   $('#tasksRefreshBtn').onclick = () => loadTasks(false);
   $('#tasksBody').addEventListener('click', e => {
+    const cCard = e.target.closest('[data-council-id]');
+    if (cCard) {
+      const cid = cCard.dataset.councilId || '';
+      if (cid) {
+        selectSession(cid);
+        if (NARROW.matches) closeTasksDrawer();
+      }
+      return;
+    }
     const btn = e.target.closest('[data-sub-comment]');
     if (!btn) return;
     e.stopPropagation();

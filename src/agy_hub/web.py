@@ -1432,6 +1432,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "resident_state": status_str or "interactive" if is_resident else "",
                 "inject_socket": inj_sock,
                 "context_pct": ctx_pct,
+                "spawned_by": _hub.get_spawned_by(conv_id),
             })
 
         _CLAUDE_SESS_CACHE = (time.time(), sessions)
@@ -1605,6 +1606,7 @@ def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
         "resident_state": (c.resident_info or {}).get("state", "") if is_resident else "",
         "inject_socket": _resident_inject_socket(c.resident_info) if is_resident else "",
         "context_pct": ctx_pct,
+        "spawned_by": _hub.get_spawned_by(c.conv_id),
     }
 
 

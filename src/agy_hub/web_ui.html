@@ -1502,36 +1502,97 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .td-council-snip {
   flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.td-res-item {
-  display: flex; align-items: flex-start; gap: 8px;
-  background: var(--surface); border: 1px solid var(--line);
-  border-radius: 10px; padding: 8px 10px;
-  color: inherit; text-decoration: none; cursor: pointer;
-  transition: border-color .15s, background .15s;
+.td-res-card {
+  padding: 6px 10px;
 }
-.td-res-item:hover { border-color: var(--acc); background: var(--surface2); }
-.td-res-tag {
-  font-family: var(--mono); font-size: 9.5px; font-weight: 700;
-  padding: 2px 5px; border-radius: 5px; flex-shrink: 0; margin-top: 1px;
-  letter-spacing: .03em; background: var(--surface2); color: var(--ink2);
+.td-res-grp {
+  display: block;
 }
-.td-res-tag.web { background: rgba(37, 99, 235, .12); color: #2563eb; }
-.td-res-tag.doc { background: rgba(22, 163, 74, .12); color: #16a34a; }
-.td-res-tag.repo { background: rgba(124, 58, 237, .12); color: #7c3aed; }
-.td-res-tag.dir { background: rgba(217, 119, 6, .12); color: #d97706; }
-.td-res-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.td-res-title {
-  font-size: 12.5px; font-weight: 560; color: var(--ink);
+.td-res-grp + .td-res-grp {
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.td-res-grp-sum {
+  list-style: none; cursor: pointer; user-select: none;
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 2px; border-radius: 6px;
+  font-size: 12px; font-weight: 560; color: var(--ink2);
+  transition: color .14s;
+}
+.td-res-grp-sum::-webkit-details-marker { display: none; }
+.td-res-grp-sum:hover { color: var(--ink); }
+.td-res-grp-dot {
+  width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+  background: var(--ink3);
+}
+.td-res-grp-dot.online { background: #d97706; }
+.td-res-grp-dot.webapp { background: #2563eb; }
+.td-res-grp-dot.doc { background: #16a34a; }
+.td-res-grp-dot.code { background: #7c3aed; }
+.td-res-grp-r {
+  display: inline-flex; align-items: center; gap: 5px;
+  margin-left: auto; flex-shrink: 0;
+}
+.td-res-grp-cnt {
+  font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+  color: var(--ink3); background: var(--surface2);
+  padding: 0 6px; border-radius: 99px; line-height: 17px;
+}
+.td-res-grp-chev {
+  font-size: 10px; color: var(--ink3);
+  transition: transform .16s ease; display: inline-block;
+}
+.td-res-grp[open] > .td-res-grp-sum .td-res-grp-chev { transform: rotate(90deg); }
+.td-res-list {
+  margin: 2px 0 4px 6px;
+  padding-left: 9px;
+  border-left: 1.5px solid var(--line);
+  display: flex; flex-direction: column;
+}
+.td-res-row {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 5px 2px;
+  border-bottom: 1px dashed var(--line);
+}
+.td-res-row:last-child { border-bottom: none; padding-bottom: 2px; }
+.td-res-row-top {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.td-res-subtag {
+  font-family: var(--mono); font-size: 9.5px; font-weight: 650;
+  padding: 0 4px; border-radius: 4px; flex-shrink: 0; line-height: 16px;
+  background: var(--surface2); color: var(--ink2); letter-spacing: .01em;
+}
+.td-res-subtag.online { background: rgba(217, 119, 6, .12); color: #d97706; }
+.td-res-subtag.webapp { background: rgba(37, 99, 235, .12); color: #2563eb; }
+.td-res-subtag.doc { background: rgba(22, 163, 74, .12); color: #16a34a; }
+.td-res-subtag.code { background: rgba(124, 58, 237, .12); color: #7c3aed; }
+.td-res-name {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 12px; font-weight: 520; color: var(--ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-decoration: none;
 }
-.td-res-target {
-  font-family: var(--mono); font-size: 10.5px; color: var(--ink3);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
+.td-res-acts {
+  display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
 }
-.td-res-act {
-  font-size: 12px; color: var(--ink3); flex-shrink: 0; padding-top: 1px;
+.td-res-btn {
+  width: 22px; height: 22px; border-radius: 5px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--ink3); font-size: 12px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  text-decoration: none; cursor: pointer; padding: 0;
+  transition: color .14s, background .14s, border-color .14s;
 }
-.td-res-item:hover .td-res-act { color: var(--acc); }
+.td-res-btn:hover {
+  color: var(--acc); background: var(--acc-soft); border-color: var(--line);
+}
+.td-res-note {
+  font-size: 11px; color: var(--ink3); line-height: 1.4;
+  word-break: break-word; padding-right: 4px;
+}
 .hdr-parent-btn {
   display: inline-flex; align-items: center; gap: 3px;
   max-width: 170px; height: 20px; padding: 0 7px; border-radius: 99px;
@@ -4484,6 +4545,10 @@ button:disabled { opacity: .42; cursor: not-allowed; }
     body.querySelectorAll('details.td-ms-group[data-ms-id]').forEach(el => {
       prevMsOpen[el.dataset.msId] = el.open;
     });
+    const prevResGrpOpen = {};
+    body.querySelectorAll('details.td-res-grp[data-res-grp]').forEach(el => {
+      prevResGrpOpen[el.dataset.resGrp] = el.open;
+    });
     const prevLogs = {};
     body.querySelectorAll('.td-log[data-log-id]').forEach(el => {
       const lid = el.dataset.logId;
@@ -4557,30 +4622,104 @@ button:disabled { opacity: .42; cursor: not-allowed; }
       ${taskListHtml}
     </div>`;
 
-    // 2. RESOURCES section (default collapsed; URLs open in new tab, local/TOS paths copy on click)
-    const resTypeLabel = t => ({ web: 'WEB', doc: 'DOC', repo: 'REPO', dir: 'DIR' }[t] || 'LINK');
-    const shortTarget = t => {
-      const s = String(t || '');
-      return s.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    // 2. RESOURCES section (2-level collapsible by category; compact rows; local paths open via ABox File Browser)
+    const buildBoxFileUrl = rawPath => {
+      let p = String(rawPath || '').trim();
+      if (!p) return '';
+      if (p.startsWith('~/')) p = '/root/' + p.slice(2);
+      if (!p.startsWith('/')) return '';
+      const path = location.pathname || '/';
+      const mA = path.match(/^(.*\/)_a\/[^/]+\//);
+      const mW = !mA ? path.match(/^(\/[^/]+\/)[^/]+/) : null;
+      const boxPrefix = mA ? mA[1] : (mW ? mW[1] : '/');
+      const encoded = p.split('/').map(seg => encodeURIComponent(seg)).join('/');
+      return `${location.origin}${boxPrefix}filebrowser/files${encoded}`;
     };
-    const resCardsHtml = resources.length
-      ? resources.map(r => {
-          const isUrl = /^https?:\/\//i.test(r.target || '');
-          const rtype = r.type || 'other';
-          const descHtml = r.description ? `<div class="td-task-desc">${esc(r.description)}</div>` : '';
-          const inner = `
-            <span class="td-res-tag ${esc(rtype)}">${resTypeLabel(rtype)}</span>
-            <div class="td-res-main">
-              <div class="td-res-title">${esc(r.title)}</div>
-              <div class="td-res-target" title="${esc(r.target)}">${esc(shortTarget(r.target))}</div>
-              ${descHtml}
-            </div>
-            <span class="td-res-act" title="${isUrl ? '新标签打开' : '复制路径'}">${isUrl ? '↗' : '⧉'}</span>`;
-          if (isUrl) {
-            return `<a class="td-res-item" href="${esc(r.target)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
-          }
-          return `<div class="td-res-item" data-copy-res="${esc(r.target)}">${inner}</div>`;
-        }).join('')
+    const resGroupMeta = {
+      online: { label: '线上资源', order: 1, cls: 'online' },
+      webapp: { label: 'WebApp', order: 2, cls: 'webapp' },
+      doc:    { label: '文档', order: 3, cls: 'doc' },
+      code:   { label: '代码与数据', order: 4, cls: 'code' },
+      other:  { label: '其他', order: 99, cls: 'other' },
+    };
+    const resSubBadge = (r, grpKey) => {
+      const t = String(r.type || '').toLowerCase();
+      const target = String(r.target || '');
+      const low = target.toLowerCase();
+      if (grpKey === 'online') {
+        const m = { dorado: 'Dorado', cron: 'Cron', merlin: 'Merlin', tensortok: 'TensorTok', maxwell: 'Maxwell', tce: 'TCE', aeolus: 'Aeolus', viking: 'Viking' };
+        return m[t] || '';
+      }
+      if (grpKey === 'doc') {
+        if (low.endsWith('.md') || low.endsWith('.markdown')) return 'MD';
+        if (low.includes('larkoffice.com') || low.includes('feishu.cn')) return '飞书';
+        if (low.endsWith('.pdf')) return 'PDF';
+        return '';
+      }
+      if (grpKey === 'code') {
+        if (t === 'repo') return 'Repo';
+        if (low.startsWith('tos://')) return 'TOS';
+        if (low.startsWith('hdfs://')) return 'HDFS';
+        if (t === 'dir' || target.startsWith('/')) return 'Dir';
+        return '';
+      }
+      return '';
+    };
+    const resGroupsMap = new Map();
+    for (const r of resources) {
+      const gKey = String(r.group || 'other');
+      if (!resGroupsMap.has(gKey)) resGroupsMap.set(gKey, []);
+      resGroupsMap.get(gKey).push(r);
+    }
+    const sortedResGroups = [...resGroupsMap.entries()].sort((a, b) => {
+      const oa = resGroupMeta[a[0]] ? resGroupMeta[a[0]].order : 50;
+      const ob = resGroupMeta[b[0]] ? resGroupMeta[b[0]].order : 50;
+      return oa !== ob ? oa - ob : a[0].localeCompare(b[0]);
+    });
+    const resCardsHtml = sortedResGroups.length
+      ? `<div class="td-card td-res-card">
+          ${sortedResGroups.map(([gKey, items]) => {
+            const meta = resGroupMeta[gKey] || { label: gKey, cls: 'other' };
+            const isOpen = (gKey in prevResGrpOpen) ? prevResGrpOpen[gKey] : false;
+            const rowsHtml = items.map(r => {
+              const target = String(r.target || '');
+              const isUrl = /^https?:\/\//i.test(target);
+              const boxUrl = !isUrl ? buildBoxFileUrl(target) : '';
+              const openHref = isUrl ? target : boxUrl;
+              const badge = resSubBadge(r, gKey);
+              const badgeHtml = badge ? `<span class="td-res-subtag ${esc(meta.cls)}">${esc(badge)}</span>` : '';
+              const nameHtml = openHref
+                ? `<a class="td-res-name" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer" title="${esc(target)}">${esc(r.title)}</a>`
+                : `<span class="td-res-name" title="${esc(target)}">${esc(r.title)}</span>`;
+              const copyBtn = target
+                ? `<button class="td-res-btn" type="button" data-copy-res="${esc(target)}" title="${isUrl ? '复制链接' : '复制绝对路径'}">⧉</button>`
+                : '';
+              const openBtn = openHref
+                ? `<a class="td-res-btn" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer" title="${isUrl ? '新标签打开' : '在 File Browser 中打开'}">↗</a>`
+                : '';
+              const noteHtml = r.description ? `<div class="td-res-note">${esc(r.description)}</div>` : '';
+              return `<div class="td-res-row">
+                <div class="td-res-row-top">
+                  ${badgeHtml}
+                  ${nameHtml}
+                  <span class="td-res-acts">${copyBtn}${openBtn}</span>
+                </div>
+                ${noteHtml}
+              </div>`;
+            }).join('');
+            return `<details class="td-res-grp" data-res-grp="${esc(gKey)}" ${isOpen ? 'open' : ''}>
+              <summary class="td-res-grp-sum">
+                <span class="td-res-grp-dot ${esc(meta.cls)}"></span>
+                <span>${esc(meta.label)}</span>
+                <span class="td-res-grp-r">
+                  <span class="td-res-grp-cnt">${items.length}</span>
+                  <span class="td-res-grp-chev">▸</span>
+                </span>
+              </summary>
+              <div class="td-res-list">${rowsHtml}</div>
+            </details>`;
+          }).join('')}
+        </div>`
       : `<div class="td-task-empty">暂无项目资源（可让 Agent 通过 agy-hub resource 维护）</div>`;
     const resSecHtml = `<details class="td-bg-sec td-res-sec" ${prevResOpen ? 'open' : ''}>
       <summary class="td-bg-sum">
@@ -4769,10 +4908,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   $('#tasksBody').addEventListener('click', e => {
     const resEl = e.target.closest('[data-copy-res]');
     if (resEl) {
+      e.stopPropagation();
       const val = resEl.dataset.copyRes || '';
       if (val) {
         navigator.clipboard?.writeText(val);
-        toast('已复制路径: ' + (val.length > 42 ? '…' + val.slice(-40) : val));
+        toast('已复制: ' + (val.length > 42 ? '…' + val.slice(-40) : val));
       }
       return;
     }

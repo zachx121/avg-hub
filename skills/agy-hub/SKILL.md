@@ -134,22 +134,27 @@ agy-hub milestone clear
 
 ## 6. 跨引擎项目资源 (`agy-hub resource`)
 
-用于把与当前项目相关的关键入口沉淀到 AGY Hub 右侧 `Workspace -> RESOURCES` 栏（WebApp、飞书文档/表格、Git Repo、关键数据目录 / TOS 路径等；AGY / Codex / CC 通用，跨 `/compact` 持久保留）。WebApp 中 `http(s)://` 链接点击直接新标签打开，本地/TOS 路径点击一键复制。
-
-- 类型 `--type` 支持 `web` / `doc` / `repo` / `dir` / `other`（不传时按 URL/路径自动推断）。
-- 同 `target` 重复 `add` 会幂等更新标题/备注，不会重复追加。
+用于把与当前项目相关的关键入口沉淀到 AGY Hub 右侧 `Workspace -> RESOURCES` 栏（AGY / Codex / CC 通用，跨 `/compact` 持久保留）。WebApp 内自动按**二级分栏**折叠归类并以紧凑列表行展示：
+- **线上资源 (`online`)**：Dorado 任务 (`dorado`)、Abox CronJob (`cron`)、Merlin 实时 GPU 服务 (`merlin`)、Tensortok 调度 (`tensortok`)、Maxwell 规则/因子 (`maxwell`)、TCE 服务 (`tce`)、Aeolus (`aeolus`)、Viking (`viking`) 等。
+- **WebApp (`webapp`)**：ABox / 妙搭 WebApp 页面。
+- **文档 (`doc`)**：飞书文档/表格/Wiki/Base，以及本机 `.md` / `.pdf` 等文档（本机绝对路径在右侧自动带「复制路径 + File Browser 打开」双按钮）。
+- **代码与数据 (`code`)**：Git 仓库 (`repo`)、本机目录 (`dir`)、TOS/HDFS 数据前缀 (`data`)。
+- 也支持 `--group <自定义组名>` 显式指定分组；不传 `--type` / `--group` 时会按 URL/路径/标题自动推断。同 `target` 重复 `add` 会幂等更新。
 
 ```bash
 # 增量添加（自动识别当前对话 ID，也可用 --conv <id> 指定）
-agy-hub resource add "zp-bench 复核页" "https://devbox.tiktok-row.net/bric_tong.zhou1/_a/zp-bench/" --type web --note "冲突簇与每日Trend复核"
-agy-hub resource add "项目设计文档" "https://bytedance.larkoffice.com/docx/xxxx" --type doc
+agy-hub resource add "Dorado 每日导出 (308673834)" "https://dataleap-sg.tiktok-row.net/..." --type dorado --note "每日 09:10 触发"
+agy-hub resource add "Merlin 2B v6.0 服务" "zp2b_q35_serving" --type merlin --note "ROW A10G 实时推理"
+agy-hub resource add "zp-bench 复核页" "https://devbox.tiktok-row.net/bric_tong.zhou1/zp-bench" --type webapp --note "冲突簇与每日Trend复核"
+agy-hub resource add "评测报告" "/root/workspace/reports/eval.md" --type doc
 agy-hub resource add "训练代码仓" "/root/workspace/sft_v5" --type repo
-agy-hub resource add "全量数据目录" "/root/workspace/data/v5" --type dir
 
 # 批量整理写入（推荐）
 agy-hub resource set --stdin <<'EOF'
 [
-  {"title": "zp-bench 复核页", "target": "https://devbox.tiktok-row.net/bric_tong.zhou1/_a/zp-bench/", "type": "web", "description": "冲突簇复核"},
+  {"title": "Dorado 每日导出", "target": "https://dataleap-sg.tiktok-row.net/...", "type": "dorado", "description": "09:10 调度"},
+  {"title": "zp-bench 复核页", "target": "https://devbox.tiktok-row.net/bric_tong.zhou1/zp-bench", "type": "webapp"},
+  {"title": "方案定稿", "target": "/root/workspace/reports/design.md", "type": "doc"},
   {"title": "训练脚本仓", "target": "/root/workspace/sft_v5", "type": "repo"}
 ]
 EOF

@@ -426,6 +426,49 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .si-act.pin-on { color: var(--acc); }
 .si-act svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.9; }
 
+/* Long-press drag-to-reorder for Pinned sessions */
+.sess-item[data-pinned="1"] {
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.sess-item.pin-armed {
+  transform: scale(0.982);
+  background: var(--hover);
+  transition: transform .16s ease, background .16s ease;
+}
+.sess-item.pin-placeholder {
+  opacity: 0;
+  pointer-events: none;
+}
+.sess-item.pin-placeholder-slot {
+  background: var(--acc-soft) !important;
+  border: 1.5px dashed var(--acc) !important;
+  border-radius: 8px;
+  opacity: .55;
+  pointer-events: none;
+}
+.sess-item.pin-placeholder-slot > * { visibility: hidden; }
+.sess-item.pin-ghost {
+  position: fixed;
+  z-index: 260;
+  margin: 0 !important;
+  pointer-events: none;
+  background: var(--surface) !important;
+  border: 1.5px solid var(--acc) !important;
+  border-radius: 9px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, .24), 0 2px 8px rgba(15, 23, 42, .12);
+  transform-origin: center center;
+  will-change: transform;
+  transition: transform .18s cubic-bezier(.22, 1, .36, 1), box-shadow .18s ease, opacity .16s ease;
+}
+.sess-item.pin-ghost .si-acts { display: none !important; }
+body.pin-reordering, body.pin-reordering * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: grabbing !important;
+}
+
 /* Main Workspace Stage */
 .stage {
   display: flex; flex-direction: column;
@@ -2091,6 +2134,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   const state = {
     meta: null,
     sessions: [],
+    pinOrder: [],
     selectedId: null,
     mode: 'chat',
     engineFilter: 'all',
@@ -2455,7 +2499,11 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   }
 
   // --- Sessions list ---
+  let pinDragActive = false;
+  let suppressSessClickUntil = 0;
+
   function renderSessions() {
+    if (pinDragActive) return;
     const q = state.search.trim().toLowerCase();
     const list = state.sessions.filter(s => {
       if (state.engineFilter !== 'all' && s.engine !== state.engineFilter) return false;
@@ -2472,8 +2520,16 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       s.conv_id.startsWith('pending-')
     );
     const byRecent = (a, b) => (b.updated_at || 0) - (a.updated_at || 0);
+    const pinRank = new Map();
+    (state.pinOrder || []).forEach((cid, i) => pinRank.set(cid, i));
+    const byPinOrder = (a, b) => {
+      const ra = pinRank.has(a.conv_id) ? pinRank.get(a.conv_id) : 1e9;
+      const rb = pinRank.has(b.conv_id) ? pinRank.get(b.conv_id) : 1e9;
+      if (ra !== rb) return ra - rb;
+      return byRecent(a, b);
+    };
     const messengers = list.filter(s => s.is_resident).sort(byRecent);
-    const pinned = list.filter(s => !s.is_resident && s.pinned).sort(byRecent);
+    const pinned = list.filter(s => !s.is_resident && s.pinned).sort(byPinOrder);
     const preparingItems = state.launchingSessions
       .filter(p => state.engineFilter === 'all' || p.engine === state.engineFilter)
       .map(p => ({
@@ -2534,8 +2590,9 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       }
       const rawSub = s.is_resident ? (s.resident_state || 'headless') : (s.summary || s.short_id);
       const sub = /^\[starting .+ session\.\.\.\]$/.test(rawSub) ? 'waiting input...' : rawSub;
+      const isPinnedItem = !s.is_resident && s.pinned;
       return `
-        <div class="sess-item${active}${picked}" data-id="${esc(s.conv_id)}">
+        <div class="sess-item${active}${picked}" data-id="${esc(s.conv_id)}"${isPinnedItem ? ' data-pinned="1"' : ''}>
           <div class="si-row1">
             <span class="si-title">${esc(s.title)}</span>
             ${busyDot}
@@ -2589,6 +2646,9 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     try {
       const data = await api(`api/sessions?all_workspaces=${state.allWorkspaces ? 1 : 0}`);
       state.sessions = data.sessions || [];
+      if (Array.isArray(data.pin_order) && !pinDragActive) {
+        state.pinOrder = data.pin_order;
+      }
       // If user is viewing a pending-@XX session that just bound to a real conv_id, migrate seamlessly
       if (state.selectedId && state.selectedId.startsWith('pending-')) {
         const winId = state.selectedId.slice('pending-'.length);
@@ -4658,6 +4718,11 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   $('#hdrTitle').onclick = () => { const s = currentSession(); if (s) promptRename(s); };
 
   $('#sessList').addEventListener('click', async e => {
+    if (Date.now() < suppressSessClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const secToggle = e.target.closest('[data-sec-toggle]');
     if (secToggle) {
       const k = secToggle.dataset.secToggle;
@@ -4696,6 +4761,271 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
     selectSession(id);
   });
+
+  // --- Long-press FLIP drag-to-reorder for Pinned sessions (mobile Touch + desktop Mouse) ---
+  (() => {
+    const listEl = $('#sessList');
+    const LONG_PRESS_MS = 240;
+    const MOVE_CANCEL_PX = 8;
+    let pressTimer = null;
+    let armedEl = null;
+    let startX = 0, startY = 0;
+    let pd = null; // active drag state
+    let scrollRaf = 0;
+
+    function clearArm() {
+      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      if (armedEl) { armedEl.classList.remove('pin-armed'); armedEl = null; }
+    }
+
+    function pinnedItems() {
+      return [...listEl.querySelectorAll('.sess-item[data-pinned="1"]')];
+    }
+
+    function flipReorder(placeholder, targetEl, insertAfter) {
+      const siblings = pinnedItems().filter(el => el !== placeholder);
+      const before = new Map();
+      siblings.forEach(el => before.set(el, el.getBoundingClientRect().top));
+
+      if (insertAfter) {
+        targetEl.parentNode.insertBefore(placeholder, targetEl.nextSibling);
+      } else {
+        targetEl.parentNode.insertBefore(placeholder, targetEl);
+      }
+
+      siblings.forEach(el => {
+        const oldTop = before.get(el);
+        const newTop = el.getBoundingClientRect().top;
+        const dy = oldTop - newTop;
+        if (Math.abs(dy) < 0.5) return;
+        el.style.transition = 'none';
+        el.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0)`;
+        el.getBoundingClientRect(); // force reflow
+        el.style.transition = 'transform 200ms cubic-bezier(.22, 1, .36, 1)';
+        el.style.transform = 'translate3d(0, 0, 0)';
+        const cleanup = () => {
+          el.style.transition = '';
+          el.style.transform = '';
+          el.removeEventListener('transitionend', cleanup);
+        };
+        el.addEventListener('transitionend', cleanup);
+      });
+    }
+
+    function updateGhostAndSwap(clientY) {
+      if (!pd) return;
+      pd.curY = clientY;
+      const dy = clientY - pd.grabY;
+      pd.ghost.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0) scale(1.03)`;
+
+      const gRect = pd.ghost.getBoundingClientRect();
+      const gMidY = gRect.top + gRect.height / 2;
+      const items = pinnedItems();
+      const pIdx = items.indexOf(pd.el);
+      if (pIdx < 0) return;
+
+      // Check neighbor above
+      if (pIdx > 0) {
+        const prev = items[pIdx - 1];
+        const r = prev.getBoundingClientRect();
+        if (gMidY < r.top + r.height * 0.55) {
+          flipReorder(pd.el, prev, false);
+          pd.changed = true;
+          try { navigator.vibrate?.(6); } catch (_) {}
+          return;
+        }
+      }
+      // Check neighbor below
+      if (pIdx < items.length - 1) {
+        const next = items[pIdx + 1];
+        const r = next.getBoundingClientRect();
+        if (gMidY > r.top + r.height * 0.45) {
+          flipReorder(pd.el, next, true);
+          pd.changed = true;
+          try { navigator.vibrate?.(6); } catch (_) {}
+        }
+      }
+    }
+
+    function autoScrollLoop() {
+      if (!pd) { scrollRaf = 0; return; }
+      const lr = listEl.getBoundingClientRect();
+      const edge = 46;
+      let delta = 0;
+      if (pd.curY < lr.top + edge) {
+        delta = -Math.ceil(((lr.top + edge - pd.curY) / edge) * 9);
+      } else if (pd.curY > lr.bottom - edge) {
+        delta = Math.ceil(((pd.curY - (lr.bottom - edge)) / edge) * 9);
+      }
+      if (delta !== 0) {
+        listEl.scrollTop += delta;
+        updateGhostAndSwap(pd.curY);
+      }
+      scrollRaf = requestAnimationFrame(autoScrollLoop);
+    }
+
+    function activateDrag(item, clientX, clientY, pointerKind) {
+      clearArm();
+      const items = pinnedItems();
+      if (items.length < 2) return; // single pinned item doesn't need reordering
+      const rect = item.getBoundingClientRect();
+      const ghost = item.cloneNode(true);
+      ghost.classList.remove('pin-armed', 'pick-focus');
+      ghost.classList.add('pin-ghost');
+      ghost.style.left = rect.left + 'px';
+      ghost.style.top = rect.top + 'px';
+      ghost.style.width = rect.width + 'px';
+      ghost.style.height = rect.height + 'px';
+      ghost.style.transform = 'translate3d(0, 0, 0) scale(1)';
+      document.body.appendChild(ghost);
+
+      item.classList.add('pin-placeholder-slot');
+      pinDragActive = true;
+      document.body.classList.add('pin-reordering');
+      try { navigator.vibrate?.(14); } catch (_) {}
+
+      pd = {
+        el: item,
+        ghost,
+        kind: pointerKind,
+        grabY: clientY,
+        curY: clientY,
+        origTop: rect.top,
+        changed: false,
+      };
+      // Trigger lift spring on next frame
+      requestAnimationFrame(() => {
+        if (!pd) return;
+        pd.ghost.style.transition = 'transform .16s cubic-bezier(.22, 1, .36, 1), box-shadow .16s ease';
+        pd.ghost.style.transform = `translate3d(0, ${(pd.curY - pd.grabY).toFixed(1)}px, 0) scale(1.03)`;
+        setTimeout(() => {
+          if (pd) pd.ghost.style.transition = 'box-shadow .16s ease';
+        }, 165);
+      });
+      if (!scrollRaf) scrollRaf = requestAnimationFrame(autoScrollLoop);
+    }
+
+    function finishDrag() {
+      clearArm();
+      if (!pd) return;
+      if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
+      const cur = pd;
+      pd = null;
+      suppressSessClickUntil = Date.now() + 360;
+
+      const targetRect = cur.el.getBoundingClientRect();
+      const finalDy = targetRect.top - cur.origTop;
+      cur.ghost.style.transition = 'transform .18s cubic-bezier(.22, 1, .36, 1), box-shadow .18s ease';
+      cur.ghost.style.transform = `translate3d(0, ${finalDy.toFixed(1)}px, 0) scale(1)`;
+      cur.ghost.style.boxShadow = '0 2px 8px rgba(15, 23, 42, .08)';
+
+      const newVisibleOrder = pinnedItems().map(el => el.dataset.id).filter(Boolean);
+      // Merge visible reordered IDs with any hidden/filtered pinned IDs
+      const visSet = new Set(newVisibleOrder);
+      const rest = (state.pinOrder || []).filter(cid => !visSet.has(cid));
+      const mergedOrder = [...newVisibleOrder, ...rest];
+
+      const done = () => {
+        cur.ghost.remove();
+        cur.el.classList.remove('pin-placeholder-slot');
+        document.body.classList.remove('pin-reordering');
+        pinDragActive = false;
+        if (cur.changed) {
+          state.pinOrder = mergedOrder;
+          renderSessions();
+          api('api/sessions/pin-order', {
+            method: 'POST',
+            body: JSON.stringify({ order: mergedOrder }),
+          }).catch(err => toast('保存置顶顺序失败: ' + err.message, true));
+        } else {
+          renderSessions();
+        }
+      };
+      setTimeout(done, 185);
+    }
+
+    function beginPress(item, clientX, clientY, kind) {
+      if (state.search.trim()) return; // disable drag while filtering
+      if (pinnedItems().length < 2) return;
+      clearArm();
+      armedEl = item;
+      startX = clientX;
+      startY = clientY;
+      item.classList.add('pin-armed');
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (armedEl === item) activateDrag(item, clientX, clientY, kind);
+      }, LONG_PRESS_MS);
+    }
+
+    // Touch events (mobile)
+    listEl.addEventListener('touchstart', e => {
+      if (e.touches.length !== 1) { clearArm(); return; }
+      if (e.target.closest('.si-act')) return;
+      const item = e.target.closest('.sess-item[data-pinned="1"]');
+      if (!item) return;
+      const t = e.touches[0];
+      beginPress(item, t.clientX, t.clientY, 'touch');
+    }, { passive: true });
+
+    window.addEventListener('touchmove', e => {
+      if (pd && pd.kind === 'touch') {
+        if (e.touches.length !== 1) { finishDrag(); return; }
+        e.preventDefault();
+        updateGhostAndSwap(e.touches[0].clientY);
+        return;
+      }
+      if (armedEl && e.touches.length === 1) {
+        const t = e.touches[0];
+        if (Math.hypot(t.clientX - startX, t.clientY - startY) > MOVE_CANCEL_PX) {
+          clearArm();
+        }
+      }
+    }, { passive: false });
+
+    window.addEventListener('touchend', () => {
+      if (pd && pd.kind === 'touch') finishDrag();
+      else clearArm();
+    }, { passive: true });
+    window.addEventListener('touchcancel', () => {
+      if (pd && pd.kind === 'touch') finishDrag();
+      else clearArm();
+    }, { passive: true });
+
+    // Mouse events (desktop)
+    listEl.addEventListener('mousedown', e => {
+      if (e.button !== 0) return;
+      if (e.target.closest('.si-act')) return;
+      const item = e.target.closest('.sess-item[data-pinned="1"]');
+      if (!item) return;
+      beginPress(item, e.clientX, e.clientY, 'mouse');
+    });
+
+    window.addEventListener('mousemove', e => {
+      if (pd && pd.kind === 'mouse') {
+        e.preventDefault();
+        updateGhostAndSwap(e.clientY);
+        return;
+      }
+      if (armedEl) {
+        if (Math.hypot(e.clientX - startX, e.clientY - startY) > MOVE_CANCEL_PX) {
+          clearArm();
+        }
+      }
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (pd && pd.kind === 'mouse') finishDrag();
+      else clearArm();
+    });
+
+    // Suppress native context menu on long-press over pinned items
+    listEl.addEventListener('contextmenu', e => {
+      if (e.target.closest('.sess-item[data-pinned="1"]')) {
+        if (pinDragActive || armedEl) e.preventDefault();
+      }
+    });
+  })();
 
   // --- Collapsible Search & Drawer + Swipe gestures ---
   state.allWorkspaces = true;
@@ -5393,6 +5723,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
 
   document.addEventListener('touchstart', e => {
     if (!NARROW.matches) return;
+    if (pinDragActive) return;
     if (e.touches.length !== 1) {
       if (drag) cancelDrawerDrag();
       return;
@@ -5444,6 +5775,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
 
   document.addEventListener('touchmove', e => {
     if (!drag) return;
+    if (pinDragActive) { cancelDrawerDrag(); return; }
     if (e.touches.length !== 1) { cancelDrawerDrag(); return; }
     const t = e.touches[0];
     const dx = t.clientX - drag.x0;

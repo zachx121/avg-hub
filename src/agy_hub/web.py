@@ -56,6 +56,61 @@ _CODEX_INDEX_CACHE: Tuple[float, Dict[str, pathlib.Path]] = (0.0, {})
 _CODEX_INDEX_LOCK = threading.Lock()
 _SESSIONS_RESP_CACHE: Dict[Tuple[bool, bool], Tuple[float, List[Dict[str, Any]]]] = {}
 _SESSIONS_RESP_LOCK = threading.Lock()
+
+_PIN_ORDER_LOCK = threading.Lock()
+_PIN_ORDER_PATH = _hub.APP_DATA_DIR / "agy-hub-pin-order.json"
+
+
+def _load_pin_order() -> List[str]:
+    with _PIN_ORDER_LOCK:
+        if not _PIN_ORDER_PATH.is_file():
+            return []
+        try:
+            raw = json.loads(_PIN_ORDER_PATH.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(raw, dict):
+                raw = raw.get("order", [])
+            if not isinstance(raw, list):
+                return []
+            seen: set = set()
+            out: List[str] = []
+            for x in raw:
+                s = str(x or "").strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    out.append(s)
+            return out
+        except Exception:
+            return []
+
+
+def _save_pin_order(order: List[str]) -> List[str]:
+    seen: set = set()
+    clean: List[str] = []
+    for x in (order or []):
+        s = str(x or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            clean.append(s)
+    with _PIN_ORDER_LOCK:
+        try:
+            _PIN_ORDER_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = _PIN_ORDER_PATH.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"order": clean, "updated_at": time.time()}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(_PIN_ORDER_PATH)
+        except OSError:
+            pass
+    return clean
+
+
+def _update_pin_order_on_pin(conv_id: str, pinned: bool) -> List[str]:
+    cid = str(conv_id or "").strip()
+    if not cid:
+        return _load_pin_order()
+    cur = [x for x in _load_pin_order() if x != cid]
+    if pinned:
+        cur.insert(0, cid)
+    return _save_pin_order(cur)
 _CLAUDE_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CLAUDE_FILE_CACHE_LOCK = threading.Lock()
 _CLAUDE_SESS_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
@@ -3019,7 +3074,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                                 continue
                         items.append(cs)
                     _SESSIONS_RESP_CACHE[cache_k] = (time.time(), items)
-            self._send_json({"ok": True, "sessions": items, "count": len(items), "now": time.time()})
+            self._send_json({"ok": True, "sessions": items, "pin_order": _load_pin_order(), "count": len(items), "now": time.time()})
             return
 
         m_tasks = re.fullmatch(r"/api/sessions/([^/]+)/tasks", path)
@@ -3276,6 +3331,15 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if path == "/api/sessions/pin-order":
+            raw_order = body.get("order")
+            if not isinstance(raw_order, list):
+                self._send_json({"ok": False, "error": "invalid_order"}, status=400)
+                return
+            saved = _save_pin_order([str(x) for x in raw_order])
+            self._send_json({"ok": True, "pin_order": saved})
+            return
+
         m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|queue|queue-cancel|queue-retry|rename|pin|archive|close|ensure-tmux|keys|prompt-reply)", path)
         if m_act:
             conv_id = urllib.parse.unquote(m_act.group(1))
@@ -3325,8 +3389,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 if action == "pin":
                     pinned = bool(body.get("pinned"))
                     ok = _hub._save_ext_meta_field(uid, "pinned", pinned)
+                    pin_order = _update_pin_order_on_pin(csess["conv_id"], pinned) if ok else _load_pin_order()
                     _invalidate_claude_cache()
-                    self._send_json({"ok": ok, "pinned": pinned})
+                    self._send_json({"ok": ok, "pinned": pinned, "pin_order": pin_order})
                     return
                 if action == "close":
                     if csess.get("is_resident"):
@@ -3345,6 +3410,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     unpinned = False
                     if csess.get("pinned"):
                         unpinned = bool(_hub._save_ext_meta_field(uid, "pinned", False))
+                        if unpinned:
+                            _update_pin_order_on_pin(csess["conv_id"], False)
                     _invalidate_claude_cache()
                     _invalidate_sessions_cache()
                     self._send_json({"ok": True, "closed": closed, "unpinned": unpinned})
@@ -3449,8 +3516,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             if action == "pin":
                 pinned = bool(body.get("pinned"))
                 ok = _hub.save_conv_pinned(conv, pinned)
+                pin_order = _update_pin_order_on_pin(conv.conv_id, pinned) if ok else _load_pin_order()
                 _invalidate_sessions_cache()
-                self._send_json({"ok": ok, "pinned": pinned})
+                self._send_json({"ok": ok, "pinned": pinned, "pin_order": pin_order})
                 return
 
             if action == "close":
@@ -3468,6 +3536,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 unpinned = False
                 if conv.pinned:
                     unpinned = bool(_hub.save_conv_pinned(conv, False))
+                    if unpinned:
+                        _update_pin_order_on_pin(conv.conv_id, False)
                 _invalidate_sessions_cache()
                 self._send_json({"ok": True, "closed": closed, "unpinned": unpinned})
                 return

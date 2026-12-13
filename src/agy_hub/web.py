@@ -2625,6 +2625,170 @@ def _collect_claude_tasks(conv_id: str, cwd: str) -> Dict[str, Any]:
     }
 
 
+_TTADK_QUOTA_REFRESH_LOCK = threading.Lock()
+_TTADK_QUOTA_LAST_TRIGGER = 0.0
+_TTADK_QUOTA_STALE_SECS = 180.0
+_TTADK_QUOTA_MIN_INTERVAL_SECS = 30.0
+_TTADK_KIND_LABELS = {
+    "llmbox.daily": "Daily",
+    "llmbox.hourly": "Hourly",
+    "agentplan.period": "Base",
+    "agentplan.addon": "Addon",
+}
+
+
+def _ttadk_quota_cache_path() -> pathlib.Path:
+    return pathlib.Path.home() / ".ttadk" / "cache" / "agentplan-quota.json"
+
+
+def _parse_iso_ts(val: Any) -> Optional[float]:
+    if not isinstance(val, str) or not val.strip():
+        return None
+    s = val.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _fmt_ttadk_amount(unit: str, raw: Any) -> str:
+    try:
+        num = float(raw)
+    except (TypeError, ValueError):
+        return ""
+    if unit == "milli_usd":
+        return f"${num / 1000.0:.2f}"
+    abs_n = abs(num)
+    if abs_n >= 1_000_000:
+        val = num / 1_000_000.0
+        txt = f"{val:.0f}M" if abs_n >= 10_000_000 else f"{val:.1f}M"
+    elif abs_n >= 1_000:
+        val = num / 1_000.0
+        txt = f"{val:.0f}k" if abs_n >= 10_000 else f"{val:.1f}k"
+    else:
+        txt = f"{num:.0f}" if float(num).is_integer() else f"{num:.2f}"
+    return txt if unit == "token" else f"{txt} {unit}"
+
+
+def _find_ttadk_bin() -> Optional[str]:
+    found = shutil.which("ttadk")
+    if found:
+        return found
+    home = pathlib.Path.home()
+    for cand in (
+        home / ".npm-global" / "bin" / "ttadk",
+        home / ".local" / "bin" / "ttadk",
+        pathlib.Path("/usr/local/bin/ttadk"),
+    ):
+        if cand.is_file() and os.access(str(cand), os.X_OK):
+            return str(cand)
+    return None
+
+
+def _trigger_ttadk_quota_refresh(force: bool = False) -> bool:
+    global _TTADK_QUOTA_LAST_TRIGGER
+    ttadk_bin = _find_ttadk_bin()
+    if not ttadk_bin:
+        return False
+    now = time.time()
+    with _TTADK_QUOTA_REFRESH_LOCK:
+        if not force and (now - _TTADK_QUOTA_LAST_TRIGGER) < _TTADK_QUOTA_MIN_INTERVAL_SECS:
+            return False
+        _TTADK_QUOTA_LAST_TRIGGER = now
+    env = dict(os.environ)
+    bin_dir = str(pathlib.Path(ttadk_bin).parent)
+    if bin_dir not in (env.get("PATH") or "").split(os.pathsep):
+        env["PATH"] = bin_dir + os.pathsep + (env.get("PATH") or "")
+    try:
+        subprocess.Popen(
+            [ttadk_bin, "agentplan", "quota", "--json"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        return True
+    except OSError:
+        return False
+
+
+def _read_ttadk_quota_summary() -> Dict[str, Any]:
+    now = time.time()
+    cpath = _ttadk_quota_cache_path()
+    out: Dict[str, Any] = {
+        "available": bool(_find_ttadk_bin()),
+        "fetched_at": 0.0,
+        "agent_plan_enabled": False,
+        "items": [],
+    }
+    raw: Any = None
+    if cpath.is_file():
+        try:
+            raw = json.loads(cpath.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            raw = None
+    if not isinstance(raw, dict):
+        if out["available"]:
+            _trigger_ttadk_quota_refresh(force=False)
+        return out
+
+    fetched_ts = _parse_iso_ts(raw.get("fetchedAt")) or 0.0
+    out["fetched_at"] = fetched_ts
+    out["agent_plan_enabled"] = bool(raw.get("agentPlanEnabled"))
+    if out["available"] and (fetched_ts <= 0 or (now - fetched_ts) > _TTADK_QUOTA_STALE_SECS):
+        _trigger_ttadk_quota_refresh(force=False)
+
+    quotas = raw.get("quotas")
+    if not isinstance(quotas, list):
+        return out
+
+    for q in quotas:
+        if not isinstance(q, dict):
+            continue
+        kind = str(q.get("kind") or "")
+        unit = str(q.get("unit") or "token")
+        label = _TTADK_KIND_LABELS.get(kind) or str(q.get("title") or kind or "Quota")
+        try:
+            used_v = float(q.get("used")) if q.get("used") is not None else None
+        except (TypeError, ValueError):
+            used_v = None
+        try:
+            limit_v = float(q.get("limit")) if q.get("limit") is not None else None
+        except (TypeError, ValueError):
+            limit_v = None
+        try:
+            rem_v = float(q.get("remaining")) if q.get("remaining") is not None else None
+        except (TypeError, ValueError):
+            rem_v = None
+        if used_v is not None and limit_v is not None and limit_v > 0:
+            pct = round(max(0.0, min(100.0, used_v / limit_v * 100.0)), 1)
+        elif rem_v is not None and limit_v is not None and limit_v > 0:
+            pct = round(max(0.0, min(100.0, (limit_v - rem_v) / limit_v * 100.0)), 1)
+        else:
+            pct = 0.0
+        rts = _parse_iso_ts(q.get("resets_at"))
+        rsecs = max(0.0, rts - now) if (rts is not None and rts > now) else None
+        out["items"].append({
+            "kind": kind,
+            "label": label,
+            "unit": unit,
+            "used_pct": pct,
+            "used_label": _fmt_ttadk_amount(unit, used_v) if used_v is not None else "",
+            "limit_label": _fmt_ttadk_amount(unit, limit_v) if limit_v is not None else "",
+            "remaining_label": _fmt_ttadk_amount(unit, rem_v) if rem_v is not None else "",
+            "reset_secs": int(rsecs) if rsecs is not None else None,
+            "reset_label": _statusline.format_duration(rsecs) if rsecs is not None else "",
+        })
+    return out
+
+
 def _read_quota_summary() -> Dict[str, Any]:
     now = time.time()
     cache = _statusline._read_quota_cache_unlocked(_statusline._quota_cache_path())
@@ -2633,6 +2797,7 @@ def _read_quota_summary() -> Dict[str, Any]:
         "updated_at": float(cache.get("updated_at") or 0.0),
         "last_usage_refresh_at": float(cache.get("last_usage_refresh_at") or 0.0),
         "buckets": {},
+        "ttadk": _read_ttadk_quota_summary(),
     }
     for k, v in buckets.items():
         if not isinstance(v, dict):
@@ -3335,18 +3500,25 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         body = self._read_json_body()
 
         if path == "/api/quota/refresh":
-            try:
-                subprocess.Popen(
-                    [sys.executable, str(_THIS_DIR / "statusline.py"), "--refresh-quota"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                    close_fds=True,
-                )
-            except OSError:
-                pass
-            self._send_json({"ok": True, "started": True})
+            engine = str(body.get("engine") or "").strip().lower()
+            started = False
+            if engine in ("", "agy"):
+                try:
+                    subprocess.Popen(
+                        [sys.executable, str(_THIS_DIR / "statusline.py"), "--refresh-quota"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                        close_fds=True,
+                    )
+                    started = True
+                except OSError:
+                    pass
+            if engine in ("", "codex", "ttadk"):
+                if _trigger_ttadk_quota_refresh(force=True):
+                    started = True
+            self._send_json({"ok": True, "started": started, "engine": engine or "all"})
             return
 
         if path == "/api/sessions/new":

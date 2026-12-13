@@ -186,4 +186,4 @@ agy-hub --update
 - `target_blocked_on_prompt`：目标停留在权限确认弹窗或非输入态，已拒绝投递，切勿强行 `tmux send-keys`。
 - `target_not_agy`：目标 pane 已退回普通 shell，已拒绝投递。
 - `self_send_blocked`：默认禁止自发自收。
-- 所有投递记录均写入 `~/.gemini/antigravity-cli/agy-hub-messages.jsonl` 便于审计排查。
+- 所有投递记录均写入 `~/.agy-hub/messages.jsonl`（可通过 `AGY_HUB_DATA_DIR` 覆盖）便于审计排查。

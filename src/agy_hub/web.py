@@ -88,9 +88,9 @@ def _load_static_cached(fpath: pathlib.Path, content_type: str) -> Tuple[bytes, 
     return raw, gz, etag
 
 _PIN_ORDER_LOCK = threading.Lock()
-_PIN_ORDER_PATH = _hub.APP_DATA_DIR / "agy-hub-pin-order.json"
+_PIN_ORDER_PATH = _hub.PIN_ORDER_PATH
 _QUICK_ACTIONS_LOCK = threading.Lock()
-_QUICK_ACTIONS_PATH = _hub.APP_DATA_DIR / "agy-hub-quick-actions.json"
+_QUICK_ACTIONS_PATH = _hub.QUICK_ACTIONS_PATH
 
 
 def _sanitize_quick_actions(items: Any) -> List[Dict[str, str]]:
@@ -3087,13 +3087,15 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             except Exception:
                 self.send_error(HTTPStatus.BAD_REQUEST, "invalid image path")
                 return
+            home_dir = pathlib.Path.home().resolve()
             allowed_roots = (
-                pathlib.Path("/root/workspace").resolve(),
+                (home_dir / "workspace").resolve(),
                 pathlib.Path("/tmp").resolve(),
-                pathlib.Path("/root/.gemini").resolve(),
-                pathlib.Path("/root/.claude").resolve(),
-                pathlib.Path("/root/.codex").resolve(),
-                pathlib.Path("/root/.agents").resolve(),
+                (home_dir / ".gemini").resolve(),
+                (home_dir / ".claude").resolve(),
+                (home_dir / ".codex").resolve(),
+                (home_dir / ".agents").resolve(),
+                _hub.HUB_DATA_DIR.resolve(),
             )
             if not any(fpath == r or r in fpath.parents for r in allowed_roots):
                 self.send_error(HTTPStatus.FORBIDDEN, "path outside allowed roots")

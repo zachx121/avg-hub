@@ -37,18 +37,57 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
 
+# Engine-specific data directory (AGY / Antigravity)
 APP_DATA_DIR = pathlib.Path(
     os.environ.get("ANTIGRAVITY_APP_DATA_DIR", str(pathlib.Path.home() / ".gemini" / "antigravity-cli"))
 )
 DB_PATH = APP_DATA_DIR / "conversation_summaries.db"
 ANNOTATIONS_DIR = APP_DATA_DIR / "annotations"
 PRESENCE_DIR = APP_DATA_DIR / "presence"
-AUDIT_LOG_PATH = APP_DATA_DIR / "agy-hub-messages.jsonl"
-EXT_META_PATH = APP_DATA_DIR / "agy-hub-ext-meta.json"
-HUB_TASKS_DIR = APP_DATA_DIR / "agy-hub-tasks"
-HUB_RESOURCES_DIR = APP_DATA_DIR / "agy-hub-resources"
+
+# Engine-neutral Hub state directory (single config point for future rename)
+HUB_APP_NAME = "agy-hub"
+HUB_DATA_DIR = pathlib.Path(
+    os.environ.get("AGY_HUB_DATA_DIR", str(pathlib.Path.home() / f".{HUB_APP_NAME}"))
+)
+AUDIT_LOG_PATH = HUB_DATA_DIR / "messages.jsonl"
+EXT_META_PATH = HUB_DATA_DIR / "ext-meta.json"
+HUB_TASKS_DIR = HUB_DATA_DIR / "tasks"
+HUB_RESOURCES_DIR = HUB_DATA_DIR / "resources"
+PIN_ORDER_PATH = HUB_DATA_DIR / "pin-order.json"
+QUICK_ACTIONS_PATH = HUB_DATA_DIR / "quick-actions.json"
+
+
+def _migrate_legacy_hub_data() -> None:
+    """One-time idempotent migration from legacy ~/.gemini/antigravity-cli/agy-hub-* to HUB_DATA_DIR."""
+    legacy_pairs = (
+        (APP_DATA_DIR / "agy-hub-messages.jsonl", AUDIT_LOG_PATH),
+        (APP_DATA_DIR / "agy-hub-ext-meta.json", EXT_META_PATH),
+        (APP_DATA_DIR / "agy-hub-tasks", HUB_TASKS_DIR),
+        (APP_DATA_DIR / "agy-hub-resources", HUB_RESOURCES_DIR),
+        (APP_DATA_DIR / "agy-hub-pin-order.json", PIN_ORDER_PATH),
+        (APP_DATA_DIR / "agy-hub-quick-actions.json", QUICK_ACTIONS_PATH),
+    )
+    need_any = any(src.exists() and not dst.exists() for src, dst in legacy_pairs)
+    if not need_any:
+        return
+    try:
+        HUB_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        os.chmod(HUB_DATA_DIR, 0o700)
+    except OSError:
+        return
+    for src, dst in legacy_pairs:
+        if src.exists() and not dst.exists():
+            try:
+                shutil.move(str(src), str(dst))
+            except OSError:
+                pass
+
+
+_migrate_legacy_hub_data()
+
 CODEX_HOME = pathlib.Path(os.environ.get("CODEX_HOME", str(pathlib.Path.home() / ".codex")))
-TMUX_SESSION_DEFAULT = "agy-hub"
+TMUX_SESSION_DEFAULT = HUB_APP_NAME
 
 
 # ---------------------------------------------------------------------------

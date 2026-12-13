@@ -3097,12 +3097,17 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
                     st_raw = str(it.get("state") or it.get("status") or "done").lower()
                     is_live = bool(it.get("pid")) or st_raw in ("working", "blocked", "running")
                     started_ms = float(it.get("startedAt") or 0)
+                    last_dt = (
+                        datetime.datetime.fromtimestamp(started_ms / 1000.0, tz=datetime.timezone.utc)
+                        if started_ms > 0
+                        else None
+                    )
                     cc_conv = Conversation(
                         conv_id=cc_id,
                         title=str(ov.get("title") or it.get("name") or f"Claude ({bg_id})"),
                         summary=st_raw,
                         status="CASCADE_RUN_STATUS_RUNNING" if st_raw in ("working", "running") else "CASCADE_RUN_STATUS_IDLE",
-                        last_modified=started_ms / 1000.0 if started_ms > 0 else 0.0,
+                        last_modified=last_dt,
                         workspace=ws,
                         step_count=1,
                         pinned=bool(ov.get("pinned")),
@@ -3119,9 +3124,15 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
         except Exception:
             pass
 
-    pinned_list.sort(key=lambda c: float(c.last_modified or 0), reverse=True)
-    working.sort(key=lambda c: float(c.last_modified or 0), reverse=True)
-    completed.sort(key=lambda c: float(c.last_modified or 0), reverse=True)
+    def _sort_ts(c: Conversation) -> float:
+        lm = c.last_modified
+        if isinstance(lm, datetime.datetime):
+            return lm.timestamp()
+        return float(lm or 0)
+
+    pinned_list.sort(key=_sort_ts, reverse=True)
+    working.sort(key=_sort_ts, reverse=True)
+    completed.sort(key=_sort_ts, reverse=True)
 
     header_parts = []
     if pinned_list:

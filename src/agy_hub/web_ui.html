@@ -15,8 +15,8 @@ if (!location.pathname.endsWith('/') && !location.pathname.endsWith('.html')) {
   location.replace(location.pathname + '/' + location.search + location.hash);
 }
 </script>
-<link rel="stylesheet" href="vendor/xterm.css">
-<link rel="stylesheet" href="vendor/katex.min.css">
+<link rel="stylesheet" href="vendor/katex.min.css" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="vendor/katex.min.css"></noscript>
 <style>
 :root {
   --bg: #ffffff;
@@ -895,9 +895,68 @@ mark.comment-hl:hover {
 }
 @keyframes hdrFadeIn { from { opacity: .25; } to { opacity: 1; } }
 .hdr-title.switching-in { animation: hdrFadeIn .11s ease-out; }
+@keyframes skelShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.skel-bar {
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--surface2) 25%, var(--hover) 37%, var(--surface2) 63%);
+  background-size: 240% 100%;
+  animation: skelShimmer 1.35s ease-in-out infinite;
+}
+[data-theme="dark"] .skel-bar {
+  background: linear-gradient(90deg, rgba(255,255,255,.055) 25%, rgba(255,255,255,.11) 37%, rgba(255,255,255,.055) 63%);
+  background-size: 240% 100%;
+}
+.chat-skeleton {
+  display: flex; flex-direction: column; gap: 22px;
+  padding: 6px 0;
+  animation: hdrFadeIn .16s ease-out;
+}
+.sk-msg { display: flex; flex-direction: column; gap: 9px; }
+.sk-msg.user { align-items: flex-end; }
+.sk-msg.asst { align-items: flex-start; }
+.sk-bubble {
+  height: 40px; border-radius: 15px 15px 4px 15px;
+}
+.sk-line { height: 13px; border-radius: 6px; }
+.sk-line.tall { height: 15px; }
+.sk-sess-list { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; }
+.sk-sess-row {
+  display: flex; flex-direction: column; gap: 7px;
+  padding: 9px 10px; border-radius: 9px;
+}
+.sk-ws-wrap { display: flex; flex-direction: column; gap: 12px; padding: 4px 2px; }
+.sk-ws-sec {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--surface);
+}
+.term-pane { position: relative; }
+.term-loading-veil {
+  position: absolute; inset: 40px 0 0 0; z-index: 12;
+  display: none; align-items: center; justify-content: center;
+  background: rgba(12, 14, 19, .82); backdrop-filter: blur(4px);
+  color: #e8ecf3; font-size: 13px; gap: 10px;
+  transition: opacity .18s ease;
+}
+.term-loading-veil.show { display: flex; }
+.img-lb-spinner {
+  position: absolute; left: 50%; top: 50%;
+  width: 28px; height: 28px; margin: -14px 0 0 -14px;
+  border: 2.5px solid rgba(255,255,255,.22);
+  border-top-color: rgba(255,255,255,.92);
+  border-radius: 50%;
+  animation: spin360 .7s linear infinite;
+  display: none; pointer-events: none; z-index: 3;
+}
+.img-lb-spinner.show { display: block; }
+@keyframes spin360 { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .chat-inner.switching, .chat-inner.entering { opacity: 1; transform: none; transition: none; }
-  .hdr-title.switching-in { animation: none; }
+  .hdr-title.switching-in, .chat-skeleton { animation: none; }
+  .skel-bar { animation: none; }
 }
 
 .msg { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -1873,7 +1932,16 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       </div>
     </div>
 
-    <div class="sess-list" id="sessList"></div>
+    <div class="sess-list" id="sessList">
+      <div class="sk-sess-list" aria-hidden="true">
+        <div class="sk-sess-row"><div class="skel-bar sk-line tall" style="width:72%"></div><div class="skel-bar sk-line" style="width:42%;height:10px"></div></div>
+        <div class="sk-sess-row"><div class="skel-bar sk-line tall" style="width:84%"></div><div class="skel-bar sk-line" style="width:36%;height:10px"></div></div>
+        <div class="sk-sess-row"><div class="skel-bar sk-line tall" style="width:65%"></div><div class="skel-bar sk-line" style="width:48%;height:10px"></div></div>
+        <div class="sk-sess-row"><div class="skel-bar sk-line tall" style="width:78%"></div><div class="skel-bar sk-line" style="width:38%;height:10px"></div></div>
+        <div class="sk-sess-row"><div class="skel-bar sk-line tall" style="width:60%"></div><div class="skel-bar sk-line" style="width:44%;height:10px"></div></div>
+        <div class="sk-sess-row"><div class="skel-bar sk-line tall" style="width:70%"></div><div class="skel-bar sk-line" style="width:32%;height:10px"></div></div>
+      </div>
+    </div>
   </aside>
 
   <!-- Right Workspace Stage -->
@@ -1981,6 +2049,10 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         </div>
       </div>
       <div class="term-host" id="termHost"></div>
+      <div class="term-loading-veil" id="termLoadingVeil">
+        <span class="w-dots"><i></i><i></i><i></i></span>
+        <span id="termLoadingText">正在加载终端…</span>
+      </div>
     </section>
   </main>
 
@@ -2013,6 +2085,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   <button type="button" class="img-lb-close" id="imgLbClose" title="关闭 (Esc)">×</button>
   <div class="img-lb-stage">
     <button type="button" class="img-lb-nav prev" id="imgLbPrev" title="上一张 (←)" aria-label="上一张">‹</button>
+    <div class="img-lb-spinner" id="imgLbSpinner" aria-hidden="true"></div>
     <img id="imgLbImg" src="" alt="">
     <button type="button" class="img-lb-nav next" id="imgLbNext" title="下一张 (→)" aria-label="下一张">›</button>
   </div>
@@ -2100,10 +2173,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
 
 <div class="toast" id="toast"></div>
 
-<script src="vendor/xterm.js"></script>
-<script src="vendor/addon-fit.js"></script>
-<script src="vendor/addon-web-links.js"></script>
-<script src="vendor/katex.min.js"></script>
+<script src="vendor/katex.min.js" defer id="katexScript"></script>
 <script>
 (() => {
   const $ = s => document.querySelector(s);
@@ -2194,6 +2264,11 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     pendingSends: {}, // convId -> [{id, text, ts, busyWhenSent}]
     lastServerQueued: {}, // convId -> last seen server queued items (bridges pop -> transcript flush gap)
     cancelledQids: new Set(),
+    msgCache: new Map(), // LRU cache: convId -> { data, limit, includeAgent, ts }
+    tasksCache: new Map(), // LRU cache: convId -> { data, ts }
+    chatSkelTimer: null,
+    chatShowingSkel: false,
+    xtermLoadPromise: null,
     launchingSessions: [], // [{tempId, engine, title, updated_at}]
     stepsHideTimer: null,
     newEngine: 'agy',
@@ -2963,14 +3038,91 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       connectTerminal(s.conv_id);
     } else {
       disconnectTerminal();
-      loadMessages(true);
+      const cached = getCachedMessages(s.conv_id);
+      if (cached && !state.chatShowingSkel) {
+        applyMessagesData(s.conv_id, cached.data, true, false, true);
+        loadMessages(false);
+      } else {
+        loadMessages(true);
+      }
+    }
+  }
+
+  function renderChatSkeletonHtml() {
+    return `<div class="chat-skeleton" aria-hidden="true">
+      <div class="sk-msg user">
+        <div class="skel-bar sk-bubble" style="width:46%;max-width:300px"></div>
+      </div>
+      <div class="sk-msg asst">
+        <div class="skel-bar sk-line" style="width:28%;height:11px;opacity:.7"></div>
+        <div class="skel-bar sk-line tall" style="width:88%"></div>
+        <div class="skel-bar sk-line" style="width:76%"></div>
+        <div class="skel-bar sk-line" style="width:62%"></div>
+      </div>
+      <div class="sk-msg user">
+        <div class="skel-bar sk-bubble" style="width:34%;max-width:220px;height:36px"></div>
+      </div>
+      <div class="sk-msg asst">
+        <div class="skel-bar sk-line tall" style="width:82%"></div>
+        <div class="skel-bar sk-line" style="width:91%"></div>
+        <div class="skel-bar sk-line" style="width:54%"></div>
+      </div>
+    </div>`;
+  }
+
+  function renderTasksSkeletonHtml() {
+    return `<div class="sk-ws-wrap" aria-hidden="true">
+      <div class="sk-ws-sec">
+        <div class="skel-bar sk-line" style="width:44%;height:12px"></div>
+        <div class="skel-bar sk-line" style="width:86%"></div>
+        <div class="skel-bar sk-line" style="width:70%"></div>
+      </div>
+      <div class="sk-ws-sec">
+        <div class="skel-bar sk-line" style="width:38%;height:12px"></div>
+        <div class="skel-bar sk-line" style="width:78%"></div>
+        <div class="skel-bar sk-line" style="width:62%"></div>
+      </div>
+      <div class="sk-ws-sec">
+        <div class="skel-bar sk-line" style="width:50%;height:12px"></div>
+        <div class="skel-bar sk-line" style="width:66%"></div>
+      </div>
+    </div>`;
+  }
+
+  function getCachedMessages(convId) {
+    if (!convId || !state.msgCache.has(convId)) return null;
+    const entry = state.msgCache.get(convId);
+    if (!entry || entry.includeAgent !== state.showAgentMsgs) return null;
+    // Refresh LRU position
+    state.msgCache.delete(convId);
+    state.msgCache.set(convId, entry);
+    return entry;
+  }
+
+  function setCachedMessages(convId, data, includeAgent) {
+    if (!convId || !data) return;
+    if (state.msgCache.has(convId)) state.msgCache.delete(convId);
+    state.msgCache.set(convId, { data, includeAgent: Boolean(includeAgent), ts: Date.now() });
+    if (state.msgCache.size > 24) {
+      const oldestKey = state.msgCache.keys().next().value;
+      state.msgCache.delete(oldestKey);
+    }
+  }
+
+  function clearChatSkelTimer() {
+    if (state.chatSkelTimer) {
+      clearTimeout(state.chatSkelTimer);
+      state.chatSkelTimer = null;
     }
   }
 
   function revealSwitchedChat() {
-    if (!state.pendingSwitchAnim) return;
+    clearChatSkelTimer();
+    const wasSkel = state.chatShowingSkel;
+    state.chatShowingSkel = false;
+    if (!state.pendingSwitchAnim && !wasSkel) return;
     state.pendingSwitchAnim = false;
-    const waitMs = Math.max(0, state.switchRevealAt - Date.now());
+    const waitMs = wasSkel ? 0 : Math.max(0, state.switchRevealAt - Date.now());
     const run = () => {
       const ci = $('#chatInner');
       // Force layout commit in WebKit/iOS Safari so opacity:0 -> 1 never coalesces into one frame
@@ -3033,23 +3185,42 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       state.renderedMsgCount = 0;
       state.loadingOlder = false;
       state.sessionReadyAt = Date.now() + 350;
-      state.pendingSwitchAnim = true;
-      // On mobile, let the drawer slide partway off-screen before fading in so the motion is actually visible
-      state.switchRevealAt = drawerWasOpen ? (Date.now() + 115) : 0;
       state.lastMsgSig = '';
       state.lastStepsSig = '';
       state.currentCtx = null;
       state.showAgentMsgs = false;
       state.hiddenAgentCount = 0;
+      clearChatSkelTimer();
+      state.chatShowingSkel = false;
+      const hasCached = Boolean(getCachedMessages(convId));
       const ci = $('#chatInner');
       ci.classList.remove('entering');
-      ci.classList.add('switching');
+      if (hasCached) {
+        ci.classList.remove('switching');
+        state.pendingSwitchAnim = false;
+        state.switchRevealAt = 0;
+      } else {
+        state.pendingSwitchAnim = true;
+        // On mobile, let the drawer slide partway off-screen before fading in so the motion is actually visible
+        state.switchRevealAt = drawerWasOpen ? (Date.now() + 115) : 0;
+        ci.classList.add('switching');
+        const targetId = convId;
+        state.chatSkelTimer = setTimeout(() => {
+          state.chatSkelTimer = null;
+          if (state.selectedId !== targetId || state.mode !== 'chat' || !state.pendingSwitchAnim) return;
+          state.chatShowingSkel = true;
+          ci.innerHTML = renderChatSkeletonHtml();
+          ci.classList.remove('switching');
+        }, 65);
+      }
       const ht = $('#hdrTitle');
       ht.classList.remove('switching-in');
       void ht.offsetWidth;
       ht.classList.add('switching-in');
-      renderSteps([]);
-      renderWorkingPill({ busy: false, label: '' });
+      if (!hasCached) {
+        renderSteps([]);
+        renderWorkingPill({ busy: false, label: '' });
+      }
       closeCommentPop();
       hideSelCommentBtn();
     }
@@ -3139,9 +3310,26 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   async function loadMessages(forceScroll = false, preserveAnchor = false) {
     const id = state.selectedId;
     if (!id || id.startsWith('launching-') || state.mode !== 'chat') return;
+    const reqIncludeAgent = state.showAgentMsgs;
+    const reqLimit = state.msgLimit;
     try {
-      const data = await api(`api/sessions/${encodeURIComponent(id)}/messages?limit=${state.msgLimit}&include_agent=${state.showAgentMsgs ? 1 : 0}`);
+      const data = await api(`api/sessions/${encodeURIComponent(id)}/messages?limit=${reqLimit}&include_agent=${reqIncludeAgent ? 1 : 0}`);
+      if (reqLimit === MSG_PAGE_SIZE) {
+        setCachedMessages(id, data, reqIncludeAgent);
+      }
       if (state.selectedId !== id) return;
+      applyMessagesData(id, data, forceScroll, preserveAnchor, false);
+    } catch {
+      clearChatSkelTimer();
+      state.chatShowingSkel = false;
+      if (state.pendingSwitchAnim) {
+        state.pendingSwitchAnim = false;
+        $('#chatInner').classList.remove('switching', 'entering');
+      }
+    }
+  }
+
+  function applyMessagesData(id, data, forceScroll = false, preserveAnchor = false, isFromCache = false) {
       state.hiddenAgentCount = Number(data.hidden_agent_count || 0);
       renderWorkingPill(data.activity || { busy: false, label: '' });
       renderSteps(data.steps || [], Number(data.steps_updated_at || 0), Number(data.now || 0));
@@ -3155,6 +3343,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       state.renderedMsgCount = msgs.length;
       const serverQueued = Array.isArray(data.queued) ? data.queued : [];
 
+      if (!isFromCache) {
       // Bridge the dispatch gap: when the server dispatcher pops a queued message and injects it,
       // it leaves `data.queued` immediately, while the underlying engine takes ~0.5-2s to write it
       // into transcript. Promote dispatched items into `pendingSends` so the bubble never vanishes.
@@ -3217,6 +3406,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
           return !recentUserTexts.some(t => t === trimmed || (needle.length >= 4 && t.includes(needle)));
         });
         if (droppedSlash) setTimeout(loadSessions, 400);
+      }
       }
       const activeQueued = state.pendingSends[id] || [];
       const firstId = msgs.length ? msgs[0].id : 'empty';
@@ -3325,12 +3515,6 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       }
 
       revealSwitchedChat();
-    } catch {
-      if (state.pendingSwitchAnim) {
-        state.pendingSwitchAnim = false;
-        $('#chatInner').classList.remove('switching', 'entering');
-      }
-    }
   }
 
   async function loadOlderMessages() {
@@ -3466,9 +3650,21 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     const item = lbState.items[lbState.idx];
     if (!item) return;
     const imgEl = $('#imgLbImg');
-    imgEl.style.opacity = '';
+    const spinner = $('#imgLbSpinner');
+    const doneLoading = () => {
+      if (spinner) spinner.classList.remove('show');
+      imgEl.style.opacity = '';
+    };
+    imgEl.onload = doneLoading;
+    imgEl.onerror = doneLoading;
     imgEl.src = item.src;
     imgEl.alt = item.cap || '';
+    if (imgEl.complete && imgEl.naturalWidth > 0) {
+      doneLoading();
+    } else {
+      imgEl.style.opacity = '0.15';
+      if (spinner) spinner.classList.add('show');
+    }
     resetLightboxZoom(false);
     $('#imgLbCap').textContent = item.cap || '';
     $('#imgLbOpen').href = item.src;
@@ -4884,7 +5080,45 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
   });
 
-  // --- Live Terminal (xterm.js + WebSocket PTY) ---
+  // --- Live Terminal (lazy-loaded xterm.js + WebSocket PTY) ---
+  function loadScriptOnce(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`failed to load ${src}`));
+      document.head.appendChild(s);
+    });
+  }
+  function loadXtermAssets() {
+    if (window.Terminal && window.FitAddon && window.WebLinksAddon) {
+      return Promise.resolve();
+    }
+    if (!state.xtermLoadPromise) {
+      if (!document.querySelector('link[href="vendor/xterm.css"]')) {
+        const l = document.createElement('link');
+        l.rel = 'stylesheet';
+        l.href = 'vendor/xterm.css';
+        document.head.appendChild(l);
+      }
+      state.xtermLoadPromise = loadScriptOnce('vendor/xterm.js')
+        .then(() => Promise.all([
+          loadScriptOnce('vendor/addon-fit.js'),
+          loadScriptOnce('vendor/addon-web-links.js'),
+        ]))
+        .catch(err => {
+          state.xtermLoadPromise = null;
+          throw err;
+        });
+    }
+    return state.xtermLoadPromise;
+  }
+  function setTermVeil(show, text = '') {
+    const veil = $('#termLoadingVeil');
+    if (!veil) return;
+    if (text) $('#termLoadingText').textContent = text;
+    veil.classList.toggle('show', Boolean(show));
+  }
   function ensureXterm() {
     if (state.term) return;
     const term = new Terminal({
@@ -4932,16 +5166,33 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
     $('#termDot').className = 'st-dot';
     $('#termStatusText').textContent = '未连接';
+    setTermVeil(false);
   }
 
-  function connectTerminal(convId) {
+  async function connectTerminal(convId) {
+    if (!window.Terminal || !window.FitAddon || !window.WebLinksAddon) {
+      setTermVeil(true, '正在加载终端组件…');
+      try {
+        await loadXtermAssets();
+      } catch (e) {
+        setTermVeil(false);
+        toast('终端组件加载失败，请重试', true);
+        return;
+      }
+      if (state.mode !== 'term' || state.selectedId !== convId) {
+        setTermVeil(false);
+        return;
+      }
+    }
     ensureXterm();
     if (state.ws && state.wsConvId === convId && state.ws.readyState === WebSocket.OPEN) {
+      setTermVeil(false);
       state.fitAddon.fit();
       if (!TOUCH.matches) state.term.focus();
       return;
     }
     disconnectTerminal();
+    setTermVeil(true, '正在连接终端…');
     state.term.reset();
     requestAnimationFrame(() => {
       try { state.fitAddon.fit(); } catch {}
@@ -4957,6 +5208,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       state.wsConvId = convId;
 
       ws.onopen = () => {
+        setTermVeil(false);
         $('#termDot').className = 'st-dot working';
         $('#termStatusText').textContent = '已连接';
         if (!TOUCH.matches) state.term.focus();
@@ -4971,11 +5223,13 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       };
       ws.onclose = () => {
         if (state.ws === ws) {
+          setTermVeil(false);
           $('#termDot').className = 'st-dot';
           $('#termStatusText').textContent = '已断开';
         }
       };
       ws.onerror = () => {
+        setTermVeil(false);
         $('#termStatusText').textContent = '连接失败';
       };
     });
@@ -5727,10 +5981,20 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     if (!id || id.startsWith('launching-') || !state.tasksOpen) return;
     if (showLoading) {
       state.lastTasksSig = '';
-      $('#tasksBody').innerHTML = `<div class="td-empty">正在刷新后台任务…</div>`;
+      const cachedT = state.tasksCache.get(id);
+      if (cachedT && cachedT.data) {
+        renderTasksDrawer(cachedT.data);
+      } else {
+        $('#tasksBody').innerHTML = renderTasksSkeletonHtml();
+      }
     }
     try {
       const data = await api(`api/sessions/${encodeURIComponent(id)}/tasks`);
+      if (state.tasksCache.has(id)) state.tasksCache.delete(id);
+      state.tasksCache.set(id, { data, ts: Date.now() });
+      if (state.tasksCache.size > 24) {
+        state.tasksCache.delete(state.tasksCache.keys().next().value);
+      }
       if (state.selectedId === id && state.tasksOpen) {
         const curS = currentSession();
         const ownerId = curS ? (curS.spawned_by || curS.conv_id) : '';
@@ -5742,7 +6006,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         }
       }
     } catch (e) {
-      if (state.selectedId === id && state.tasksOpen) {
+      if (state.selectedId === id && state.tasksOpen && !state.tasksCache.has(id)) {
         state.lastTasksSig = '';
         $('#tasksBody').innerHTML = `<div class="td-empty">加载失败: ${esc(e.message)}</div>`;
       }
@@ -6360,20 +6624,47 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     });
   };
 
+  // Re-render math formulas once deferred KaTeX finishes loading
+  const katexEl = $('#katexScript');
+  if (katexEl) {
+    katexEl.addEventListener('load', () => {
+      if (state.selectedId && state.mode === 'chat') {
+        const cached = getCachedMessages(state.selectedId);
+        if (cached && cached.data && $('#chatInner')?.textContent?.includes('$')) {
+          state.lastMsgSig = '';
+          applyMessagesData(state.selectedId, cached.data, false, false, true);
+        }
+      }
+    });
+  }
+
   // --- Bootstrap ---
   async function init() {
-    try {
-      state.meta = await api('api/meta');
-      if (state.meta.default_cwd) $('#newCwd').value = state.meta.default_cwd;
-    } catch {}
-    await Promise.all([loadSessions(), loadQuota()]);
+    const h = location.hash.replace(/^#/, '');
+    const [hid, hmode] = h ? h.split('/') : ['', ''];
+
+    // Parallelize meta, sessions, quota, and (if URL has #<id>) initial messages prefetch
+    const metaP = api('api/meta').then(m => {
+      state.meta = m;
+      if (m && m.default_cwd) $('#newCwd').value = m.default_cwd;
+    }).catch(() => {});
+
+    const prefetchP = (hid && hmode !== 'term')
+      ? api(`api/sessions/${encodeURIComponent(hid)}/messages?limit=${MSG_PAGE_SIZE}&include_agent=0`)
+          .then(d => ({ hid, data: d }))
+          .catch(() => null)
+      : Promise.resolve(null);
+
+    await Promise.all([metaP, loadSessions(), loadQuota()]);
 
     // Restore from hash #<id>/<mode> only if it matches a real conversation
-    const h = location.hash.replace(/^#/, '');
-    if (h) {
-      const [hid, hmode] = h.split('/');
+    if (hid) {
       const found = state.sessions.find(s => s.conv_id === hid || s.short_id === hid);
-      if (found) selectSession(found.conv_id, hmode === 'term' ? 'term' : 'chat');
+      if (found) {
+        const pf = await prefetchP;
+        if (pf && pf.data) setCachedMessages(found.conv_id, pf.data, false);
+        selectSession(found.conv_id, hmode === 'term' ? 'term' : 'chat');
+      }
     }
 
     // Non-overlapping session polling so slow responses never pile up concurrent requests

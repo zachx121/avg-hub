@@ -12,6 +12,7 @@ import argparse
 import base64
 import datetime
 import fcntl
+import gzip
 import hashlib
 import json
 import os
@@ -56,6 +57,35 @@ _CODEX_INDEX_CACHE: Tuple[float, Dict[str, pathlib.Path]] = (0.0, {})
 _CODEX_INDEX_LOCK = threading.Lock()
 _SESSIONS_RESP_CACHE: Dict[Tuple[bool, bool], Tuple[float, List[Dict[str, Any]]]] = {}
 _SESSIONS_RESP_LOCK = threading.Lock()
+# Static file cache: str(path) -> (mtime_ns, size, raw_bytes, gz_bytes_or_none, etag)
+_STATIC_FILE_CACHE: Dict[str, Tuple[int, int, bytes, Optional[bytes], str]] = {}
+_STATIC_FILE_LOCK = threading.Lock()
+_COMPRESSIBLE_PREFIXES = (
+    "text/",
+    "application/json",
+    "application/javascript",
+    "image/svg+xml",
+)
+
+
+def _is_compressible(content_type: str) -> bool:
+    low = (content_type or "").lower()
+    return any(low.startswith(p) for p in _COMPRESSIBLE_PREFIXES)
+
+
+def _load_static_cached(fpath: pathlib.Path, content_type: str) -> Tuple[bytes, Optional[bytes], str]:
+    st = fpath.stat()
+    key = str(fpath)
+    with _STATIC_FILE_LOCK:
+        hit = _STATIC_FILE_CACHE.get(key)
+        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return hit[2], hit[3], hit[4]
+    raw = fpath.read_bytes()
+    etag = f'"{hashlib.sha1(raw).hexdigest()[:16]}"'
+    gz = gzip.compress(raw, compresslevel=5) if (len(raw) >= 512 and _is_compressible(content_type)) else None
+    with _STATIC_FILE_LOCK:
+        _STATIC_FILE_CACHE[key] = (st.st_mtime_ns, st.st_size, raw, gz, etag)
+    return raw, gz, etag
 
 _PIN_ORDER_LOCK = threading.Lock()
 _PIN_ORDER_PATH = _hub.APP_DATA_DIR / "agy-hub-pin-order.json"
@@ -2823,22 +2853,61 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         # Quiet normal polling logs; only log errors if needed
         pass
 
+    def _accepts_gzip(self) -> bool:
+        ae = self.headers.get("Accept-Encoding") or ""
+        return "gzip" in ae.lower()
+
     def _send_json(self, data: Any, status: int = 200) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        use_gz = len(body) >= 512 and self._accepts_gzip()
+        payload = gzip.compress(body, compresslevel=5) if use_gz else body
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(payload)
 
-    def _send_bytes(self, body: bytes, content_type: str, cache_control: str = "no-store") -> None:
+    def _send_bytes(
+        self,
+        body: bytes,
+        content_type: str,
+        cache_control: str = "no-store",
+        etag: Optional[str] = None,
+        gz_body: Optional[bytes] = None,
+    ) -> None:
+        if etag:
+            inm = (self.headers.get("If-None-Match") or "").strip()
+            if inm and (inm == etag or etag in [x.strip() for x in inm.split(",")]):
+                self.send_response(HTTPStatus.NOT_MODIFIED)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", cache_control)
+                self.send_header("Vary", "Accept-Encoding")
+                self.end_headers()
+                return
+        use_gz = False
+        payload = body
+        if self._accepts_gzip() and len(body) >= 512 and _is_compressible(content_type):
+            payload = gz_body if gz_body is not None else gzip.compress(body, compresslevel=5)
+            use_gz = True
         self.send_response(200)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        if use_gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        if etag:
+            self.send_header("ETag", etag)
+        self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", cache_control)
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(payload)
+
+    def _send_static_file(self, fpath: pathlib.Path, content_type: str, cache_control: str) -> None:
+        raw, gz, etag = _load_static_cached(fpath, content_type)
+        self._send_bytes(raw, content_type, cache_control=cache_control, etag=etag, gz_body=gz)
 
     def _read_json_body(self, max_bytes: int = 2 * 1024 * 1024) -> Dict[str, Any]:
         try:
@@ -2914,7 +2983,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             fpath = WEB_VENDOR_DIR / fname
             if fpath.is_file():
                 ctype = "image/svg+xml" if fname.endswith(".svg") else "image/png"
-                self._send_bytes(fpath.read_bytes(), ctype, cache_control="public, max-age=86400")
+                self._send_static_file(fpath, ctype, cache_control="public, max-age=86400")
                 return
 
         # Static vendor assets (xterm.js, katex, css, fonts, icons)
@@ -2944,15 +3013,15 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 ctype = "font/ttf"
             else:
                 ctype = "application/javascript; charset=utf-8"
-            self._send_bytes(fpath.read_bytes(), ctype, cache_control="public, max-age=86400")
+            self._send_static_file(fpath, ctype, cache_control="public, max-age=86400")
             return
 
-        # Main SPA HTML (read fresh on each load so UI edits take effect without restart)
+        # Main SPA HTML (mtime-checked ETag cache: instant 304 when unchanged, hot-reloads on edit)
         if path in ("/", "/index.html"):
             if not WEB_UI_PATH.is_file():
                 self.send_error(HTTPStatus.NOT_FOUND, "web_ui.html missing")
                 return
-            self._send_bytes(WEB_UI_PATH.read_bytes(), "text/html; charset=utf-8")
+            self._send_static_file(WEB_UI_PATH, "text/html; charset=utf-8", cache_control="no-cache")
             return
 
         # REST API

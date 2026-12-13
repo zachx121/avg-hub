@@ -809,6 +809,20 @@ body.pin-reordering, body.pin-reordering * {
 .cp-acts .btn-ghost { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
 .cp-acts .btn-primary { height: 28px; padding: 0 12px; font-size: 12px; border-radius: 7px; }
 
+/* Highlighted quoted text in chat messages for active draft comments */
+mark.comment-hl {
+  background: rgba(250, 204, 21, .20);
+  color: inherit;
+  border-bottom: 2px solid #eab308;
+  border-radius: 2px 2px 0 0;
+  padding: 0 1px;
+  cursor: pointer;
+  transition: background .14s ease;
+}
+mark.comment-hl:hover {
+  background: rgba(250, 204, 21, .38);
+}
+
 .composer-row {
   display: flex; align-items: flex-end; gap: 8px; width: 100%;
 }
@@ -3172,21 +3186,26 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       }).join('');
       const queuedHtml = localQueuedHtml + serverQueuedHtml;
 
+      const msgFpOf = m => {
+        const raw = String(m.from_agent ? (m.from_agent.body || '') : (m.text || '')).replace(/\s+/g, ' ').trim();
+        return `${m.role || 'x'}:${raw.length}:${raw.slice(0, 24)}`;
+      };
       $('#chatInner').innerHTML = olderBarHtml + msgs.map(m => {
         const tStr = fmtMsgTime(m.ts);
         if (m.role === 'system') {
           const lbl = tStr ? `${m.text} · ${tStr}` : m.text;
           return `<div class="msg-sys-divider"><span>${esc(lbl)}</span></div>`;
         }
+        const fpAttr = ` data-msg-fp="${esc(msgFpOf(m))}"`;
         if (m.role === 'user') {
           if (m.from_agent) {
             const fa = m.from_agent;
             const badge = fa.kind === 'messenger' ? '信使' : (fa.kind === 'parent' ? '主对话' : 'Agent');
             const aMeta = tStr ? `<div class="msg-meta"><span>${esc(tStr)}</span></div>` : '';
-            return `<div class="msg agent-in"><div class="msg-agent-card"><div class="msg-agent-hdr"><span class="msg-agent-pill">${badge}</span><span>来自 ${esc(fa.sender)}</span></div><div>${esc(fa.body)}</div></div>${aMeta}</div>`;
+            return `<div class="msg agent-in"${fpAttr}><div class="msg-agent-card"><div class="msg-agent-hdr"><span class="msg-agent-pill">${badge}</span><span>来自 ${esc(fa.sender)}</span></div><div>${esc(fa.body)}</div></div>${aMeta}</div>`;
           }
           const uMeta = tStr ? `<div class="msg-meta"><span>${esc(tStr)}</span></div>` : '';
-          return `<div class="msg user"><div class="msg-user-bubble">${renderUserBubbleHtml(m.text)}</div>${uMeta}</div>`;
+          return `<div class="msg user"${fpAttr}><div class="msg-user-bubble">${renderUserBubbleHtml(m.text)}</div>${uMeta}</div>`;
         }
         const traceParts = [];
         if (m.thinking) traceParts.push('思考过程');
@@ -3202,8 +3221,9 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         const bodyHtml = m.text ? `<div class="md">${renderMd(m.text)}</div>` : '';
         const metaParts = [fmtModelName(m.model), tStr].filter(Boolean);
         const metaHtml = metaParts.length ? `<div class="msg-meta"><span>${esc(metaParts.join(' · '))}</span></div>` : '';
-        return `<div class="msg assistant"><div class="msg-asst-wrap">${traceHtml}${bodyHtml}${metaHtml}</div></div>`;
+        return `<div class="msg assistant"${fpAttr}><div class="msg-asst-wrap">${traceHtml}${bodyHtml}${metaHtml}</div></div>`;
       }).join('') + queuedHtml;
+      if (typeof applyCommentHighlights === 'function') applyCommentHighlights();
 
       if (preserveAnchor) {
         const deltaH = sc.scrollHeight - prevScrollH;
@@ -3964,8 +3984,22 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       return;
     }
 
+    const anchorMsg = startEl ? startEl.closest('.msg[data-msg-fp]') : null;
+    const msgFp = anchorMsg ? (anchorMsg.dataset.msgFp || '') : '';
+    let msgOffset = -1;
+    if (anchorMsg) {
+      try {
+        const preRange = document.createRange();
+        preRange.selectNodeContents(anchorMsg);
+        preRange.setEnd(range.startContainer, range.startOffset);
+        msgOffset = preRange.toString().replace(/\s+/g, ' ').trim().length;
+      } catch {}
+    }
+
     pendingSel = {
       quote,
+      msgFp,
+      msgOffset,
       rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
     };
     const btn = $('#selCommentBtn');
@@ -4038,11 +4072,11 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     pop.style.top = Math.round(top) + 'px';
   }
 
-  function openCommentPop({ kind = 'quote', quote = '', comment = '', editId = null, anchorRect = null }) {
+  function openCommentPop({ kind = 'quote', quote = '', comment = '', editId = null, anchorRect = null, msgFp = '', msgOffset = -1 }) {
     const s = currentSession();
     if (!s || s._preparing) return;
     hideSelCommentBtn();
-    commentPopCtx = { convId: s.conv_id, kind, quote, editId, anchorRect };
+    commentPopCtx = { convId: s.conv_id, kind, quote, editId, anchorRect, msgFp, msgOffset };
     const pop = $('#commentPop');
     const qEl = $('#commentPopQuote');
     const ta = $('#commentPopInput');
@@ -4076,7 +4110,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       ta.focus();
       return;
     }
-    const { convId, kind, quote, editId } = commentPopCtx;
+    const { convId, kind, quote, editId, msgFp = '', msgOffset = -1 } = commentPopCtx;
     if (!state.draftComments[convId]) state.draftComments[convId] = [];
     const list = state.draftComments[convId];
     if (editId) {
@@ -4088,6 +4122,8 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         kind,
         quote,
         comment: text,
+        msgFp,
+        msgOffset,
       });
     }
     closeCommentPop();
@@ -4103,7 +4139,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     e.stopPropagation();
     const sel = pendingSel;
     if (!sel || !sel.quote) return;
-    openCommentPop({ kind: 'quote', quote: sel.quote, anchorRect: sel.rect });
+    openCommentPop({ kind: 'quote', quote: sel.quote, anchorRect: sel.rect, msgFp: sel.msgFp || '', msgOffset: typeof sel.msgOffset === 'number' ? sel.msgOffset : -1 });
   });
   $('#commentPop').addEventListener('click', e => e.stopPropagation());
   $('#commentPopCancel').onclick = closeCommentPop;
@@ -4136,6 +4172,153 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
   });
 
+  // --- Yellow underline highlights in chat messages for active draft comments ---
+  function clearCommentHighlights() {
+    const ci = $('#chatInner');
+    if (!ci) return;
+    const marks = ci.querySelectorAll('mark.comment-hl');
+    if (!marks.length) return;
+    const touched = new Set();
+    marks.forEach(m => {
+      const p = m.parentNode;
+      if (!p) return;
+      while (m.firstChild) p.insertBefore(m.firstChild, m);
+      p.removeChild(m);
+      touched.add(p);
+    });
+    touched.forEach(p => { try { p.normalize(); } catch {} });
+  }
+
+  function highlightQuoteInContainer(container, commentObj) {
+    const needle = String(commentObj.quote || '').replace(/\s+/g, ' ').trim();
+    if (!needle) return false;
+    // Build whitespace-normalized text map across visible text nodes (skip KaTeX mathml, meta, buttons, traces)
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p || p.closest('.katex-mathml, .msg-meta, .trace, button, textarea, script, style')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let normText = '';
+    const charMap = []; // index in normText -> { node, offset }
+    let prevSpace = true;
+    let n;
+    while ((n = walker.nextNode())) {
+      const val = n.nodeValue;
+      for (let i = 0; i < val.length; i++) {
+        const ch = val[i];
+        if (/\s/.test(ch)) {
+          if (!prevSpace) {
+            normText += ' ';
+            charMap.push({ node: n, offset: i });
+            prevSpace = true;
+          }
+        } else {
+          normText += ch;
+          charMap.push({ node: n, offset: i });
+          prevSpace = false;
+        }
+      }
+    }
+    if (!normText) return false;
+
+    // Find all occurrences; prefer the one closest to recorded msgOffset
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    const prefOff = (typeof commentObj.msgOffset === 'number' && commentObj.msgOffset >= 0) ? commentObj.msgOffset : 0;
+    let pos = normText.indexOf(needle, 0);
+    while (pos !== -1) {
+      const dist = Math.abs(pos - prefOff);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = pos;
+      }
+      pos = normText.indexOf(needle, pos + 1);
+    }
+    if (bestIdx === -1) return false;
+
+    const endIdx = bestIdx + needle.length - 1;
+    if (endIdx >= charMap.length) return false;
+
+    // Group contiguous character ranges per Text node
+    const slices = [];
+    for (let k = bestIdx; k <= endIdx; k++) {
+      const entry = charMap[k];
+      const last = slices[slices.length - 1];
+      if (last && last.node === entry.node) {
+        last.end = entry.offset + 1;
+      } else {
+        slices.push({ node: entry.node, start: entry.offset, end: entry.offset + 1 });
+      }
+    }
+    // Wrap from last slice to first so earlier splits don't invalidate offsets in the same node
+    const tip = `${commentObj.comment || ''}`;
+    for (let sIdx = slices.length - 1; sIdx >= 0; sIdx--) {
+      const { node, start, end } = slices[sIdx];
+      if (!node.parentNode || start >= end) continue;
+      if (node.parentElement && node.parentElement.closest('mark.comment-hl')) continue;
+      const targetNode = start > 0 ? node.splitText(start) : node;
+      const len = end - start;
+      if (len < targetNode.nodeValue.length) targetNode.splitText(len);
+      const mark = document.createElement('mark');
+      mark.className = 'comment-hl';
+      mark.dataset.hlCid = commentObj.id;
+      if (tip) mark.title = '评论: ' + tip;
+      targetNode.parentNode.insertBefore(mark, targetNode);
+      mark.appendChild(targetNode);
+    }
+    return true;
+  }
+
+  function applyCommentHighlights() {
+    clearCommentHighlights();
+    const ci = $('#chatInner');
+    if (!ci || state.mode !== 'chat') return;
+    const comments = getDraftComments().filter(c => c.kind === 'quote' && c.quote);
+    if (!comments.length) return;
+    const allMsgs = [...ci.querySelectorAll('.msg')];
+    for (const c of comments) {
+      let matched = false;
+      if (c.msgFp) {
+        for (const mEl of allMsgs) {
+          if (mEl.dataset.msgFp === c.msgFp && highlightQuoteInContainer(mEl, c)) {
+            matched = true;
+            break;
+          }
+        }
+      }
+      if (!matched) {
+        for (const mEl of allMsgs) {
+          if (highlightQuoteInContainer(mEl, c)) break;
+        }
+      }
+    }
+  }
+
+  $('#chatInner').addEventListener('click', e => {
+    const hl = e.target.closest('mark.comment-hl[data-hl-cid]');
+    if (!hl) return;
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed) return;
+    const cid = hl.dataset.hlCid;
+    const hit = getDraftComments().find(c => c.id === cid);
+    if (!hit) return;
+    e.stopPropagation();
+    openCommentPop({
+      kind: hit.kind,
+      quote: hit.quote,
+      comment: hit.comment,
+      editId: hit.id,
+      anchorRect: hl.getBoundingClientRect(),
+      msgFp: hit.msgFp || '',
+      msgOffset: typeof hit.msgOffset === 'number' ? hit.msgOffset : -1,
+    });
+  });
+
   // --- Attachments (file picker, drag & drop, clipboard paste) & Draft Comment Chips ---
   function renderAttachments() {
     const bar = $('#attachBar');
@@ -4143,6 +4326,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     if (!state.attachments.length && !comments.length) {
       bar.classList.remove('has');
       bar.innerHTML = '';
+      applyCommentHighlights();
       return;
     }
     const commentHtml = comments.map(c => {
@@ -4164,6 +4348,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }).join('');
     bar.innerHTML = commentHtml + fileHtml;
     bar.classList.add('has');
+    applyCommentHighlights();
   }
 
   $('#attachBar').addEventListener('click', e => {

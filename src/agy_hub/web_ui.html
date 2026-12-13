@@ -2185,6 +2185,12 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     activity: { busy: false, label: '' },
     attachments: [],
     draftComments: {}, // convId -> [{id, kind, quote, comment}]
+    draftTexts: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem('agyhub.draftText.v1') || '{}');
+        return (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+      } catch { return {}; }
+    })(), // convId -> unsent composer text
     pendingSends: {}, // convId -> [{id, text, ts, busyWhenSent}]
     launchingSessions: [], // [{tempId, engine, title, updated_at}]
     stepsHideTimer: null,
@@ -2679,6 +2685,12 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
             state.draftComments[bound.conv_id] = (state.draftComments[bound.conv_id] || []).concat(state.draftComments[state.selectedId]);
             delete state.draftComments[state.selectedId];
           }
+          if (state.draftTexts[state.selectedId]) {
+            if (!state.draftTexts[bound.conv_id]) {
+              saveDraftText(bound.conv_id, state.draftTexts[state.selectedId]);
+            }
+            saveDraftText(state.selectedId, '');
+          }
           state.selectedId = bound.conv_id;
           state.lastMsgSig = '';
           syncHash();
@@ -2971,11 +2983,49 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     else run();
   }
 
+  function persistDraftTexts() {
+    try {
+      const keys = Object.keys(state.draftTexts);
+      if (keys.length > 60) {
+        keys.slice(0, keys.length - 60).forEach(k => delete state.draftTexts[k]);
+      }
+      localStorage.setItem('agyhub.draftText.v1', JSON.stringify(state.draftTexts));
+    } catch {}
+  }
+
+  function saveDraftText(convId, text) {
+    if (!convId) return;
+    const val = String(text || '');
+    if (val) {
+      state.draftTexts[convId] = val.slice(0, 20000);
+    } else {
+      delete state.draftTexts[convId];
+    }
+    persistDraftTexts();
+  }
+
+  function resizeComposerInput(ta) {
+    if (!ta) return;
+    ta.style.height = 'auto';
+    const maxH = MOBILE.matches ? 120 : 160;
+    ta.style.height = Math.min(maxH, ta.scrollHeight) + 'px';
+  }
+
   function selectSession(convId, preferredMode) {
-    const changed = state.selectedId !== convId;
+    const prevId = state.selectedId;
+    const changed = prevId !== convId;
     const drawerWasOpen = NARROW.matches && $('#rail').classList.contains('open');
+    const ta = $('#msgInput');
+    if (changed && prevId && ta) {
+      saveDraftText(prevId, ta.value);
+    }
     state.selectedId = convId;
     if (changed) {
+      if (ta) {
+        ta.value = state.draftTexts[convId] || '';
+        resizeComposerInput(ta);
+        updateSlashMenu();
+      }
       state.msgLimit = MSG_PAGE_SIZE;
       state.msgTotal = 0;
       state.renderedMsgCount = 0;
@@ -4639,6 +4689,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     hideSelCommentBtn();
     ta.value = '';
     ta.style.height = 'auto';
+    saveDraftText(convId, '');
     state.attachments = [];
     delete state.draftComments[convId];
     renderAttachments();
@@ -4703,10 +4754,11 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         state.pendingSends[convId] = state.pendingSends[convId].filter(p => p.id !== pendingItem.id);
         document.querySelector(`[data-qid="${pendingItem.id}"]`)?.remove();
       }
-      if (!ta.value) {
+      if (!ta.value && state.selectedId === convId) {
         ta.value = rawMsg;
-        ta.style.height = Math.min(MOBILE.matches ? 120 : 160, ta.scrollHeight) + 'px';
+        resizeComposerInput(ta);
       }
+      if (rawMsg) saveDraftText(convId, rawMsg);
       if (!state.attachments.length && savedAtts.length) {
         state.attachments = savedAtts;
       }
@@ -4763,9 +4815,8 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   };
   $('#msgInput').addEventListener('input', e => {
     const ta = e.target;
-    ta.style.height = 'auto';
-    const maxH = MOBILE.matches ? 120 : 160;
-    ta.style.height = Math.min(maxH, ta.scrollHeight) + 'px';
+    resizeComposerInput(ta);
+    saveDraftText(state.selectedId, ta.value);
     // Keep cursor & newly typed newlines visible at bottom when textarea hits max-height
     requestAnimationFrame(() => {
       if (ta.selectionStart >= ta.value.length - 1) {

@@ -1416,6 +1416,62 @@ mark.comment-hl:hover {
 .stop-btn:hover, .stop-btn:active { background: rgba(220, 38, 38, .18); border-color: var(--err); }
 .stop-btn svg { width: 13px; height: 13px; fill: currentColor; }
 
+/* Quick actions ("...") button & upward popover next to Send */
+.quick-wrap { position: relative; flex-shrink: 0; }
+.quick-btn {
+  width: 32px; height: 32px; border-radius: 8px;
+  border: 1px solid var(--line2); background: var(--bg); color: var(--ink2);
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.quick-btn:hover, .quick-btn:active, .quick-btn.open {
+  background: var(--acc-soft); border-color: var(--acc); color: var(--acc);
+}
+.quick-btn svg { width: 16px; height: 16px; fill: currentColor; }
+.quick-menu {
+  position: absolute; right: 0; bottom: calc(100% + 10px); z-index: 42;
+  min-width: 244px; max-width: min(300px, calc(100vw - 28px));
+  background: var(--surface); border: 1px solid var(--line2);
+  border-radius: 12px; box-shadow: var(--shadow);
+  padding: 6px;
+  display: none; flex-direction: column; gap: 2px;
+  transform-origin: bottom right;
+}
+.quick-menu.open { display: flex; animation: quickPopIn .14s cubic-bezier(.22, 1, .36, 1); }
+@keyframes quickPopIn {
+  from { opacity: 0; transform: translateY(5px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.quick-menu-hdr {
+  font-size: 11px; font-weight: 600; color: var(--ink3);
+  letter-spacing: .04em; padding: 4px 8px 5px;
+}
+.quick-item {
+  width: 100%; text-align: left;
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 9px; border-radius: 9px;
+  color: var(--ink);
+  transition: background .12s;
+}
+.quick-item:hover, .quick-item:active { background: var(--hover); }
+.quick-ico {
+  width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.quick-ico svg {
+  width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round;
+}
+.quick-ico.compact { color: var(--acc); background: var(--acc-soft); }
+.quick-ico.workspace { color: var(--ok); background: rgba(22, 163, 74, .12); }
+[data-theme="dark"] .quick-ico.workspace { background: rgba(74, 222, 128, .13); }
+.quick-meta { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.quick-title { font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.25; }
+.quick-desc {
+  font-size: 11.5px; color: var(--ink3); line-height: 1.3;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
 /* Terminal View */
 .term-pane {
   flex: 1 1 auto; display: flex; flex-direction: column;
@@ -2019,6 +2075,32 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
               <svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>
             </button>
             <button class="send-btn" id="sendBtn">发送</button>
+            <div class="quick-wrap" id="quickWrap">
+              <button type="button" class="quick-btn" id="quickActBtn" title="常用快捷指令" aria-haspopup="true" aria-expanded="false">
+                <svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="18.5" cy="12" r="1.75"/></svg>
+              </button>
+              <div class="quick-menu" id="quickActMenu" role="menu">
+                <div class="quick-menu-hdr">快捷指令</div>
+                <button type="button" class="quick-item" data-quick-act="compact" role="menuitem">
+                  <span class="quick-ico compact" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M8 3v4a1 1 0 0 1-1 1H3"/><path d="M21 8h-4a1 1 0 0 1-1-1V3"/><path d="M3 16h4a1 1 0 0 1 1 1v4"/><path d="M16 21v-4a1 1 0 0 1 1-1h4"/><path d="M4 12h16"/></svg>
+                  </span>
+                  <span class="quick-meta">
+                    <span class="quick-title">Compact</span>
+                    <span class="quick-desc">压缩当前对话上下文 (/compact)</span>
+                  </span>
+                </button>
+                <button type="button" class="quick-item" data-quick-act="workspace" role="menuitem">
+                  <span class="quick-ico workspace" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="M13 8h5"/><path d="M13 12h5"/><path d="M13 16h3"/></svg>
+                  </span>
+                  <span class="quick-meta">
+                    <span class="quick-title">更新 Workspace</span>
+                    <span class="quick-desc">按 Skill 约定同步里程碑、资源与 Task List</span>
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
           <div class="composer-foot">
             <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭 · [/] 翻页</span>
@@ -2827,6 +2909,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       if (state.tasksOpen) closeTasksDrawer();
       closeCommentPop();
       hideSelCommentBtn();
+      if (typeof closeQuickMenu === 'function') closeQuickMenu();
       renderAttachments();
       return;
     }
@@ -3236,6 +3319,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       }
       closeCommentPop();
       hideSelCommentBtn();
+      if (typeof closeQuickMenu === 'function') closeQuickMenu();
     }
     if (NARROW.matches) closeDrawer();
     renderSessions();
@@ -5184,6 +5268,136 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     if (Date.now() - lastTouchSendAt < 450) return;
     sendMessage();
   };
+
+  // --- Quick Actions ("..." popover next to Send) ---
+  const QUICK_ACTIONS = {
+    compact: {
+      text: '/compact',
+      toastLabel: '已发送 /compact',
+    },
+    workspace: {
+      text: '请读取 agy-hub skill，按照约定更新当前对话的右侧 Workspace（使用 agy-hub milestone 与 agy-hub resource 更新项目里程碑与资源）以及当前 Task List。',
+      toastLabel: '已发送更新 Workspace 指令',
+    },
+  };
+
+  function closeQuickMenu() {
+    const menu = $('#quickActMenu');
+    const btn = $('#quickActBtn');
+    if (menu) menu.classList.remove('open');
+    if (btn) {
+      btn.classList.remove('open');
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function toggleQuickMenu() {
+    const menu = $('#quickActMenu');
+    const btn = $('#quickActBtn');
+    if (!menu || !btn) return;
+    const willOpen = !menu.classList.contains('open');
+    $('#slashMenu').classList.remove('open');
+    menu.classList.toggle('open', willOpen);
+    btn.classList.toggle('open', willOpen);
+    btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  }
+
+  async function sendQuickMessage(msg) {
+    const s = currentSession();
+    if (!s || sendingLock || !msg) return;
+    const convId = s.conv_id;
+    const shouldServerQueue = Boolean(state.activity.busy && !s.is_resident && !msg.startsWith('/') && !convId.startsWith('pending-'));
+    const pendingItem = {
+      id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      text: msg,
+      rawMsg: msg,
+      savedAtts: [],
+      savedComments: [],
+      ts: Date.now(),
+      busyWhenSent: state.activity.busy || shouldServerQueue,
+      sawBusy: state.activity.busy,
+      isServerQueueDraft: shouldServerQueue,
+      failed: false,
+      error: '',
+    };
+    if (!state.pendingSends[convId]) state.pendingSends[convId] = [];
+    state.pendingSends[convId].push(pendingItem);
+
+    const tStr = fmtMsgTime(new Date(pendingItem.ts).toISOString());
+    const isCompact = /^\/compact(\s|$)/i.test(msg.trim());
+    const statusTxt = pendingItem.busyWhenSent
+      ? '排队中，等待当前步骤完成'
+      : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');
+    const wrap = document.createElement('div');
+    wrap.className = 'msg user queued';
+    wrap.dataset.qid = pendingItem.id;
+    wrap.innerHTML = `<div class="msg-user-bubble">${renderUserBubbleHtml(msg)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div>`;
+    $('#chatInner').appendChild(wrap);
+    state.lastMsgSig = '';
+    scrollChatToBottom();
+
+    sendingLock = true;
+    try {
+      if (shouldServerQueue) {
+        const qRes = await api(`api/sessions/${encodeURIComponent(convId)}/queue`, {
+          method: 'POST',
+          timeoutMs: 15000,
+          body: JSON.stringify({ message: msg }),
+        });
+        if (qRes && qRes.item && qRes.item.id) pendingItem.id = qRes.item.id;
+        if (qRes && Array.isArray(qRes.queued)) {
+          state.pendingSends[convId] = (state.pendingSends[convId] || []).filter(p => p !== pendingItem);
+          const cached = state.msgCache.get(convId);
+          if (cached && cached.data && state.selectedId === convId && state.mode === 'chat') {
+            cached.data = { ...cached.data, queued: qRes.queued };
+            state.lastMsgSig = '';
+            applyMessagesData(convId, cached.data, true, false, false);
+            loadMessages(false);
+            return;
+          }
+        }
+        state.lastMsgSig = '';
+        await loadMessages(true);
+        if (state.pendingSends[convId]) {
+          state.pendingSends[convId] = state.pendingSends[convId].filter(p => p !== pendingItem);
+        }
+        return;
+      }
+      await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
+        method: 'POST',
+        timeoutMs: 15000,
+        body: JSON.stringify({ message: msg }),
+      });
+      setTimeout(() => { loadMessages(false); loadSessions(); }, 600);
+    } catch (e) {
+      pendingItem.failed = true;
+      pendingItem.error = e.message || '发送失败';
+      refreshPendingView(convId);
+      toast('发送失败，可点击消息下方「重发」或「编辑」', true);
+    } finally {
+      sendingLock = false;
+    }
+  }
+
+  $('#quickActBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    toggleQuickMenu();
+  });
+  $('#quickActMenu').addEventListener('click', e => {
+    const item = e.target.closest('[data-quick-act]');
+    if (!item) return;
+    e.stopPropagation();
+    const act = QUICK_ACTIONS[item.dataset.quickAct];
+    closeQuickMenu();
+    if (!act) return;
+    sendQuickMessage(act.text);
+  });
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#quickWrap')) closeQuickMenu();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeQuickMenu();
+  });
   $('#stopBtn').onclick = async () => {
     const s = currentSession();
     if (!s || s.is_resident) return;

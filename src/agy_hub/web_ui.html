@@ -3399,6 +3399,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         const isBusy = !!state.activity.busy;
         let droppedSlash = false;
         state.pendingSends[id] = qList.filter(p => {
+          if (p.failed) return true;
           if (isBusy) p.sawBusy = true;
           if (nowMs - p.ts > 120000) return false;
           const trimmed = p.text.trim();
@@ -3425,7 +3426,8 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       const firstId = msgs.length ? msgs[0].id : 'empty';
       const lastPart = msgs.length ? `${msgs[msgs.length - 1].id}:${msgs[msgs.length - 1].text.length}:${msgs[msgs.length - 1].tools.length}` : 'empty';
       const sqSig = serverQueued.map(x => `${x.id}:${x.error || ''}`).join(',');
-      const sig = `${state.msgTotal}:${msgs.length}:${activeQueued.length}:${sqSig}:${firstId}:${lastPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}`;
+      const lqSig = activeQueued.map(x => `${x.id}:${x.failed ? 1 : 0}:${x.error || ''}`).join(',');
+      const sig = `${state.msgTotal}:${msgs.length}:${lqSig}:${sqSig}:${firstId}:${lastPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}`;
       if (sig === state.lastMsgSig && !forceScroll && !preserveAnchor) {
         renderPromptCard(data.pending_prompt || null);
         return;
@@ -3452,11 +3454,15 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       const sqIds = new Set(serverQueued.map(x => x.id));
       const localQueuedHtml = activeQueued.filter(p => !sqIds.has(p.id)).map(p => {
         const tStr = fmtMsgTime(new Date(p.ts).toISOString());
+        if (p.failed) {
+          const errTxt = p.error ? `发送失败: ${esc(p.error)}` : '发送失败';
+          return `<div class="msg user queued" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag err"><i></i>${errTxt}</span><span>· ${esc(tStr)}</span><span class="q-acts"><button type="button" class="q-btn" data-f-retry="${esc(p.id)}" title="重新发送">↻ 重发</button><button type="button" class="q-btn" data-f-edit="${esc(p.id)}" title="覆盖到输入框重新编辑">✎ 编辑</button><button type="button" class="q-btn danger" data-f-cancel="${esc(p.id)}" title="删除此条失败消息">✕ 取消</button></span></div></div>`;
+        }
         const isCompact = /^\/compact(\s|$)/i.test(p.text.trim());
-        const statusTxt = state.activity.busy
+        const statusTxt = (p.busyWhenSent || state.activity.busy)
           ? '排队中，等待当前步骤完成'
           : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');
-        return `<div class="msg user queued"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
+        return `<div class="msg user queued" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
       }).join('');
       const serverQueuedHtml = serverQueued.map(p => {
         const tStr = fmtMsgTime(new Date(p.ts).toISOString());
@@ -4818,8 +4824,134 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
   });
 
-  // --- Queued message edit / cancel / retry actions ---
+  // --- Queued & failed message edit / cancel / retry actions ---
+  function confirmOverwriteComposer() {
+    const ta = $('#msgInput');
+    if (ta && ta.value.trim()) {
+      return window.confirm('输入框中已有未发送的内容，是否用此消息覆盖？');
+    }
+    return true;
+  }
+
+  function applyTextToComposer(convId, text, savedAtts = null, savedComments = null) {
+    const ta = $('#msgInput');
+    if (ta) {
+      ta.value = text || '';
+      resizeComposerInput(ta);
+      ta.focus();
+      try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch {}
+    }
+    saveDraftText(convId, text || '');
+    if (savedAtts && savedAtts.length && !state.attachments.length) {
+      state.attachments = savedAtts.slice();
+    }
+    if (savedComments && savedComments.length && !(state.draftComments[convId] && state.draftComments[convId].length)) {
+      state.draftComments[convId] = savedComments.slice();
+    }
+    if ((savedAtts && savedAtts.length) || (savedComments && savedComments.length)) {
+      renderAttachments();
+    }
+  }
+
+  function refreshPendingView(convId) {
+    state.lastMsgSig = '';
+    const cached = state.msgCache.get(convId);
+    if (cached && cached.data && state.selectedId === convId && state.mode === 'chat') {
+      applyMessagesData(convId, cached.data, false, false, true);
+    } else {
+      loadMessages(false);
+    }
+  }
+
+  async function retryFailedLocalItem(convId, qid) {
+    const list = state.pendingSends[convId] || [];
+    const item = list.find(p => p.id === qid);
+    if (!item || !item.failed) return;
+    const s = state.sessions.find(x => x.conv_id === convId) || currentSession();
+    const msg = item.text;
+    const shouldQueue = Boolean(state.activity.busy && !(s && s.is_resident) && !msg.startsWith('/') && !convId.startsWith('pending-'));
+    item.failed = false;
+    item.error = '';
+    item.ts = Date.now();
+    item.busyWhenSent = state.activity.busy || shouldQueue;
+    item.sawBusy = state.activity.busy;
+    refreshPendingView(convId);
+
+    try {
+      if (shouldQueue) {
+        const qRes = await api(`api/sessions/${encodeURIComponent(convId)}/queue`, {
+          method: 'POST',
+          timeoutMs: 15000,
+          body: JSON.stringify({ message: msg }),
+        });
+        (item.savedAtts || []).forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
+        if (qRes && qRes.item && qRes.item.id) item.id = qRes.item.id;
+        if (qRes && Array.isArray(qRes.queued)) {
+          state.pendingSends[convId] = (state.pendingSends[convId] || []).filter(p => p !== item);
+          const cached = state.msgCache.get(convId);
+          if (cached && cached.data && state.selectedId === convId && state.mode === 'chat') {
+            cached.data = { ...cached.data, queued: qRes.queued };
+            state.lastMsgSig = '';
+            applyMessagesData(convId, cached.data, true, false, false);
+            loadMessages(false);
+            return;
+          }
+        }
+        state.lastMsgSig = '';
+        await loadMessages(true);
+        state.pendingSends[convId] = (state.pendingSends[convId] || []).filter(p => p !== item);
+        return;
+      }
+      await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
+        method: 'POST',
+        timeoutMs: 15000,
+        body: JSON.stringify({ message: msg }),
+      });
+      (item.savedAtts || []).forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
+      setTimeout(() => { loadMessages(false); loadSessions(); }, 600);
+    } catch (err) {
+      item.failed = true;
+      item.error = err.message || '发送失败';
+      refreshPendingView(convId);
+      toast('重发失败: ' + item.error, true);
+    }
+  }
+
   $('#chatInner').addEventListener('click', async e => {
+    // 1. Local failed message actions (retry / edit / cancel)
+    const fRetryBtn = e.target.closest('[data-f-retry]');
+    const fEditBtn = e.target.closest('[data-f-edit]');
+    const fCancelBtn = e.target.closest('[data-f-cancel]');
+    if (fRetryBtn || fEditBtn || fCancelBtn) {
+      const convId = state.selectedId;
+      if (!convId) return;
+      const qid = (fRetryBtn?.dataset.fRetry || fEditBtn?.dataset.fEdit || fCancelBtn?.dataset.fCancel) || '';
+      const list = state.pendingSends[convId] || [];
+      const item = list.find(p => p.id === qid);
+      if (!item) return;
+      if (fRetryBtn) {
+        retryFailedLocalItem(convId, qid);
+        return;
+      }
+      if (fEditBtn) {
+        if (!confirmOverwriteComposer()) return;
+        const editTxt = (item.rawMsg !== undefined) ? item.rawMsg : item.text;
+        applyTextToComposer(convId, editTxt, item.savedAtts || null, item.savedComments || null);
+        state.pendingSends[convId] = list.filter(p => p !== item);
+        refreshPendingView(convId);
+        toast('已恢复到输入框，修改后可重发');
+        return;
+      }
+      if (fCancelBtn) {
+        (item.savedAtts || []).forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
+        state.pendingSends[convId] = list.filter(p => p !== item);
+        refreshPendingView(convId);
+        toast('已删除失败消息');
+        return;
+      }
+    }
+
+    // 2. Server-queued message actions (retry / edit / cancel)
     const cancelBtn = e.target.closest('[data-q-cancel]');
     const editBtn = e.target.closest('[data-q-edit]');
     const retryBtn = e.target.closest('[data-q-retry]');
@@ -4838,6 +4970,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       } catch (err) { toast(err.message, true); }
       return;
     }
+    if (editBtn && !confirmOverwriteComposer()) return;
     const qid = (editBtn ? editBtn.dataset.qEdit : cancelBtn.dataset.qCancel) || '';
     try {
       const res = await api(`api/sessions/${encodeURIComponent(convId)}/queue-cancel`, {
@@ -4848,11 +4981,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         state.lastServerQueued[convId] = state.lastServerQueued[convId].filter(x => x.id !== qid);
       }
       if (editBtn && res.removed && res.removed.text) {
-        const ta = $('#msgInput');
-        ta.value = ta.value.trim() ? (res.removed.text + '\n' + ta.value) : res.removed.text;
-        ta.style.height = 'auto';
-        ta.style.height = Math.min(ta.scrollHeight, 160) + 'px';
-        ta.focus();
+        applyTextToComposer(convId, res.removed.text);
         toast('已撤回至输入框，修改后可重发');
       } else {
         toast('已取消排队消息');
@@ -4925,10 +5054,15 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     const pendingItem = (shouldServerQueue || !tuiOnlySlash || state.activity.busy) ? {
       id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
       text: msg,
+      rawMsg,
+      savedAtts,
+      savedComments,
       ts: Date.now(),
       busyWhenSent: state.activity.busy || shouldServerQueue,
       sawBusy: state.activity.busy,
       isServerQueueDraft: shouldServerQueue,
+      failed: false,
+      error: '',
     } : null;
 
     $('#slashMenu').classList.remove('open');
@@ -5018,31 +5152,21 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       }
       setTimeout(() => { loadMessages(false); loadSessions(); }, 600);
     } catch (e) {
-      // Rollback optimistic bubble & restore input so user never loses text
-      if (pendingItem && state.pendingSends[convId]) {
-        state.pendingSends[convId] = state.pendingSends[convId].filter(p => p !== pendingItem && p.id !== pendingItem.id);
-        document.querySelector(`[data-qid="${pendingItem.id}"]`)?.remove();
-      }
-      if (rawMsg) {
-        if (state.selectedId === convId) {
-          ta.value = ta.value ? `${rawMsg}\n\n${ta.value}` : rawMsg;
+      if (pendingItem) {
+        // Keep the bubble in chat marked as failed with Retry / Edit / Cancel buttons (do not auto-overwrite composer)
+        pendingItem.failed = true;
+        pendingItem.error = e.message || '发送失败';
+        refreshPendingView(convId);
+        toast('发送失败，可点击消息下方「重发」或「编辑」', true);
+      } else {
+        // No bubble (e.g. TUI-only slash command): restore to composer if empty
+        if (rawMsg && state.selectedId === convId && !ta.value) {
+          ta.value = rawMsg;
           resizeComposerInput(ta);
-          saveDraftText(convId, ta.value);
-        } else {
-          const prevDraft = state.draftTexts[convId] || '';
-          saveDraftText(convId, prevDraft ? `${rawMsg}\n\n${prevDraft}` : rawMsg);
+          saveDraftText(convId, rawMsg);
         }
+        toast('发送失败: ' + e.message, true);
       }
-      if (!state.attachments.length && savedAtts.length) {
-        state.attachments = savedAtts;
-      }
-      if (savedComments.length && !(state.draftComments[convId] && state.draftComments[convId].length)) {
-        state.draftComments[convId] = savedComments;
-      }
-      if (savedAtts.length || savedComments.length) {
-        renderAttachments();
-      }
-      toast('发送失败，内容已恢复到输入框: ' + e.message, true);
     } finally {
       sendingLock = false;
     }

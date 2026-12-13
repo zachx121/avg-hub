@@ -654,6 +654,7 @@ body.pin-reordering, body.pin-reordering * {
   padding: 6px 12px 10px;
   display: flex; flex-direction: column; gap: 5px;
   border-top: 1px solid var(--line);
+  max-height: 280px; overflow-y: auto; overscroll-behavior: contain;
 }
 .step-row {
   display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; color: var(--ink2);
@@ -3491,7 +3492,6 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
 
     const active = arr.find(x => x.status === 'in_progress') || arr.find(x => x.status === 'pending') || arr[arr.length - 1];
-    const visibleArr = arr.length > 4 ? arr.slice(-4) : arr;
     const ico = st => st === 'done' ? '✓' : st === 'in_progress' ? '●' : st === 'failed' ? '✕' : st === 'skipped' ? '–' : '○';
     const wasOpen = card.querySelector('details')?.open ?? (!allDone);
     card.innerHTML = `
@@ -3502,7 +3502,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
           <span class="trace-chev">▸</span>
         </summary>
         <div class="steps-list">
-          ${visibleArr.map(x => `<div class="step-row ${esc(x.status)}"><span class="step-ico">${ico(x.status)}</span><span>${esc(x.title)}</span></div>`).join('')}
+          ${arr.map(x => `<div class="step-row ${esc(x.status)}"><span class="step-ico">${ico(x.status)}</span><span>${esc(x.title)}</span></div>`).join('')}
         </div>
       </details>`;
     card.classList.add('show');

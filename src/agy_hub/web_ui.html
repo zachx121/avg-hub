@@ -2371,15 +2371,28 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     return sameDay ? hm : `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${hm}`;
   }
   async function api(path, opts = {}) {
-    const res = await fetch(path, {
-      headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
-      ...opts,
-    });
-    const data = await res.json().catch(() => ({ ok: false, error: 'invalid_json' }));
-    if (!res.ok || data.ok === false) {
-      throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+    const { timeoutMs, ...fetchOpts } = opts;
+    const ctrl = timeoutMs ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(path, {
+        headers: fetchOpts.body ? { 'Content-Type': 'application/json' } : undefined,
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+        ...fetchOpts,
+      });
+      const data = await res.json().catch(() => ({ ok: false, error: 'invalid_json' }));
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('网络超时，请检查连接后重试');
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return data;
   }
 
   // --- Lightweight safe Markdown + KaTeX LaTeX renderer ---
@@ -4908,12 +4921,14 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
     const shouldServerQueue = Boolean(state.activity.busy && !s.is_resident && !msg.startsWith('/') && !convId.startsWith('pending-'));
     const tuiOnlySlash = /^\/(usage|model|effort|rename|clear|new|context|cost|status|memory|tasks|agents|skills|mcp|permissions|approvals|resume|rewind|diff|export|fork|config|help|fast|copy)(\s|$)/i.test(msg);
-    const pendingItem = (!shouldServerQueue && (!tuiOnlySlash || state.activity.busy)) ? {
+    // Always paint an optimistic bubble at 0ms for normal & server-queued messages so text never "vanishes"
+    const pendingItem = (shouldServerQueue || !tuiOnlySlash || state.activity.busy) ? {
       id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
       text: msg,
       ts: Date.now(),
-      busyWhenSent: state.activity.busy,
+      busyWhenSent: state.activity.busy || shouldServerQueue,
       sawBusy: state.activity.busy,
+      isServerQueueDraft: shouldServerQueue,
     } : null;
 
     $('#slashMenu').classList.remove('open');
@@ -4952,17 +4967,39 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     sendingLock = true;
     try {
       if (shouldServerQueue) {
-        await api(`api/sessions/${encodeURIComponent(convId)}/queue`, {
+        const qRes = await api(`api/sessions/${encodeURIComponent(convId)}/queue`, {
           method: 'POST',
+          timeoutMs: 15000,
           body: JSON.stringify({ message: msg }),
         });
         savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
+        // Seamlessly promote optimistic draft to the confirmed server-queued item (zero flicker, no duplicate)
+        if (pendingItem && state.pendingSends[convId]) {
+          if (qRes && qRes.item && qRes.item.id) {
+            pendingItem.id = qRes.item.id;
+          }
+          if (qRes && Array.isArray(qRes.queued)) {
+            state.pendingSends[convId] = state.pendingSends[convId].filter(p => p !== pendingItem);
+            const cached = state.msgCache.get(convId);
+            if (cached && cached.data && state.selectedId === convId && state.mode === 'chat') {
+              cached.data = { ...cached.data, queued: qRes.queued };
+              state.lastMsgSig = '';
+              applyMessagesData(convId, cached.data, true, false, false);
+              loadMessages(false);
+              return;
+            }
+          }
+        }
         state.lastMsgSig = '';
         await loadMessages(true);
+        if (pendingItem && state.pendingSends[convId]) {
+          state.pendingSends[convId] = state.pendingSends[convId].filter(p => p !== pendingItem);
+        }
         return;
       }
       const sendRes = await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
         method: 'POST',
+        timeoutMs: 15000,
         body: JSON.stringify({ message: msg }),
       });
       savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
@@ -4983,14 +5020,19 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     } catch (e) {
       // Rollback optimistic bubble & restore input so user never loses text
       if (pendingItem && state.pendingSends[convId]) {
-        state.pendingSends[convId] = state.pendingSends[convId].filter(p => p.id !== pendingItem.id);
+        state.pendingSends[convId] = state.pendingSends[convId].filter(p => p !== pendingItem && p.id !== pendingItem.id);
         document.querySelector(`[data-qid="${pendingItem.id}"]`)?.remove();
       }
-      if (!ta.value && state.selectedId === convId) {
-        ta.value = rawMsg;
-        resizeComposerInput(ta);
+      if (rawMsg) {
+        if (state.selectedId === convId) {
+          ta.value = ta.value ? `${rawMsg}\n\n${ta.value}` : rawMsg;
+          resizeComposerInput(ta);
+          saveDraftText(convId, ta.value);
+        } else {
+          const prevDraft = state.draftTexts[convId] || '';
+          saveDraftText(convId, prevDraft ? `${rawMsg}\n\n${prevDraft}` : rawMsg);
+        }
       }
-      if (rawMsg) saveDraftText(convId, rawMsg);
       if (!state.attachments.length && savedAtts.length) {
         state.attachments = savedAtts;
       }
@@ -5000,7 +5042,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       if (savedAtts.length || savedComments.length) {
         renderAttachments();
       }
-      toast('发送失败: ' + e.message, true);
+      toast('发送失败，内容已恢复到输入框: ' + e.message, true);
     } finally {
       sendingLock = false;
     }

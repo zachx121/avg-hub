@@ -89,6 +89,56 @@ def _load_static_cached(fpath: pathlib.Path, content_type: str) -> Tuple[bytes, 
 
 _PIN_ORDER_LOCK = threading.Lock()
 _PIN_ORDER_PATH = _hub.APP_DATA_DIR / "agy-hub-pin-order.json"
+_QUICK_ACTIONS_LOCK = threading.Lock()
+_QUICK_ACTIONS_PATH = _hub.APP_DATA_DIR / "agy-hub-quick-actions.json"
+
+
+def _sanitize_quick_actions(items: Any) -> List[Dict[str, str]]:
+    if not isinstance(items, list):
+        return []
+    out: List[Dict[str, str]] = []
+    seen: set = set()
+    for idx, it in enumerate(items[:50]):
+        if not isinstance(it, dict):
+            continue
+        title = str(it.get("title") or "").strip()[:48]
+        text = str(it.get("text") or "").strip()[:8000]
+        if not title or not text:
+            continue
+        desc = str(it.get("desc") or "").strip()[:80]
+        aid = str(it.get("id") or f"qa-{int(time.time()*1000)}-{idx}").strip()[:64]
+        if aid in seen:
+            aid = f"{aid}-{idx}"
+        seen.add(aid)
+        out.append({"id": aid, "title": title, "desc": desc, "text": text})
+    return out
+
+
+def _load_quick_actions() -> List[Dict[str, str]]:
+    with _QUICK_ACTIONS_LOCK:
+        if not _QUICK_ACTIONS_PATH.is_file():
+            return []
+        try:
+            raw = json.loads(_QUICK_ACTIONS_PATH.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(raw, dict):
+                raw = raw.get("items", [])
+            return _sanitize_quick_actions(raw)
+        except Exception:
+            return []
+
+
+def _save_quick_actions(items: Any) -> List[Dict[str, str]]:
+    clean = _sanitize_quick_actions(items)
+    with _QUICK_ACTIONS_LOCK:
+        try:
+            _QUICK_ACTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = _QUICK_ACTIONS_PATH.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"items": clean, "updated_at": time.time()}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(_QUICK_ACTIONS_PATH)
+        except OSError:
+            pass
+    return clean
 
 
 def _load_pin_order() -> List[str]:
@@ -3079,6 +3129,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "default_cwd": server.default_cwd,
                 "tmux_session": server.tmux_session,
                 "hostname": socket.gethostname(),
+                "quick_actions": _load_quick_actions(),
                 "models": {
                     "agy": [
                         {"id": "neon", "label": "Gemini 4 Neon (Medium)", "desc": "个人额度 · 默认推荐"},
@@ -3407,6 +3458,15 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 return
             saved = _save_pin_order([str(x) for x in raw_order])
             self._send_json({"ok": True, "pin_order": saved})
+            return
+
+        if path == "/api/quick-actions":
+            raw_items = body.get("items")
+            if not isinstance(raw_items, list):
+                self._send_json({"ok": False, "error": "invalid_items"}, status=400)
+                return
+            saved = _save_quick_actions(raw_items)
+            self._send_json({"ok": True, "items": saved})
             return
 
         m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|queue|queue-cancel|queue-retry|rename|pin|archive|close|ensure-tmux|keys|prompt-reply)", path)

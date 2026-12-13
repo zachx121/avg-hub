@@ -1443,8 +1443,27 @@ mark.comment-hl:hover {
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 .quick-menu-hdr {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
   font-size: 11px; font-weight: 600; color: var(--ink3);
-  letter-spacing: .04em; padding: 4px 8px 5px;
+  letter-spacing: .04em; padding: 3px 6px 5px 8px;
+}
+.quick-edit-btn {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 2px 7px; border-radius: 6px;
+  font-size: 11px; font-weight: 500; color: var(--ink2);
+  border: 1px solid transparent;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.quick-edit-btn:hover, .quick-edit-btn:active {
+  background: var(--hover); color: var(--acc); border-color: var(--line);
+}
+.quick-edit-btn svg {
+  width: 11.5px; height: 11.5px; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.quick-list {
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: min(320px, 50vh); overflow-y: auto;
 }
 .quick-item {
   width: 100%; text-align: left;
@@ -1465,11 +1484,57 @@ mark.comment-hl:hover {
 .quick-ico.compact { color: var(--acc); background: var(--acc-soft); }
 .quick-ico.workspace { color: var(--ok); background: rgba(22, 163, 74, .12); }
 [data-theme="dark"] .quick-ico.workspace { background: rgba(74, 222, 128, .13); }
+.quick-ico.custom { color: #d97706; background: rgba(217, 119, 6, .12); }
+[data-theme="dark"] .quick-ico.custom { color: #fbbf24; background: rgba(251, 191, 36, .14); }
 .quick-meta { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .quick-title { font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.25; }
 .quick-desc {
   font-size: 11.5px; color: var(--ink3); line-height: 1.3;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* Quick Actions Config Modal */
+.qa-list {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: 220px; overflow-y: auto;
+}
+.qa-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--bg);
+}
+.qa-row.editing { border-color: var(--acc); background: var(--acc-soft); }
+.qa-row-info { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+.qa-row-title {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 600; color: var(--ink);
+}
+.qa-row-preview {
+  font-size: 11.5px; color: var(--ink3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.qa-badge {
+  font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 4px;
+  background: var(--surface2); color: var(--ink3); flex-shrink: 0;
+}
+.qa-row-acts { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.qa-act-btn {
+  padding: 3px 8px; border-radius: 6px; font-size: 11.5px;
+  color: var(--ink2); border: 1px solid var(--line); background: var(--surface);
+}
+.qa-act-btn:hover { border-color: var(--acc); color: var(--acc); }
+.qa-act-btn.danger:hover { border-color: var(--err); color: var(--err); }
+.qa-form {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--bg);
+}
+.qa-form-hdr {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 12px; font-weight: 600; color: var(--ink2);
+}
+.qa-empty {
+  padding: 12px; text-align: center; font-size: 12px; color: var(--ink3);
+  border: 1px dashed var(--line2); border-radius: 9px;
 }
 
 /* Terminal View */
@@ -2080,25 +2145,14 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
                 <svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="18.5" cy="12" r="1.75"/></svg>
               </button>
               <div class="quick-menu" id="quickActMenu" role="menu">
-                <div class="quick-menu-hdr">快捷指令</div>
-                <button type="button" class="quick-item" data-quick-act="compact" role="menuitem">
-                  <span class="quick-ico compact" aria-hidden="true">
-                    <svg viewBox="0 0 24 24"><path d="M8 3v4a1 1 0 0 1-1 1H3"/><path d="M21 8h-4a1 1 0 0 1-1-1V3"/><path d="M3 16h4a1 1 0 0 1 1 1v4"/><path d="M16 21v-4a1 1 0 0 1 1-1h4"/><path d="M4 12h16"/></svg>
-                  </span>
-                  <span class="quick-meta">
-                    <span class="quick-title">Compact</span>
-                    <span class="quick-desc">压缩当前对话上下文 (/compact)</span>
-                  </span>
-                </button>
-                <button type="button" class="quick-item" data-quick-act="workspace" role="menuitem">
-                  <span class="quick-ico workspace" aria-hidden="true">
-                    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="M13 8h5"/><path d="M13 12h5"/><path d="M13 16h3"/></svg>
-                  </span>
-                  <span class="quick-meta">
-                    <span class="quick-title">更新 Workspace</span>
-                    <span class="quick-desc">按 Skill 约定同步里程碑、资源与 Task List</span>
-                  </span>
-                </button>
+                <div class="quick-menu-hdr">
+                  <span>快捷指令</span>
+                  <button type="button" class="quick-edit-btn" id="quickEditBtn" title="配置自定义快捷指令">
+                    <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                    <span>编辑</span>
+                  </button>
+                </div>
+                <div class="quick-list" id="quickActList"></div>
               </div>
             </div>
           </div>
@@ -2192,6 +2246,46 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     <div class="cp-acts">
       <button type="button" class="btn-ghost" id="commentPopCancel">取消</button>
       <button type="button" class="btn-primary" id="commentPopAdd">添加</button>
+    </div>
+  </div>
+</div>
+
+<!-- Quick Actions Config Modal / Mobile Bottom Sheet -->
+<div class="modal-bg" id="quickModal">
+  <div class="modal">
+    <div class="sheet-handle"></div>
+    <div class="modal-hdr">
+      <h3>管理快捷指令</h3>
+      <button class="icon-btn" id="closeQuickModal" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="field">
+      <label>已配置的自定义指令（多端自动同步）</label>
+      <div class="qa-list" id="qaManageList"></div>
+    </div>
+
+    <div class="qa-form">
+      <div class="qa-form-hdr">
+        <span id="qaFormTitle">新增快捷指令</span>
+        <button type="button" class="qa-act-btn" id="qaCancelEditBtn" style="display:none">取消编辑</button>
+      </div>
+      <div class="field" style="gap:4px">
+        <label for="qaTitleInput">按钮名称</label>
+        <input type="text" id="qaTitleInput" placeholder="例如：代码 Review / 写周报 / 查线上日志" maxlength="48">
+      </div>
+      <div class="field" style="gap:4px">
+        <label for="qaDescInput">简短说明（可选）</label>
+        <input type="text" id="qaDescInput" placeholder="菜单下方副标题，留空则自动截取指令正文" maxlength="80">
+      </div>
+      <div class="field" style="gap:4px">
+        <label for="qaTextInput">点击后发送的指令内容</label>
+        <textarea id="qaTextInput" rows="3" placeholder="支持 /斜杠指令 或任意多行 Prompt…" style="min-height:72px"></textarea>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button type="button" class="btn-primary" id="qaSaveBtn" style="height:32px;padding:0 14px;font-size:12.5px">添加指令</button>
+      </div>
     </div>
   </div>
 </div>
@@ -5269,17 +5363,128 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     sendMessage();
   };
 
-  // --- Quick Actions ("..." popover next to Send) ---
-  const QUICK_ACTIONS = {
-    compact: {
+  // --- Quick Actions ("..." popover next to Send + custom config modal) ---
+  const BUILTIN_QUICK_ACTIONS = [
+    {
+      id: 'compact',
+      builtin: true,
+      iconClass: 'compact',
+      iconSvg: '<svg viewBox="0 0 24 24"><path d="M8 3v4a1 1 0 0 1-1 1H3"/><path d="M21 8h-4a1 1 0 0 1-1-1V3"/><path d="M3 16h4a1 1 0 0 1 1 1v4"/><path d="M16 21v-4a1 1 0 0 1 1-1h4"/><path d="M4 12h16"/></svg>',
+      title: 'Compact',
+      desc: '压缩当前对话上下文 (/compact)',
       text: '/compact',
-      toastLabel: '已发送 /compact',
     },
-    workspace: {
+    {
+      id: 'workspace',
+      builtin: true,
+      iconClass: 'workspace',
+      iconSvg: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18"/><path d="M13 8h5"/><path d="M13 12h5"/><path d="M13 16h3"/></svg>',
+      title: '更新 Workspace',
+      desc: '按 Skill 约定同步里程碑、资源与 Task List',
       text: '请读取 agy-hub skill，按照约定更新当前对话的右侧 Workspace（使用 agy-hub milestone 与 agy-hub resource 更新项目里程碑与资源）以及当前 Task List。',
-      toastLabel: '已发送更新 Workspace 指令',
     },
-  };
+  ];
+  const CUSTOM_QUICK_ICON_SVG = '<svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>';
+
+  let customQuickActions = (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('agyhub.quickActions.v1') || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch { return []; }
+  })();
+  let editingQuickId = null;
+
+  function renderQuickMenu() {
+    const listEl = $('#quickActList');
+    if (!listEl) return;
+    const all = [
+      ...BUILTIN_QUICK_ACTIONS,
+      ...customQuickActions.map(a => ({
+        ...a,
+        builtin: false,
+        iconClass: 'custom',
+        iconSvg: CUSTOM_QUICK_ICON_SVG,
+      })),
+    ];
+    listEl.innerHTML = all.map(a => {
+      const desc = a.desc || String(a.text || '').replace(/\s+/g, ' ').trim();
+      return `<button type="button" class="quick-item" data-quick-id="${esc(a.id)}" role="menuitem">
+        <span class="quick-ico ${esc(a.iconClass)}" aria-hidden="true">${a.iconSvg}</span>
+        <span class="quick-meta">
+          <span class="quick-title">${esc(a.title)}</span>
+          <span class="quick-desc">${esc(desc)}</span>
+        </span>
+      </button>`;
+    }).join('');
+  }
+
+  function renderQuickManageList() {
+    const el = $('#qaManageList');
+    if (!el) return;
+    if (!customQuickActions.length) {
+      el.innerHTML = '<div class="qa-empty">暂无自定义快捷指令，可在下方添加（内置的 Compact 与更新 Workspace 会始终保留）</div>';
+      return;
+    }
+    el.innerHTML = customQuickActions.map(a => {
+      const isEd = editingQuickId === a.id;
+      const preview = a.desc || String(a.text || '').replace(/\s+/g, ' ').trim();
+      return `<div class="qa-row${isEd ? ' editing' : ''}" data-qa-id="${esc(a.id)}">
+        <div class="qa-row-info">
+          <div class="qa-row-title"><span>${esc(a.title)}</span></div>
+          <div class="qa-row-preview">${esc(preview)}</div>
+        </div>
+        <div class="qa-row-acts">
+          <button type="button" class="qa-act-btn" data-qa-edit="${esc(a.id)}">编辑</button>
+          <button type="button" class="qa-act-btn danger" data-qa-del="${esc(a.id)}">删除</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  function resetQuickForm() {
+    editingQuickId = null;
+    $('#qaFormTitle').textContent = '新增快捷指令';
+    $('#qaSaveBtn').textContent = '添加指令';
+    $('#qaCancelEditBtn').style.display = 'none';
+    $('#qaTitleInput').value = '';
+    $('#qaDescInput').value = '';
+    $('#qaTextInput').value = '';
+    renderQuickManageList();
+  }
+
+  async function saveCustomQuickActions(nextList) {
+    customQuickActions = nextList;
+    try { localStorage.setItem('agyhub.quickActions.v1', JSON.stringify(customQuickActions)); } catch {}
+    renderQuickMenu();
+    renderQuickManageList();
+    try {
+      const res = await api('api/quick-actions', {
+        method: 'POST',
+        body: JSON.stringify({ items: customQuickActions }),
+      });
+      if (res && Array.isArray(res.items)) {
+        customQuickActions = res.items;
+        try { localStorage.setItem('agyhub.quickActions.v1', JSON.stringify(customQuickActions)); } catch {}
+        renderQuickMenu();
+        renderQuickManageList();
+      }
+    } catch (e) {
+      toast('云端同步失败（已在本地暂存）: ' + e.message, true);
+    }
+  }
+
+  function openQuickModal() {
+    closeQuickMenu();
+    resetQuickForm();
+    $('#quickModal').classList.add('open');
+    setTimeout(() => { try { $('#qaTitleInput').focus(); } catch {} }, 60);
+  }
+  function closeQuickModal() {
+    $('#quickModal').classList.remove('open');
+    resetQuickForm();
+  }
+
+  renderQuickMenu();
 
   function closeQuickMenu() {
     const menu = $('#quickActMenu');
@@ -5383,11 +5588,68 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     e.stopPropagation();
     toggleQuickMenu();
   });
-  $('#quickActMenu').addEventListener('click', e => {
-    const item = e.target.closest('[data-quick-act]');
+  $('#quickEditBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    openQuickModal();
+  });
+  $('#closeQuickModal').addEventListener('click', closeQuickModal);
+  $('#quickModal').addEventListener('click', e => {
+    if (e.target === $('#quickModal')) closeQuickModal();
+  });
+  $('#qaCancelEditBtn').addEventListener('click', resetQuickForm);
+  $('#qaSaveBtn').addEventListener('click', async () => {
+    const title = $('#qaTitleInput').value.trim();
+    const desc = $('#qaDescInput').value.trim();
+    const text = $('#qaTextInput').value.trim();
+    if (!title) { toast('请填写按钮名称', true); $('#qaTitleInput').focus(); return; }
+    if (!text) { toast('请填写指令内容', true); $('#qaTextInput').focus(); return; }
+    let next;
+    if (editingQuickId) {
+      next = customQuickActions.map(a => a.id === editingQuickId ? { ...a, title, desc, text } : a);
+      toast(`已更新快捷指令「${title}」`);
+    } else {
+      const id = 'qa-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+      next = [...customQuickActions, { id, title, desc, text }];
+      toast(`已添加快捷指令「${title}」`);
+    }
+    resetQuickForm();
+    await saveCustomQuickActions(next);
+  });
+  $('#qaManageList').addEventListener('click', async e => {
+    const edBtn = e.target.closest('[data-qa-edit]');
+    const delBtn = e.target.closest('[data-qa-del]');
+    if (edBtn) {
+      const id = edBtn.dataset.qaEdit;
+      const item = customQuickActions.find(a => a.id === id);
+      if (!item) return;
+      editingQuickId = id;
+      $('#qaFormTitle').textContent = `编辑快捷指令：${item.title}`;
+      $('#qaSaveBtn').textContent = '保存修改';
+      $('#qaCancelEditBtn').style.display = '';
+      $('#qaTitleInput').value = item.title || '';
+      $('#qaDescInput').value = item.desc || '';
+      $('#qaTextInput').value = item.text || '';
+      renderQuickManageList();
+      $('#qaTitleInput').focus();
+      return;
+    }
+    if (delBtn) {
+      const id = delBtn.dataset.qaDel;
+      const item = customQuickActions.find(a => a.id === id);
+      if (!item) return;
+      if (!window.confirm(`确定删除快捷指令「${item.title}」吗？`)) return;
+      if (editingQuickId === id) resetQuickForm();
+      const next = customQuickActions.filter(a => a.id !== id);
+      await saveCustomQuickActions(next);
+      toast(`已删除「${item.title}」`);
+    }
+  });
+  $('#quickActList').addEventListener('click', e => {
+    const item = e.target.closest('[data-quick-id]');
     if (!item) return;
     e.stopPropagation();
-    const act = QUICK_ACTIONS[item.dataset.quickAct];
+    const qid = item.dataset.quickId;
+    const act = BUILTIN_QUICK_ACTIONS.find(a => a.id === qid) || customQuickActions.find(a => a.id === qid);
     closeQuickMenu();
     if (!act) return;
     sendQuickMessage(act.text);
@@ -5396,7 +5658,10 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     if (!e.target.closest('#quickWrap')) closeQuickMenu();
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') closeQuickMenu();
+    if (e.key === 'Escape') {
+      closeQuickMenu();
+      if ($('#quickModal').classList.contains('open')) closeQuickModal();
+    }
   });
   $('#stopBtn').onclick = async () => {
     const s = currentSession();
@@ -7027,6 +7292,11 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     const metaP = api('api/meta').then(m => {
       state.meta = m;
       if (m && m.default_cwd) $('#newCwd').value = m.default_cwd;
+      if (m && Array.isArray(m.quick_actions)) {
+        customQuickActions = m.quick_actions;
+        try { localStorage.setItem('agyhub.quickActions.v1', JSON.stringify(customQuickActions)); } catch {}
+        renderQuickMenu();
+      }
     }).catch(() => {});
 
     const prefetchP = (hid && hmode !== 'term')

@@ -2192,6 +2192,8 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       } catch { return {}; }
     })(), // convId -> unsent composer text
     pendingSends: {}, // convId -> [{id, text, ts, busyWhenSent}]
+    lastServerQueued: {}, // convId -> last seen server queued items (bridges pop -> transcript flush gap)
+    cancelledQids: new Set(),
     launchingSessions: [], // [{tempId, engine, title, updated_at}]
     stepsHideTimer: null,
     newEngine: 'agy',
@@ -3151,6 +3153,37 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       const msgs = data.messages || [];
       state.msgTotal = Number(data.total || msgs.length);
       state.renderedMsgCount = msgs.length;
+      const serverQueued = Array.isArray(data.queued) ? data.queued : [];
+
+      // Bridge the dispatch gap: when the server dispatcher pops a queued message and injects it,
+      // it leaves `data.queued` immediately, while the underlying engine takes ~0.5-2s to write it
+      // into transcript. Promote dispatched items into `pendingSends` so the bubble never vanishes.
+      const prevSq = state.lastServerQueued[id] || [];
+      if (prevSq.length) {
+        const curSqIds = new Set(serverQueued.map(x => x.id));
+        const recentUserTextsNow = msgs.slice(-12).filter(m => m.role === 'user').map(m => m.text.trim());
+        for (const pq of prevSq) {
+          if (curSqIds.has(pq.id) || state.cancelledQids.has(pq.id)) continue;
+          const trimmed = String(pq.text || '').trim();
+          if (!trimmed) continue;
+          const needle = trimmed.slice(0, 60);
+          const alreadyPersisted = recentUserTextsNow.some(t => t === trimmed || (needle.length >= 4 && t.includes(needle)));
+          if (alreadyPersisted) continue;
+          if (!state.pendingSends[id]) state.pendingSends[id] = [];
+          const dup = state.pendingSends[id].some(x => x.id === pq.id || x.text.trim() === trimmed);
+          if (!dup) {
+            state.pendingSends[id].push({
+              id: pq.id,
+              text: pq.text,
+              ts: Date.now(),
+              busyWhenSent: false,
+              sawBusy: false,
+            });
+          }
+        }
+      }
+      state.lastServerQueued[id] = serverQueued.map(x => ({ id: x.id, text: x.text }));
+
       // Reconcile optimistic pending/queued sends against server-persisted user messages
       const qList = state.pendingSends[id] || [];
       if (qList.length) {
@@ -3185,7 +3218,6 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         });
         if (droppedSlash) setTimeout(loadSessions, 400);
       }
-      const serverQueued = Array.isArray(data.queued) ? data.queued : [];
       const activeQueued = state.pendingSends[id] || [];
       const firstId = msgs.length ? msgs[0].id : 'empty';
       const lastPart = msgs.length ? `${msgs[msgs.length - 1].id}:${msgs[msgs.length - 1].text.length}:${msgs[msgs.length - 1].tools.length}` : 'empty';
@@ -4602,6 +4634,10 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       const res = await api(`api/sessions/${encodeURIComponent(convId)}/queue-cancel`, {
         method: 'POST', body: JSON.stringify({ qid }),
       });
+      if (qid) state.cancelledQids.add(qid);
+      if (state.lastServerQueued[convId]) {
+        state.lastServerQueued[convId] = state.lastServerQueued[convId].filter(x => x.id !== qid);
+      }
       if (editBtn && res.removed && res.removed.text) {
         const ta = $('#msgInput');
         ta.value = ta.value.trim() ? (res.removed.text + '\n' + ta.value) : res.removed.text;

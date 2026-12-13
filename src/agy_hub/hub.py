@@ -343,7 +343,11 @@ def get_spawned_by(conv_id: str) -> str:
     if not conv_id:
         return ""
     data = _load_ext_meta()
-    for k in (conv_id, f"agy:{conv_id}", f"codex:{conv_id}", f"claude:{conv_id}"):
+    keys = [conv_id, f"agy:{conv_id}", f"codex:{conv_id}", f"claude:{conv_id}"]
+    if len(conv_id) > 8:
+        short = conv_id[:8]
+        keys.extend([short, f"claude:{short}"])
+    for k in keys:
         entry = data.get(k)
         if isinstance(entry, dict) and entry.get("spawned_by"):
             return str(entry["spawned_by"]).strip()
@@ -935,7 +939,7 @@ def available_engines() -> List[str]:
 
 
 def engine_badge(engine: str) -> str:
-    return {"agy": "[AGY]", "codex": "[Codex]", "cursor": "[Cursor]", "gemini": "[Gemini]"}.get(engine, f"[{engine}]")
+    return {"agy": "[AGY]", "codex": "[Codex]", "claude": "[CC]", "cursor": "[Cursor]", "gemini": "[Gemini]"}.get(engine, f"[{engine}]")
 
 
 def engine_resume_cmd(conv: Conversation) -> List[str]:
@@ -3063,6 +3067,62 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
         else:
             completed.append(c)
 
+    # Also include Claude Code background sessions (`claude agents --json --all`)
+    claude_bin = shutil.which("claude")
+    if claude_bin:
+        try:
+            out = subprocess.check_output(
+                [claude_bin, "agents", "--json", "--all"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=4.0,
+            )
+            raw_cc = json.loads(out)
+            ext_meta = _load_ext_meta()
+            if isinstance(raw_cc, list):
+                for it in raw_cc:
+                    if not isinstance(it, dict) or it.get("kind") != "background":
+                        continue
+                    cc_id = str(it.get("sessionId") or it.get("id") or "").strip()
+                    bg_id = str(it.get("id") or cc_id[:8]).strip()
+                    if not cc_id:
+                        continue
+                    ov = ext_meta.get(f"claude:{cc_id}") if isinstance(ext_meta.get(f"claude:{cc_id}"), dict) else {}
+                    archived = bool(ov.get("archived"))
+                    if archived and not show_archived:
+                        continue
+                    ws = str(it.get("cwd") or "")
+                    if cwd_only and ws and os.path.realpath(ws) != cwd:
+                        continue
+                    st_raw = str(it.get("state") or it.get("status") or "done").lower()
+                    is_live = bool(it.get("pid")) or st_raw in ("working", "blocked", "running")
+                    started_ms = float(it.get("startedAt") or 0)
+                    cc_conv = Conversation(
+                        conv_id=cc_id,
+                        title=str(ov.get("title") or it.get("name") or f"Claude ({bg_id})"),
+                        summary=st_raw,
+                        status="CASCADE_RUN_STATUS_RUNNING" if st_raw in ("working", "running") else "CASCADE_RUN_STATUS_IDLE",
+                        last_modified=started_ms / 1000.0 if started_ms > 0 else 0.0,
+                        workspace=ws,
+                        step_count=1,
+                        pinned=bool(ov.get("pinned")),
+                        archived=archived,
+                        engine="claude",
+                        tmux_window_id=f"cc:{bg_id}" if is_live else None,
+                    )
+                    if cc_conv.pinned:
+                        pinned_list.append(cc_conv)
+                    elif is_live:
+                        working.append(cc_conv)
+                    else:
+                        completed.append(cc_conv)
+        except Exception:
+            pass
+
+    pinned_list.sort(key=lambda c: float(c.last_modified or 0), reverse=True)
+    working.sort(key=lambda c: float(c.last_modified or 0), reverse=True)
+    completed.sort(key=lambda c: float(c.last_modified or 0), reverse=True)
+
     header_parts = []
     if pinned_list:
         header_parts.append(f"{len(pinned_list)} pinned")
@@ -4229,12 +4289,38 @@ def cmd_new(argv: List[str]) -> None:
         deadline = time.time() + max(0.0, min(args.wait, 8.0))
         while time.time() <= deadline and bg_id:
             for rec in _list_claude_communicable_sessions():
-                if rec["claude_bg_id"] == bg_id or rec["conversation_id"].startswith(bg_id):
+                if rec.get("claude_bg_id") == bg_id or str(rec.get("conversation_id") or "").startswith(bg_id):
                     matched_cc = rec
                     break
             if matched_cc is not None:
                 break
             time.sleep(0.4)
+        # Fallback: also inspect `claude agents --json --all` in case the background task finished quickly
+        if matched_cc is None and bg_id:
+            try:
+                out_all = subprocess.check_output(
+                    [claude_bin, "agents", "--json", "--all"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=4.0,
+                )
+                raw_all = json.loads(out_all)
+                if isinstance(raw_all, list):
+                    for it in raw_all:
+                        if not isinstance(it, dict) or it.get("kind") != "background":
+                            continue
+                        it_bg = str(it.get("id") or "").strip()
+                        it_sid = str(it.get("sessionId") or it_bg).strip()
+                        if it_bg == bg_id or it_sid.startswith(bg_id):
+                            matched_cc = {
+                                "conversation_id": it_sid,
+                                "short_id": (it_bg or it_sid)[:8],
+                                "claude_bg_id": it_bg or bg_id,
+                                "title": str(it.get("name") or f"Claude ({bg_id})"),
+                            }
+                            break
+            except Exception:
+                pass
         caller_id = _detect_caller_conv_id()
         cc_conv_id = matched_cc["conversation_id"] if matched_cc else bg_id
         if caller_id and cc_conv_id:

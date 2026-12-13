@@ -32,7 +32,9 @@ import sys
 import termios
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
@@ -2789,6 +2791,164 @@ def _read_ttadk_quota_summary() -> Dict[str, Any]:
     return out
 
 
+_CLAUDE_QUOTA_LOCK = threading.Lock()
+_CLAUDE_QUOTA_LAST_TRIGGER = 0.0
+_CLAUDE_QUOTA_COOLDOWN_UNTIL = 0.0
+_CLAUDE_QUOTA_STALE_SECS = 240.0
+_CLAUDE_QUOTA_MIN_INTERVAL_SECS = 60.0
+_CLAUDE_QUOTA_FORCE_MIN_INTERVAL_SECS = 15.0
+_CLAUDE_QUOTA_429_COOLDOWN_SECS = 300.0
+_CLAUDE_USAGE_API_URL = "https://api.anthropic.com/api/oauth/usage"
+
+
+def _claude_quota_cache_path() -> pathlib.Path:
+    return _hub.HUB_DATA_DIR / "claude-quota-cache.json"
+
+
+def _read_claude_oauth_token() -> Optional[str]:
+    cred_path = pathlib.Path.home() / ".claude" / ".credentials.json"
+    if not cred_path.is_file():
+        return None
+    try:
+        data = json.loads(cred_path.read_text(encoding="utf-8", errors="replace"))
+        oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
+        tok = oauth.get("accessToken") if isinstance(oauth, dict) else None
+        return str(tok).strip() if isinstance(tok, str) and tok.strip() else None
+    except Exception:
+        return None
+
+
+def _fetch_claude_quota_worker() -> None:
+    global _CLAUDE_QUOTA_COOLDOWN_UNTIL
+    tok = _read_claude_oauth_token()
+    if not tok:
+        return
+    req = urllib.request.Request(
+        _CLAUDE_USAGE_API_URL,
+        headers={
+            "Authorization": f"Bearer {tok}",
+            "anthropic-beta": "oauth-2025-04-20",
+            "Accept": "application/json",
+            "User-Agent": "claude-code/2.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            if resp.status != 200:
+                return
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            with _CLAUDE_QUOTA_LOCK:
+                _CLAUDE_QUOTA_COOLDOWN_UNTIL = time.time() + _CLAUDE_QUOTA_429_COOLDOWN_SECS
+        return
+    except Exception:
+        return
+    if not isinstance(payload, dict):
+        return
+    snapshot = {
+        "fetched_at": time.time(),
+        "five_hour": payload.get("five_hour") if isinstance(payload.get("five_hour"), dict) else None,
+        "seven_day": payload.get("seven_day") if isinstance(payload.get("seven_day"), dict) else None,
+        "extra_usage": payload.get("extra_usage") if isinstance(payload.get("extra_usage"), dict) else None,
+    }
+    cpath = _claude_quota_cache_path()
+    try:
+        cpath.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cpath.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(cpath)
+    except OSError:
+        pass
+
+
+def _trigger_claude_quota_refresh(force: bool = False) -> bool:
+    global _CLAUDE_QUOTA_LAST_TRIGGER
+    if not _read_claude_oauth_token():
+        return False
+    now = time.time()
+    min_gap = _CLAUDE_QUOTA_FORCE_MIN_INTERVAL_SECS if force else _CLAUDE_QUOTA_MIN_INTERVAL_SECS
+    with _CLAUDE_QUOTA_LOCK:
+        if now < _CLAUDE_QUOTA_COOLDOWN_UNTIL:
+            return False
+        if (now - _CLAUDE_QUOTA_LAST_TRIGGER) < min_gap:
+            return False
+        _CLAUDE_QUOTA_LAST_TRIGGER = now
+    t = threading.Thread(target=_fetch_claude_quota_worker, daemon=True)
+    t.start()
+    return True
+
+
+def _parse_claude_window(win: Any, now: float) -> Optional[Dict[str, Any]]:
+    if not isinstance(win, dict):
+        return None
+    raw_pct = win.get("utilization_precise")
+    if raw_pct is None:
+        raw_pct = win.get("utilization")
+    try:
+        pct = round(max(0.0, min(100.0, float(raw_pct))), 1)
+    except (TypeError, ValueError):
+        return None
+    rts = _parse_iso_ts(win.get("resets_at"))
+    rsecs = max(0.0, rts - now) if (rts is not None and rts > now) else None
+    return {
+        "used_pct": pct,
+        "reset_secs": int(rsecs) if rsecs is not None else None,
+        "reset_label": _statusline.format_duration(rsecs) if rsecs is not None else "",
+    }
+
+
+def _read_claude_quota_summary() -> Dict[str, Any]:
+    now = time.time()
+    has_tok = bool(_read_claude_oauth_token())
+    out: Dict[str, Any] = {
+        "available": has_tok,
+        "fetched_at": 0.0,
+        "five_hour": None,
+        "seven_day": None,
+        "extra_usage": None,
+    }
+    cpath = _claude_quota_cache_path()
+    raw: Any = None
+    if cpath.is_file():
+        try:
+            raw = json.loads(cpath.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            raw = None
+    if not isinstance(raw, dict):
+        if has_tok:
+            _trigger_claude_quota_refresh(force=False)
+        return out
+
+    fetched_ts = float(raw.get("fetched_at") or 0.0)
+    out["fetched_at"] = fetched_ts
+    if has_tok and (fetched_ts <= 0 or (now - fetched_ts) > _CLAUDE_QUOTA_STALE_SECS):
+        _trigger_claude_quota_refresh(force=False)
+
+    out["five_hour"] = _parse_claude_window(raw.get("five_hour"), now)
+    out["seven_day"] = _parse_claude_window(raw.get("seven_day"), now)
+
+    extra = raw.get("extra_usage")
+    if isinstance(extra, dict) and extra.get("is_enabled"):
+        try:
+            dec = int(extra.get("decimal_places") if extra.get("decimal_places") is not None else 2)
+            scale = float(10 ** max(0, dec))
+            used_c = float(extra.get("used_credits") or 0.0) / scale
+            lim_c = float(extra.get("monthly_limit") or 0.0) / scale
+            cur = str(extra.get("currency") or "USD").upper()
+            pct_e = round(max(0.0, min(100.0, float(extra.get("utilization") or 0.0))), 1)
+            label = f"{cur} {used_c:.2f}/{lim_c:.2f} ({round(pct_e)}%)" if lim_c > 0 else f"{cur} {used_c:.2f}"
+            out["extra_usage"] = {
+                "enabled": True,
+                "used_pct": pct_e,
+                "label": label,
+            }
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
 def _read_quota_summary() -> Dict[str, Any]:
     now = time.time()
     cache = _statusline._read_quota_cache_unlocked(_statusline._quota_cache_path())
@@ -2798,6 +2958,7 @@ def _read_quota_summary() -> Dict[str, Any]:
         "last_usage_refresh_at": float(cache.get("last_usage_refresh_at") or 0.0),
         "buckets": {},
         "ttadk": _read_ttadk_quota_summary(),
+        "claude": _read_claude_quota_summary(),
     }
     for k, v in buckets.items():
         if not isinstance(v, dict):
@@ -3517,6 +3678,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     pass
             if engine in ("", "codex", "ttadk"):
                 if _trigger_ttadk_quota_refresh(force=True):
+                    started = True
+            if engine in ("", "claude"):
+                if _trigger_claude_quota_refresh(force=True):
                     started = True
             self._send_json({"ok": True, "started": started, "engine": engine or "all"})
             return

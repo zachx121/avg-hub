@@ -81,7 +81,7 @@ EOF
   - `claude` 引擎：支持 `opus` / `sonnet` / `fable` 或完整模型名。
 - `--effort`：思考深度（`low|medium|high|xhigh|max`）；`codex` 引擎未显式指定时默认 **`medium`**（覆盖各模型自身的 `low`/`high` 默认值）。
 - `--title`：新会话初始化后自动重命名为该标题。
-- `--cwd`：工作目录（默认当前目录）。
+- `--cwd`：工作目录（默认当前目录；**推荐优先传已信任的 `/root/workspace`**，避免首次进入子目录触发 AGY 的「信任此文件夹」交互弹窗）。
 - 后台静默拉起（`-d`，不抢用户当前屏幕焦点），默认最多等 10 秒绑定并返回 JSON（含 `conversation_id`、`short_id`、`tmux_target`），后续可用 `agy-hub send <short_id>` 跟进。
 
 ## 4. 收到跨对话来信时的回复约定

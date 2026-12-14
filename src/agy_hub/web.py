@@ -1846,6 +1846,98 @@ def _to_epoch(val: Any) -> float:
         return 0.0
 
 
+_SESSION_ATTENTION_LOCK = threading.Lock()
+_SESSION_ATTENTION: Dict[str, Dict[str, Any]] = {}
+
+
+def _get_session_attention(conv_id: str) -> Optional[Dict[str, Any]]:
+    with _SESSION_ATTENTION_LOCK:
+        rec = _SESSION_ATTENTION.get(conv_id)
+        return dict(rec) if rec else None
+
+
+def _update_session_attention(
+    conv_id: str,
+    pending_prompt: Optional[Dict[str, Any]],
+    activity: Dict[str, Any],
+) -> bool:
+    """Update cached attention state for a conversation. Returns True if changed."""
+    nxt: Optional[Dict[str, Any]] = None
+    if pending_prompt:
+        nxt = {
+            "kind": "prompt",
+            "summary": str(pending_prompt.get("title") or "等待人工确认")[:100],
+            "ts": time.time(),
+        }
+    elif isinstance(activity, dict) and isinstance(activity.get("error"), dict):
+        err = activity["error"]
+        nxt = {
+            "kind": str(err.get("kind") or "error"),
+            "summary": str(err.get("message") or "需要处理")[:100],
+            "ts": time.time(),
+        }
+    with _SESSION_ATTENTION_LOCK:
+        prev = _SESSION_ATTENTION.get(conv_id)
+        prev_sig = (prev.get("kind"), prev.get("summary")) if prev else None
+        nxt_sig = (nxt.get("kind"), nxt.get("summary")) if nxt else None
+        if prev_sig == nxt_sig:
+            return False
+        if nxt is None:
+            _SESSION_ATTENTION.pop(conv_id, None)
+        else:
+            _SESSION_ATTENTION[conv_id] = nxt
+        return True
+
+
+def _attention_watchdog_loop(tmux_session: str) -> None:
+    """Zero-token background watchdog scanning live tmux sessions every 12s for prompts/errors/stalls."""
+    time.sleep(2.5)
+    while True:
+        try:
+            convs = _hub.load_conversations(tmux_session)
+            live_ids: set = set()
+            changed = False
+            for c in convs:
+                if c.resident_info or not c.tmux_window_id or c.conv_id.startswith("pending-"):
+                    continue
+                live_ids.add(c.conv_id)
+                awaiting_reply = False
+                last_msg_age = 0.0
+                try:
+                    if c.engine == "codex":
+                        ms, _, _ = parse_codex_messages(c.conv_id, limit=2)
+                    else:
+                        ms, _, _, _, _ = parse_agy_messages(c.conv_id, limit=2)
+                    if ms:
+                        lm = ms[-1]
+                        lrole = lm.get("role")
+                        ltxt = str(lm.get("text") or "").strip()
+                        if lrole == "user" or (lrole == "assistant" and not ltxt):
+                            awaiting_reply = True
+                        lts = _parse_iso_ts(lm.get("ts"))
+                        if lts:
+                            last_msg_age = max(0.0, time.time() - lts)
+                except Exception:
+                    pass
+                pp, act = _inspect_pane_state(
+                    c.tmux_window_id,
+                    awaiting_reply=awaiting_reply,
+                    last_msg_age_secs=last_msg_age,
+                )
+                if _update_session_attention(c.conv_id, pp, act):
+                    changed = True
+            with _SESSION_ATTENTION_LOCK:
+                stale = [cid for cid in list(_SESSION_ATTENTION.keys()) if cid not in live_ids]
+                for cid in stale:
+                    _SESSION_ATTENTION.pop(cid, None)
+                    changed = True
+            if changed:
+                _invalidate_sessions_cache()
+        except Exception:
+            pass
+        time.sleep(12.0)
+
+
 def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
     is_resident = bool(c.resident_info)
     live_snip, live_mtime, ctx_pct = _tail_latest_snippet_and_mtime(c)
@@ -1872,6 +1964,7 @@ def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
         "inject_socket": _resident_inject_socket(c.resident_info) if is_resident else "",
         "context_pct": ctx_pct,
         "spawned_by": _hub.get_spawned_by(c.conv_id),
+        "attention": _get_session_attention(c.conv_id),
     }
 
 
@@ -3403,6 +3496,11 @@ class AgyHubWebServer(ThreadingHTTPServer):
         super().__init__(server_address, AgyHubWebHandler)
         self.tmux_session = tmux_session
         self.default_cwd = default_cwd
+        threading.Thread(
+            target=_attention_watchdog_loop,
+            args=(tmux_session,),
+            daemon=True,
+        ).start()
 
 
 class AgyHubWebHandler(BaseHTTPRequestHandler):
@@ -3797,6 +3895,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     awaiting_reply=awaiting_reply,
                     last_msg_age_secs=last_msg_age,
                 )
+                if _update_session_attention(conv.conv_id, pending_prompt, activity):
+                    _invalidate_sessions_cache()
             self._send_json({
                 "ok": True,
                 "session": _serialize_conv(conv),

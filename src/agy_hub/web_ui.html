@@ -364,6 +364,37 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   background: var(--acc); opacity: .9;
   animation: pulse 1.8s infinite;
 }
+@keyframes attnBreatheWarn {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, .55); opacity: 1; }
+  50% { box-shadow: 0 0 0 5px rgba(217, 119, 6, 0); opacity: .72; }
+}
+@keyframes attnBreatheErr {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, .55); opacity: 1; }
+  50% { box-shadow: 0 0 0 5px rgba(220, 38, 38, 0); opacity: .72; }
+}
+.si-attn {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+  height: 17px; padding: 0 6px; border-radius: 99px;
+  font-size: 10px; font-weight: 600; line-height: 1;
+  background: rgba(217, 119, 6, .13); color: var(--warn);
+  border: 1px solid rgba(217, 119, 6, .35);
+}
+.si-attn i {
+  width: 5.5px; height: 5.5px; border-radius: 50%;
+  background: var(--warn); display: inline-block;
+  animation: attnBreatheWarn 1.8s ease-in-out infinite;
+}
+.si-attn.err {
+  background: rgba(220, 38, 38, .12); color: var(--err);
+  border-color: rgba(220, 38, 38, .35);
+}
+.si-attn.err i {
+  background: var(--err);
+  animation: attnBreatheErr 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .si-attn i { animation: none; }
+}
 @keyframes pulse {
   0% { box-shadow: 0 0 0 0 rgba(59, 91, 219, .42); }
   70% { box-shadow: 0 0 0 5px rgba(59, 91, 219, 0); }
@@ -2948,7 +2979,22 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         s.status === 'CASCADE_RUN_STATUS_RUNNING' ||
         (s.conv_id === state.selectedId && state.activity.busy)
       );
-      const busyDot = isTrulyBusy ? '<span class="si-busy" title="运行中"></span>' : '';
+      const attn = !isTrulyBusy ? s.attention : null;
+      const childAttn = !attn
+        ? state.sessions.find(x => x.spawned_by === s.conv_id && x.attention)?.attention || null
+        : null;
+      let statusBadgeHtml = '';
+      if (attn) {
+        const isErr = attn.kind === 'error' || attn.kind === 'exited';
+        const lbl = attn.kind === 'prompt' ? '待确认'
+          : (attn.kind === 'exited' ? '已退出' : (attn.kind === 'error' ? '报错' : '暂停'));
+        statusBadgeHtml = `<span class="si-attn${isErr ? ' err' : ''}" title="${esc(attn.summary || lbl)}"><i></i>${lbl}</span>`;
+      } else if (childAttn) {
+        const isErr = childAttn.kind === 'error' || childAttn.kind === 'exited';
+        statusBadgeHtml = `<span class="si-attn${isErr ? ' err' : ''}" title="子对话需要处理: ${esc(childAttn.summary || '')}"><i></i>子对话</span>`;
+      } else if (isTrulyBusy) {
+        statusBadgeHtml = '<span class="si-busy" title="运行中"></span>';
+      }
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
           : (s.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>'));
@@ -2971,7 +3017,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         <div class="sess-item${active}${picked}" data-id="${esc(s.conv_id)}"${isPinnedItem ? ' data-pinned="1"' : ''}>
           <div class="si-row1">
             <span class="si-title">${esc(s.title)}</span>
-            ${busyDot}
+            ${statusBadgeHtml}
             <span class="pick-hint">→ 进入</span>
             <span class="si-time">${esc(relTime(s.updated_at))}</span>
           </div>
@@ -6747,10 +6793,11 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     const councilList = councilOwnerId
       ? state.sessions.filter(x => x.spawned_by === councilOwnerId).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
       : [];
+    const councilAttnCnt = councilList.filter(cs => cs.attention).length;
     const councilSecHtml = councilList.length
       ? `<details class="td-bg-sec td-council-sec" ${prevCouncilOpen ? 'open' : ''}>
           <summary class="td-bg-sum">
-            <span class="td-bg-sum-l"><span>COUNCIL</span></span>
+            <span class="td-bg-sum-l"><span>COUNCIL</span>${councilAttnCnt ? `<span class="si-attn" title="${councilAttnCnt} 个子对话待处理"><i></i>${councilAttnCnt} 待处理</span>` : ''}</span>
             <span class="td-bg-sum-r"><span class="sec-cnt">${councilList.length}</span><span class="td-bg-chev">▸</span></span>
           </summary>
           <div class="td-bg-body">
@@ -6758,12 +6805,20 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
               const isAct = curSess && cs.conv_id === curSess.conv_id;
               const badge = cs.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
                 : (cs.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>');
-              const busyDot = (cs.claude_busy || cs.status === 'CASCADE_RUN_STATUS_RUNNING')
-                ? '<span class="si-busy" title="运行中"></span>' : '';
+              const cBusy = Boolean(cs.claude_busy || cs.status === 'CASCADE_RUN_STATUS_RUNNING');
+              let cStatHtml = '';
+              if (!cBusy && cs.attention) {
+                const isErr = cs.attention.kind === 'error' || cs.attention.kind === 'exited';
+                const lbl = cs.attention.kind === 'prompt' ? '待确认'
+                  : (cs.attention.kind === 'exited' ? '已退出' : (cs.attention.kind === 'error' ? '报错' : '暂停'));
+                cStatHtml = `<span class="si-attn${isErr ? ' err' : ''}" title="${esc(cs.attention.summary || lbl)}"><i></i>${lbl}</span>`;
+              } else if (cBusy) {
+                cStatHtml = '<span class="si-busy" title="运行中"></span>';
+              }
               return `<div class="td-council-card ${isAct ? 'active' : ''}" data-council-id="${esc(cs.conv_id)}">
                 <div class="td-council-top">
                   <span class="td-council-title">${esc(cs.title)}</span>
-                  ${busyDot}
+                  ${cStatHtml}
                   <span class="si-time">${esc(relTime(cs.updated_at))}</span>
                 </div>
                 <div class="td-council-meta">

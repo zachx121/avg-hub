@@ -1841,6 +1841,15 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
 .td-res-btn:hover {
   color: var(--acc); background: var(--acc-soft); border-color: var(--line);
 }
+.td-res-edit-inp {
+  flex: 1 1 auto; min-width: 0; height: 24px;
+  padding: 0 7px; border-radius: 5px;
+  border: 1px solid var(--acc); background: var(--surface);
+  color: var(--ink); font-family: var(--font); font-size: 12px; font-weight: 500;
+  outline: none; box-shadow: 0 0 0 2px var(--acc-soft);
+}
+.td-res-btn.save { color: var(--ok); }
+.td-res-btn.save:hover { background: rgba(22, 163, 74, .12); color: var(--ok); border-color: rgba(22, 163, 74, .3); }
 .td-res-note {
   font-size: 11px; color: var(--ink3); line-height: 1.4;
   word-break: break-word; padding-right: 4px;
@@ -6368,6 +6377,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   // --- Right Milestones (2-level collapsible) & Collapsible Background Drawer ---
   function renderTasksDrawer(data) {
     const body = $('#tasksBody');
+    if (body.querySelector('.td-res-edit-inp')) return;
     // Snapshot scroll & details open states so live 1s refreshes never jump scroll or reset expanded groups
     const prevBodyTop = body.scrollTop;
     const prevBodyAtBottom = body.scrollHeight > body.clientHeight + 8 && (body.scrollHeight - body.scrollTop - body.clientHeight < 24);
@@ -6504,18 +6514,13 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
               const nameHtml = openHref
                 ? `<a class="td-res-name" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer" title="${esc(target)}">${esc(r.title)}</a>`
                 : `<span class="td-res-name" title="${esc(target)}">${esc(r.title)}</span>`;
-              const copyBtn = target
-                ? `<button class="td-res-btn" type="button" data-copy-res="${esc(target)}" title="${isUrl ? '复制链接' : '复制绝对路径'}">⧉</button>`
-                : '';
-              const openBtn = openHref
-                ? `<a class="td-res-btn" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer" title="${isUrl ? '新标签打开' : '在 File Browser 中打开'}">↗</a>`
-                : '';
+              const editBtn = `<button class="td-res-btn" type="button" data-edit-res-id="${esc(r.id || '')}" data-edit-res-target="${esc(target)}" data-edit-res-title="${esc(r.title || '')}" title="编辑名称">✎</button>`;
               const noteHtml = r.description ? `<div class="td-res-note">${esc(r.description)}</div>` : '';
               return `<div class="td-res-row">
                 <div class="td-res-row-top">
                   ${badgeHtml}
                   ${nameHtml}
-                  <span class="td-res-acts">${copyBtn}${openBtn}</span>
+                  <span class="td-res-acts">${editBtn}</span>
                 </div>
                 ${noteHtml}
               </div>`;
@@ -6729,14 +6734,103 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   $('#closeTasksBtn').onclick = closeTasksDrawer;
   $('#tasksRefreshBtn').onclick = () => loadTasks(false);
   $('#tasksBody').addEventListener('click', e => {
-    const resEl = e.target.closest('[data-copy-res]');
-    if (resEl) {
+    const editBtn = e.target.closest('[data-edit-res-id]');
+    if (editBtn) {
       e.stopPropagation();
-      const val = resEl.dataset.copyRes || '';
-      if (val) {
-        navigator.clipboard?.writeText(val);
-        toast('已复制: ' + (val.length > 42 ? '…' + val.slice(-40) : val));
-      }
+      const rowTop = editBtn.closest('.td-res-row-top');
+      if (!rowTop || rowTop.querySelector('.td-res-edit-inp')) return;
+      const convId = state.selectedId;
+      if (!convId) return;
+      const resId = editBtn.dataset.editResId || '';
+      const resTarget = editBtn.dataset.editResTarget || '';
+      const origTitle = editBtn.dataset.editResTitle || '';
+      const nameEl = rowTop.querySelector('.td-res-name');
+      const actsEl = rowTop.querySelector('.td-res-acts');
+      if (!nameEl || !actsEl) return;
+
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 'td-res-edit-inp';
+      inp.value = origTitle;
+      inp.maxLength = 160;
+      inp.setAttribute('aria-label', '编辑资源名称');
+
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'td-res-btn save';
+      saveBtn.title = '保存 (Enter)';
+      saveBtn.textContent = '✓';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'td-res-btn';
+      cancelBtn.title = '取消 (Esc)';
+      cancelBtn.textContent = '✕';
+
+      const origActs = actsEl.innerHTML;
+      nameEl.style.display = 'none';
+      nameEl.after(inp);
+      actsEl.innerHTML = '';
+      actsEl.append(saveBtn, cancelBtn);
+
+      let finished = false;
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
+        inp.remove();
+        nameEl.style.display = '';
+        actsEl.innerHTML = origActs;
+      };
+      const commit = async () => {
+        if (finished) return;
+        const nextTitle = inp.value.trim();
+        if (!nextTitle || nextTitle === origTitle) {
+          cleanup();
+          return;
+        }
+        inp.disabled = true;
+        saveBtn.disabled = true;
+        try {
+          const resp = await api(`api/sessions/${encodeURIComponent(convId)}/resources/rename`, {
+            method: 'POST',
+            body: JSON.stringify({ id: resId, target: resTarget, title: nextTitle }),
+          });
+          if (!resp?.ok) throw new Error(resp?.error || 'rename_failed');
+          finished = true;
+          inp.remove();
+          nameEl.textContent = nextTitle;
+          nameEl.style.display = '';
+          actsEl.innerHTML = origActs;
+          const newEdit = actsEl.querySelector('[data-edit-res-id]');
+          if (newEdit) newEdit.dataset.editResTitle = nextTitle;
+          const cached = state.tasksCache?.get(convId);
+          if (cached && Array.isArray(resp.resources)) {
+            cached.resources = resp.resources;
+          }
+          state.lastTasksSig = '';
+          toast('已更新资源名称');
+          loadTasks(true);
+        } catch (err) {
+          inp.disabled = false;
+          saveBtn.disabled = false;
+          toast('改名失败: ' + (err?.message || err), true);
+          inp.focus();
+        }
+      };
+
+      saveBtn.onmousedown = ev => ev.preventDefault();
+      cancelBtn.onmousedown = ev => ev.preventDefault();
+      saveBtn.onclick = ev => { ev.stopPropagation(); commit(); };
+      cancelBtn.onclick = ev => { ev.stopPropagation(); cleanup(); };
+      inp.onclick = ev => ev.stopPropagation();
+      inp.onkeydown = ev => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter') { ev.preventDefault(); commit(); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); cleanup(); }
+      };
+      inp.onblur = () => { if (!finished) commit(); };
+      inp.focus();
+      inp.select();
       return;
     }
     const cCard = e.target.closest('[data-council-id]');

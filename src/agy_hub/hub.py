@@ -781,6 +781,8 @@ def _normalize_resources(raw_items: Any) -> List[Dict[str, Any]]:
         desc = str(item.get("description") or item.get("note") or "").strip()
         if desc:
             rec["description"] = desc[:240]
+        if item.get("user_renamed"):
+            rec["user_renamed"] = True
         out.append(rec)
     return out
 
@@ -800,17 +802,71 @@ def load_hub_resources(conv_id: str) -> Tuple[List[Dict[str, Any]], float]:
     return out, updated_at
 
 
-def save_hub_resources(conv_id: str, items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], float]:
+def save_hub_resources(
+    conv_id: str,
+    items: List[Dict[str, Any]],
+    *,
+    preserve_user_renamed: bool = True,
+) -> Tuple[List[Dict[str, Any]], float]:
     fp = _hub_resource_file(conv_id)
     if not fp:
         raise ValueError("invalid conv_id")
     norm = _normalize_resources(items)
+    if preserve_user_renamed:
+        existing, _ = load_hub_resources(conv_id)
+        renamed_by_target = {
+            r["target"]: r["title"]
+            for r in existing
+            if r.get("user_renamed") and r.get("target")
+        }
+        if renamed_by_target:
+            for rec in norm:
+                tgt = rec.get("target") or ""
+                if tgt in renamed_by_target and not rec.get("user_renamed"):
+                    rec["title"] = renamed_by_target[tgt]
+                    rec["user_renamed"] = True
     now = time.time()
     fp.parent.mkdir(parents=True, exist_ok=True)
     tmp = fp.with_suffix(".json.tmp")
     tmp.write_text(json.dumps({"updated_at": now, "resources": norm}, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(fp)
     return norm, now
+
+
+def rename_hub_resource(
+    conv_id: str,
+    new_title: str,
+    *,
+    res_id: str = "",
+    target: str = "",
+) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], float]:
+    clean_title = str(new_title or "").strip()
+    if not clean_title:
+        raise ValueError("empty_title")
+    existing, _ = load_hub_resources(conv_id)
+    matched: Optional[Dict[str, Any]] = None
+    rid = str(res_id or "").strip()
+    tgt = str(target or "").strip()
+    for rec in existing:
+        if rid and str(rec.get("id") or "") == rid and (not tgt or rec.get("target") == tgt):
+            matched = rec
+            break
+    if matched is None and tgt:
+        for rec in existing:
+            if rec.get("target") == tgt:
+                matched = rec
+                break
+    if matched is None and rid:
+        for rec in existing:
+            if str(rec.get("id") or "") == rid:
+                matched = rec
+                break
+    if matched is None:
+        return None, existing, 0.0
+    matched["title"] = clean_title[:160]
+    matched["user_renamed"] = True
+    saved, now = save_hub_resources(conv_id, existing, preserve_user_renamed=False)
+    return matched, saved, now
 
 
 def cmd_resources(argv: List[str]) -> None:
@@ -846,7 +902,8 @@ def cmd_resources(argv: List[str]) -> None:
             note = f"  ({r['description']})" if r.get("description") else ""
             grp = r.get("group", "其他")
             tag = f"/{r['tag']}" if r.get("tag") else ""
-            print(f"{r['id']}. [{grp}{tag}] {r['title']} -> {r['target']}{note}")
+            renamed_flag = " [用户改名]" if r.get("user_renamed") else ""
+            print(f"{r['id']}. [{grp}{tag}] {r['title']}{renamed_flag} -> {r['target']}{note}")
         return
 
     if args.action == "clear":

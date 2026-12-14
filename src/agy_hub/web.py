@@ -3807,6 +3807,28 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "items": saved})
             return
 
+        m_res_ren = re.fullmatch(r"/api/sessions/([^/]+)/resources/rename", path)
+        if m_res_ren:
+            conv_id = urllib.parse.unquote(m_res_ren.group(1))
+            new_title = str(body.get("title") or "").strip()
+            res_id = str(body.get("id") or "").strip()
+            target = str(body.get("target") or "").strip()
+            if not new_title:
+                self._send_json({"ok": False, "error": "empty_title"}, status=400)
+                return
+            try:
+                matched, saved, updated_at = _hub.rename_hub_resource(
+                    conv_id, new_title, res_id=res_id, target=target
+                )
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
+                return
+            if not matched:
+                self._send_json({"ok": False, "error": "resource_not_found"}, status=404)
+                return
+            self._send_json({"ok": True, "item": matched, "resources": saved, "updated_at": updated_at})
+            return
+
         m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|queue|queue-cancel|queue-retry|rename|pin|archive|close|ensure-tmux|keys|prompt-reply)", path)
         if m_act:
             conv_id = urllib.parse.unquote(m_act.group(1))

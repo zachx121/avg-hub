@@ -174,6 +174,11 @@ agy-hub resource remove 2
 agy-hub resource clear
 ```
 
+**用户手动改名约定（重要）**：
+- 用户可以在 WebApp 右侧 `RESOURCES` 栏直接点击资源右侧的编辑按钮 (`✎`) 重命名资源；改名后的条目会记录 `user_renamed: true`，在 `agy-hub resource list` 中会标注 `[用户改名]`。
+- Agent 维护资源时，**始终以 `target`（URL / 绝对路径）而非 `title` 判断是否为同一资源**——看到某个 `target` 的名字变了属于正常的用户自定义，不要误以为原资源丢失而重复添加一条。
+- 增量更新或全量 `set` 前，先用 `agy-hub resource list` 查看现有条目并保留用户改过的 `title`（后端在 `save_hub_resources` 也会对同 `target` 的 `[用户改名]` 条目自动兜底保留标题，避免误覆盖）。
+
 ## 7. 更新 `agy-hub`
 
 ```bash

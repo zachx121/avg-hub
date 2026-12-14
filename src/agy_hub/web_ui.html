@@ -348,6 +348,57 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .sess-item.preparing .si-sub { color: var(--acc); }
 .sess-item.preparing .st-dot { background: var(--acc); animation: pulse 1.3s infinite; }
 
+/* Archive dismiss animation: quick center-collapse then smooth upward slide */
+.sess-item.archiving-shrink {
+  pointer-events: none;
+  transform-origin: center center;
+  overflow: hidden;
+  will-change: transform, opacity;
+  transition: transform .11s cubic-bezier(.4, 0, .7, .2), opacity .11s ease;
+  transform: scale(0.84, 0.12);
+  opacity: 0;
+}
+.sess-item.archiving-shrink .si-acts { display: none !important; }
+.sess-item.archiving-collapse {
+  pointer-events: none;
+  overflow: hidden;
+  transition: height .13s cubic-bezier(.22, 1, .36, 1),
+              padding-top .13s cubic-bezier(.22, 1, .36, 1),
+              padding-bottom .13s cubic-bezier(.22, 1, .36, 1),
+              margin-top .13s cubic-bezier(.22, 1, .36, 1),
+              margin-bottom .13s cubic-bezier(.22, 1, .36, 1),
+              border-width .13s ease;
+  height: var(--collapse-h, 0px) !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  border-width: 0 !important;
+}
+.sec-hdr.archiving-collapse {
+  pointer-events: none;
+  overflow: hidden;
+  transition: height .13s cubic-bezier(.22, 1, .36, 1),
+              padding-top .13s cubic-bezier(.22, 1, .36, 1),
+              padding-bottom .13s cubic-bezier(.22, 1, .36, 1),
+              margin-top .13s cubic-bezier(.22, 1, .36, 1),
+              margin-bottom .13s cubic-bezier(.22, 1, .36, 1),
+              border-top-width .13s ease,
+              opacity .10s ease;
+  height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  border-top-width: 0 !important;
+  opacity: 0 !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sess-item.archiving-shrink,
+  .sess-item.archiving-collapse,
+  .sec-hdr.archiving-collapse { transition: none !important; }
+}
+
 .si-row1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .st-dot {
   width: 6.5px; height: 6.5px; border-radius: 50%; flex-shrink: 0;
@@ -3201,11 +3252,98 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   // --- Sessions list ---
   let pinDragActive = false;
   let suppressSessClickUntil = 0;
+  let archiveAnimCount = 0;
+  const archivingIds = new Set();
+
+  async function archiveSessionWithAnim(id, itemEl = null) {
+    if (!id || archivingIds.has(id)) return;
+    archivingIds.add(id);
+
+    const el = itemEl || [...$$('#sessList .sess-item')].find(n => n.dataset.id === id) || null;
+    const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let animPromise = Promise.resolve();
+    if (el && !reducedMotion) {
+      // Find owning section header & count remaining siblings in this section
+      let secHdr = el.previousElementSibling;
+      while (secHdr && !secHdr.classList.contains('sec-hdr')) secHdr = secHdr.previousElementSibling;
+      let remaining = 0;
+      if (secHdr) {
+        let cur = secHdr.nextElementSibling;
+        while (cur && !cur.classList.contains('sec-hdr')) {
+          if (cur.classList.contains('sess-item') && cur !== el && !archivingIds.has(cur.dataset.id)) {
+            remaining++;
+          }
+          cur = cur.nextElementSibling;
+        }
+        const cntEl = secHdr.querySelector('.sec-cnt');
+        if (cntEl) cntEl.textContent = String(remaining);
+      }
+
+      const isWorkingKeep = Boolean(secHdr && secHdr.dataset.secToggle === 'working' && !state.search.trim());
+      const collapseHdr = (secHdr && remaining === 0 && !isWorkingKeep) ? secHdr : null;
+
+      archiveAnimCount++;
+      el.style.height = el.getBoundingClientRect().height + 'px';
+      if (isWorkingKeep && remaining === 0) el.style.setProperty('--collapse-h', '31px');
+
+      animPromise = new Promise(resolve => {
+        requestAnimationFrame(() => {
+          el.classList.add('archiving-shrink');
+          setTimeout(() => {
+            void el.offsetHeight;
+            el.classList.add('archiving-collapse');
+            if (collapseHdr) {
+              collapseHdr.style.height = collapseHdr.getBoundingClientRect().height + 'px';
+              void collapseHdr.offsetHeight;
+              collapseHdr.classList.add('archiving-collapse');
+            }
+            setTimeout(() => {
+              if (!isWorkingKeep || remaining > 0) el.style.display = 'none';
+              if (collapseHdr) collapseHdr.style.display = 'none';
+              archiveAnimCount = Math.max(0, archiveAnimCount - 1);
+              resolve();
+            }, 135);
+          }, 95);
+        });
+      });
+    }
+
+    let apiErr = null;
+    try {
+      await api(`api/sessions/${encodeURIComponent(id)}/archive`, {
+        method: 'POST',
+        body: JSON.stringify({ archived: true, close_window: true }),
+      });
+    } catch (err) {
+      apiErr = err;
+    }
+
+    await animPromise;
+
+    if (apiErr) {
+      archivingIds.delete(id);
+      renderSessions();
+      toast(apiErr.message, true);
+      return;
+    }
+
+    state.sessions = state.sessions.filter(x => x.conv_id !== id);
+    archivingIds.delete(id);
+    toast('已隐藏并关闭窗口');
+    if (state.selectedId === id) {
+      disconnectTerminal();
+      state.selectedId = null;
+    }
+    renderSessions();
+    loadSessions();
+  }
 
   function renderSessions() {
-    if (pinDragActive) return;
+    if (pinDragActive || archiveAnimCount > 0) return;
     const q = state.search.trim().toLowerCase();
     const list = state.sessions.filter(s => {
+      if (archivingIds.has(s.conv_id)) return false;
       if (state.engineFilter !== 'all' && s.engine !== state.engineFilter) return false;
       if (!q && s.spawned_by && !s.pinned && !s.is_resident) return false;
       if (q && !(s.title.toLowerCase().includes(q) || s.short_id.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q))) return false;
@@ -3661,11 +3799,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         navigator.clipboard?.writeText(s.conv_id);
         toast('已复制会话 ID: ' + s.short_id);
       } else if (act === 'archive') {
-        await api(`api/sessions/${encodeURIComponent(s.conv_id)}/archive`, { method: 'POST', body: JSON.stringify({ archived: true, close_window: true }) });
-        toast('已隐藏并关闭窗口');
-        disconnectTerminal();
-        state.selectedId = null;
-        loadSessions();
+        await archiveSessionWithAnim(s.conv_id);
       }
     } catch (err) { toast(err.message, true); }
   });
@@ -6879,10 +7013,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         } else if (act === 'rename') {
           promptRename(s);
         } else if (act === 'archive') {
-          await api(`api/sessions/${encodeURIComponent(id)}/archive`, { method: 'POST', body: JSON.stringify({ archived: true, close_window: true }) });
-          toast('已隐藏并关闭窗口');
-          if (state.selectedId === id) { disconnectTerminal(); state.selectedId = null; }
-          loadSessions();
+          await archiveSessionWithAnim(id, item);
         }
       } catch (err) { toast(err.message, true); }
       return;

@@ -498,7 +498,26 @@ body.pin-reordering, body.pin-reordering * {
 .hdr-title {
   font-size: 14.5px; font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  cursor: text;
+  cursor: text; user-select: text; -webkit-user-select: text;
+}
+.hdr-rename-btn {
+  width: 22px; height: 22px; border-radius: 5px; flex-shrink: 0;
+  border: 1px solid transparent; background: transparent;
+  color: var(--ink3); display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; padding: 0;
+  opacity: 0; pointer-events: none;
+  transition: opacity .12s ease, color .12s, background .12s, border-color .12s;
+}
+.hdr-rename-btn svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.hdr-title-row:hover .hdr-rename-btn,
+.hdr-rename-btn:focus-visible {
+  opacity: 1; pointer-events: auto;
+}
+.hdr-rename-btn:hover {
+  color: var(--acc); background: var(--acc-soft); border-color: var(--line);
+}
+@media (hover: none) {
+  .hdr-rename-btn { opacity: .65; pointer-events: auto; }
 }
 .hdr-sub {
   display: flex; align-items: center; gap: 6px;
@@ -2123,7 +2142,8 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         <div class="hdr-info">
           <div class="hdr-title-row">
             <span class="st-dot" id="hdrDot"></span>
-            <span class="hdr-title" id="hdrTitle" title="点击重命名">选择一个对话</span>
+            <span class="hdr-title" id="hdrTitle">选择一个对话</span>
+            <button type="button" class="hdr-rename-btn" id="hdrRenameBtn" title="重命名对话" style="display:none"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
           </div>
           <div class="hdr-sub" id="hdrSub"></div>
         </div>
@@ -3043,6 +3063,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     const s = currentSession();
     if (!s) {
       $('#hdrTitle').textContent = '选择一个对话';
+      $('#hdrRenameBtn').style.display = 'none';
       $('#hdrDot').className = 'st-dot hidden';
       $('#hdrSub').innerHTML = '';
       $('#tasksBtn').style.display = 'none';
@@ -3069,6 +3090,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       $('#closeWorkBtn').style.display = 'none';
       $('#moreBtn').style.display = 'none';
       $('#hdrTitle').textContent = s.title;
+      $('#hdrRenameBtn').style.display = 'none';
       $('#hdrDot').className = 'st-dot working';
       $('#hdrSub').innerHTML = `<span class="id-chip">正在启动，可直接输入…</span>`;
       const pendingList = state.pendingSends[s.conv_id] || [];
@@ -3086,6 +3108,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     $('#closeWorkBtn').style.display = (!s.is_resident && (s.has_tmux || s.pinned)) ? 'inline-flex' : 'none';
     $('#moreBtn').style.display = 'inline-flex';
     $('#hdrTitle').textContent = s.title;
+    $('#hdrRenameBtn').style.display = 'inline-flex';
     $('#hdrDot').className = 'st-dot ' + (state.activity.busy ? 'working' : 'hidden');
 
     const makeRing = (idAttr, pctVal, tipText, clsExtra = '') => {
@@ -6098,7 +6121,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       loadSessions();
     } catch (e) { toast(e.message, true); }
   }
-  $('#hdrTitle').onclick = () => { const s = currentSession(); if (s) promptRename(s); };
+  $('#hdrRenameBtn').onclick = e => { e.stopPropagation(); const s = currentSession(); if (s && !s._preparing) promptRename(s); };
 
   $('#sessList').addEventListener('click', async e => {
     if (Date.now() < suppressSessClickUntil) {

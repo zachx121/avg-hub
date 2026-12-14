@@ -1564,6 +1564,18 @@ mark.comment-hl:hover {
 [data-theme="dark"] .quick-ico.workspace { background: rgba(74, 222, 128, .13); }
 .quick-ico.custom { color: #d97706; background: rgba(217, 119, 6, .12); }
 [data-theme="dark"] .quick-ico.custom { color: #fbbf24; background: rgba(251, 191, 36, .14); }
+.quick-ico.switch { color: #7c3aed; background: rgba(124, 58, 237, .12); }
+[data-theme="dark"] .quick-ico.switch { color: #a78bfa; background: rgba(167, 139, 250, .14); }
+.quick-menu-foot {
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.sw-hint {
+  font-size: 12px; color: var(--ink2); line-height: 1.5;
+  padding: 9px 11px; border-radius: 8px;
+  background: var(--rail); border: 1px solid var(--line);
+}
 .quick-meta { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .quick-title { font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.25; }
 .quick-desc {
@@ -2242,6 +2254,17 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
                   </button>
                 </div>
                 <div class="quick-list" id="quickActList"></div>
+                <div class="quick-menu-foot" id="quickSwitchWrap">
+                  <button type="button" class="quick-item" id="quickSwitchAgentBtn" role="menuitem">
+                    <span class="quick-ico switch" aria-hidden="true">
+                      <svg viewBox="0 0 24 24"><path d="M16 3l4 4-4 4"/><path d="M20 7H4"/><path d="M8 21l-4-4 4-4"/><path d="M4 17h16"/></svg>
+                    </span>
+                    <span class="quick-meta">
+                      <span class="quick-title">切换 Agent / 模型</span>
+                      <span class="quick-desc">同引擎切模型，或跨引擎无损交接</span>
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -2432,6 +2455,50 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     <div class="modal-foot">
       <button class="btn-ghost" id="cancelNewBtn">取消</button>
       <button class="btn-primary" id="createSessBtn" style="height:34px;padding:0 18px;font-size:13.5px">创建并进入</button>
+    </div>
+  </div>
+</div>
+
+<!-- Switch Agent / Model Modal -->
+<div class="modal-bg" id="switchModal">
+  <div class="modal">
+    <div class="sheet-handle"></div>
+    <div class="modal-hdr">
+      <h3 id="switchModalTitle">切换 Agent / 模型</h3>
+      <button class="icon-btn" id="closeSwitchModal" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="field">
+      <label>目标引擎与额度来源</label>
+      <div class="seg" id="swEngineSeg" style="width:fit-content;flex-wrap:wrap">
+        <button data-e="agy" style="height:30px;padding:0 12px;font-size:12.5px">AGY · 个人</button>
+        <button data-e="codex" style="height:30px;padding:0 12px;font-size:12.5px">Codex · LLMBox</button>
+        <button data-e="claude" style="height:30px;padding:0 12px;font-size:12.5px">Claude · CC</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>模型</label>
+      <div class="model-grid" id="swModelGrid"></div>
+    </div>
+
+    <div class="field" id="swEffortField">
+      <label>思考深度 (Effort)</label>
+      <div class="seg" id="swEffortSeg" style="width:fit-content">
+        <button data-ef="low">low</button>
+        <button data-ef="medium" class="on">medium</button>
+        <button data-ef="high">high</button>
+        <button data-ef="xhigh">xhigh</button>
+      </div>
+    </div>
+
+    <div class="sw-hint" id="swHintBox"></div>
+
+    <div class="modal-foot">
+      <button class="btn-ghost" id="cancelSwitchBtn">取消</button>
+      <button class="btn-primary" id="confirmSwitchBtn" style="height:34px;padding:0 18px;font-size:13.5px">切换模型</button>
     </div>
   </div>
 </div>
@@ -5771,11 +5838,149 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     const btn = $('#quickActBtn');
     if (!menu || !btn) return;
     const willOpen = !menu.classList.contains('open');
+    if (willOpen) {
+      const s = currentSession();
+      const swWrap = $('#quickSwitchWrap');
+      if (swWrap) swWrap.style.display = (s && !s.is_resident && !s._preparing) ? '' : 'none';
+    }
     $('#slashMenu').classList.remove('open');
     menu.classList.toggle('open', willOpen);
     btn.classList.toggle('open', willOpen);
     btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
   }
+
+  // --- Switch Agent / Model Modal ---
+  let swState = { convId: '', origEngine: 'agy', engine: 'agy', model: 'neon', effort: 'medium' };
+
+  function renderSwitchModels() {
+    const models = (state.meta?.models?.[swState.engine]) || [];
+    const grid = $('#swModelGrid');
+    if (!grid) return;
+    if (!models.some(m => m.id === swState.model) && models.length) {
+      swState.model = models[0].id;
+    }
+    grid.innerHTML = models.map(m => `
+      <div class="model-card ${m.id === swState.model ? 'on' : ''}" data-m="${esc(m.id)}">
+        <div class="mc-name">${esc(m.label)}</div>
+        <div class="mc-desc">${esc(m.desc || '')}</div>
+      </div>`).join('');
+    const efField = $('#swEffortField');
+    if (efField) efField.style.display = (swState.engine === 'agy') ? 'none' : '';
+    const isCross = swState.engine !== swState.origEngine;
+    const hintEl = $('#swHintBox');
+    const okBtn = $('#confirmSwitchBtn');
+    if (hintEl) {
+      hintEl.textContent = isCross
+        ? '跨引擎交接：将自动把最近对话上下文、原会话记录路径、标题、Milestones、Resources 与置顶位置迁至新引擎对话，原对话保留在 Completed。'
+        : '同引擎切换：将直接在当前对话内切换模型，保留原会话与上下文。';
+    }
+    if (okBtn) okBtn.textContent = isCross ? '交接并切换' : '切换模型';
+  }
+
+  function openSwitchModal() {
+    const s = currentSession();
+    if (!s || s.is_resident || s._preparing) return;
+    closeQuickMenu();
+    const eng = (s.engine === 'codex' || s.engine === 'claude') ? s.engine : 'agy';
+    swState = {
+      convId: s.conv_id,
+      origEngine: eng,
+      engine: eng,
+      model: ((state.meta?.models?.[eng]) || [])[0]?.id || '',
+      effort: 'medium',
+    };
+    const titleEl = $('#switchModalTitle');
+    if (titleEl) titleEl.textContent = `切换 Agent · ${s.title}`;
+    $$('#swEngineSeg button').forEach(b => b.classList.toggle('on', b.dataset.e === swState.engine));
+    $$('#swEffortSeg button').forEach(b => b.classList.toggle('on', b.dataset.ef === swState.effort));
+    renderSwitchModels();
+    $('#switchModal').classList.add('open');
+  }
+
+  function closeSwitchModal() {
+    $('#switchModal')?.classList.remove('open');
+  }
+
+  $('#quickSwitchAgentBtn')?.addEventListener('click', e => {
+    e.stopPropagation();
+    openSwitchModal();
+  });
+  $('#closeSwitchModal')?.addEventListener('click', closeSwitchModal);
+  $('#cancelSwitchBtn')?.addEventListener('click', closeSwitchModal);
+  $('#switchModal')?.addEventListener('click', e => { if (e.target === $('#switchModal')) closeSwitchModal(); });
+  $('#swEngineSeg')?.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-e]');
+    if (!btn) return;
+    swState.engine = btn.dataset.e;
+    $$('#swEngineSeg button').forEach(b => b.classList.toggle('on', b === btn));
+    const models = (state.meta?.models?.[swState.engine]) || [];
+    swState.model = models[0]?.id || '';
+    renderSwitchModels();
+  });
+  $('#swModelGrid')?.addEventListener('click', e => {
+    const card = e.target.closest('.model-card[data-m]');
+    if (!card) return;
+    swState.model = card.dataset.m;
+    $$('#swModelGrid .model-card').forEach(c => c.classList.toggle('on', c === card));
+  });
+  $('#swEffortSeg')?.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-ef]');
+    if (!btn) return;
+    swState.effort = btn.dataset.ef;
+    $$('#swEffortSeg button').forEach(b => b.classList.toggle('on', b === btn));
+  });
+  $('#confirmSwitchBtn')?.addEventListener('click', async () => {
+    const btn = $('#confirmSwitchBtn');
+    if (!swState.convId || btn.disabled) return;
+    const isCross = swState.engine !== swState.origEngine;
+    btn.disabled = true;
+    btn.textContent = isCross ? '交接启动中…' : '切换中…';
+    try {
+      const res = await api(`api/sessions/${encodeURIComponent(swState.convId)}/switch-agent`, {
+        method: 'POST',
+        timeoutMs: 25000,
+        body: JSON.stringify({
+          engine: swState.engine,
+          model: swState.model,
+          effort: swState.engine === 'agy' ? '' : swState.effort,
+        }),
+      });
+      closeSwitchModal();
+      if (res?.mode === 'in_place') {
+        toast(`已发送切模型指令: ${res.command || swState.model}`);
+        setTimeout(() => { loadMessages(false); loadSessions(); }, 1000);
+      } else {
+        let newId = res?.new_conv_id || res?.session?.conv_id || '';
+        if (res?.session && newId) {
+          const idx = state.sessions.findIndex(x => x.conv_id === newId);
+          if (idx >= 0) state.sessions[idx] = res.session;
+          else state.sessions.unshift(res.session);
+        } else {
+          await loadSessions();
+          if (!newId && res?.tmux_window_id) {
+            const hit = state.sessions.find(x => x.tmux_window_id === res.tmux_window_id);
+            if (hit) newId = hit.conv_id;
+          }
+          if (!newId && res?.claude_bg_id) {
+            const hit = state.sessions.find(x => x.claude_bg_id === res.claude_bg_id);
+            if (hit) newId = hit.conv_id;
+          }
+        }
+        toast('已交接至新引擎对话');
+        if (newId) {
+          selectSession(newId, 'chat');
+          setTimeout(() => { loadSessions(); loadMessages(false); }, 1000);
+        } else {
+          loadSessions();
+        }
+      }
+    } catch (err) {
+      toast('切换失败: ' + (err?.message || err), true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = (swState.engine !== swState.origEngine) ? '交接并切换' : '切换模型';
+    }
+  });
 
   async function sendQuickMessage(msg) {
     const s = currentSession();
@@ -7217,6 +7422,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       const hasOpenOverlay =
         $('#newModal').classList.contains('open') ||
         $('#quickModal')?.classList.contains('open') ||
+        $('#switchModal')?.classList.contains('open') ||
         $('#commentPop').classList.contains('open') ||
         $('#imgLightbox').classList.contains('open');
       const ae = document.activeElement;

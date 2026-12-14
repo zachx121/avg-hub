@@ -2406,7 +2406,117 @@ def _reply_interactive_prompt(win_id: str, option_index: Optional[int], custom_t
 _FRESH_LAUNCH_WINDOWS: Dict[str, float] = {}
 
 
-def _finalize_new_session_bg(tmux_session: str, win_id: str, engine: str, title: str) -> None:
+def _transcript_path_for_handoff(conv_id: str, engine: str, cwd: str = "") -> str:
+    if engine == "codex":
+        p = _find_codex_rollout_file(conv_id)
+        return str(p) if p else ""
+    if engine == "claude":
+        p = _find_claude_transcript(conv_id, cwd=cwd)
+        return str(p) if p else ""
+    p = _hub.brain_dir(conv_id) / ".system_generated" / "logs" / "transcript.jsonl"
+    return str(p) if p.is_file() else ""
+
+
+def _build_handoff_prompt(conv_id: str, engine: str, title: str, cwd: str = "") -> str:
+    """Build a concise, lossless handoff prompt carrying recent turns + full transcript path."""
+    msgs: List[Dict[str, Any]] = []
+    try:
+        if engine == "codex":
+            msgs, _, _ = parse_codex_messages(conv_id, limit=24)
+        elif engine == "claude":
+            msgs, _, _, _, _ = parse_claude_messages(conv_id, cwd=cwd, limit=24)
+        else:
+            msgs, _, _, _, _ = parse_agy_messages(conv_id, limit=24)
+    except Exception:
+        msgs = []
+
+    turns: List[str] = []
+    total_chars = 0
+    max_total = 10000
+    for m in msgs[-16:]:
+        role = m.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        txt = str(m.get("text") or "").strip()
+        if not txt:
+            continue
+        if len(txt) > 1200:
+            txt = txt[:1160].rstrip() + "\n...(已截断)"
+        who = "用户" if role == "user" else f"原助手({engine})"
+        entry = f"[{who}]\n{txt}"
+        if total_chars + len(entry) > max_total and turns:
+            break
+        turns.append(entry)
+        total_chars += len(entry)
+
+    tpath = _transcript_path_for_handoff(conv_id, engine, cwd=cwd)
+    eng_names = {"agy": "Antigravity (agy)", "codex": "Codex", "claude": "Claude Code"}
+    src_name = eng_names.get(engine, engine)
+    lines = [
+        f"你正在从 {src_name} 接棒继续推进对话「{title}」（原会话 ID: {conv_id[:8]}）。",
+        "原对话的标题、Workspace（Milestones & Resources）已自动迁移到本对话。",
+    ]
+    if tpath:
+        lines.append(f"如需查阅完整历史细节或工具输出，可直接只读原会话记录：{tpath}")
+    if turns:
+        lines.append("")
+        lines.append("==== 最近对话上下文（按时间顺序）====")
+        lines.append("\n\n".join(turns))
+        lines.append("==== 上下文结束 ====")
+    lines.append("")
+    lines.append("请先用 2~4 句话简要确认你已接手上述上下文与当前进度，然后等待我指示下一步。")
+    return "\n".join(lines)
+
+
+def _migrate_session_metadata(
+    old_id: str,
+    old_engine: str,
+    new_id: str,
+    new_engine: str,
+    *,
+    was_pinned: bool = False,
+    new_conv: Optional[_hub.Conversation] = None,
+) -> None:
+    """Copy Milestones, Resources, and Pin status/order from old session to new session."""
+    if not new_id or new_id.startswith("pending-") or new_id == old_id:
+        return
+    try:
+        ms, _ = _hub.load_hub_tasklist(old_id)
+        if ms:
+            _hub.save_hub_tasklist(new_id, ms)
+    except Exception:
+        pass
+    try:
+        res, _ = _hub.load_hub_resources(old_id)
+        if res:
+            _hub.save_hub_resources(new_id, res, preserve_user_renamed=False)
+    except Exception:
+        pass
+    if was_pinned:
+        try:
+            if new_engine == "claude":
+                _hub._save_ext_meta_field(f"claude:{new_id}", "pinned", True)
+            elif new_conv is not None:
+                _hub.save_conv_pinned(new_conv, True)
+            else:
+                _hub._save_ext_meta_field(f"{new_engine}:{new_id}", "pinned", True)
+            order = _load_pin_order()
+            if old_id in order:
+                order = [new_id if x == old_id else x for x in order]
+            elif new_id not in order:
+                order = [new_id] + order
+            _save_pin_order(order)
+        except Exception:
+            pass
+
+
+def _finalize_new_session_bg(
+    tmux_session: str,
+    win_id: str,
+    engine: str,
+    title: str,
+    handoff_from: Optional[Dict[str, Any]] = None,
+) -> None:
     """Wait asynchronously for a freshly launched tmux window to bind its real conv_id & apply custom title."""
     deadline = time.time() + 25.0
     while time.time() <= deadline:
@@ -2432,6 +2542,15 @@ def _finalize_new_session_bg(tmux_session: str, win_id: str, engine: str, title:
                     _hub.sync_tmux_window_name(win_id, prefix + title)
                 except Exception:
                     pass
+            if handoff_from:
+                _migrate_session_metadata(
+                    handoff_from["conv_id"],
+                    handoff_from["engine"],
+                    matched.conv_id,
+                    matched.engine,
+                    was_pinned=bool(handoff_from.get("pinned")),
+                    new_conv=matched,
+                )
             _invalidate_sessions_cache()
             return
         if not has_win and (time.time() - _FRESH_LAUNCH_WINDOWS.get(win_id, 0.0)) > 5.0:
@@ -4131,6 +4250,197 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "resource_not_found"}, status=404)
                 return
             self._send_json({"ok": True, "item": matched, "resources": saved, "updated_at": updated_at})
+            return
+
+        m_sw = re.fullmatch(r"/api/sessions/([^/]+)/switch-agent", path)
+        if m_sw:
+            conv_id = urllib.parse.unquote(m_sw.group(1))
+            target_engine = str(body.get("engine") or "").strip().lower()
+            target_model = str(body.get("model") or "").strip()
+            target_effort = str(body.get("effort") or "").strip()
+            if target_engine not in ("agy", "codex", "claude"):
+                self._send_json({"ok": False, "error": "invalid_engine"}, status=400)
+                return
+
+            conv = _find_conv_by_id(conv_id, server.tmux_session)
+            csess = None if conv else _find_claude_session(conv_id, force=True)
+            if not conv and not csess:
+                self._send_json({"ok": False, "error": "not_found"}, status=404)
+                return
+            if (conv and conv.resident_info) or (csess and csess.get("is_resident")):
+                self._send_json({"ok": False, "error": "resident_not_supported"}, status=400)
+                return
+
+            cur_engine = conv.engine if conv else "claude"
+            cur_id = conv.conv_id if conv else str(csess["conv_id"])
+            cur_title = (conv.title if conv else str(csess.get("title") or "")).strip() or "新对话"
+            cur_cwd = (conv.workspace if conv else str(csess.get("workspace") or "")).strip() or server.default_cwd
+            if not os.path.isdir(cur_cwd):
+                cur_cwd = server.default_cwd
+            was_pinned = bool(conv.pinned if conv else csess.get("pinned"))
+            resolved_model = _hub.resolve_model_alias(target_engine, target_model) if target_model else ""
+
+            # Case 1: Same engine -> switch model in-place inside current session
+            if target_engine == cur_engine:
+                cmd_txt = f"/model {resolved_model}".strip() if resolved_model else "/model"
+                if cur_engine == "claude":
+                    ok, res = _send_to_claude(csess, cmd_txt)
+                else:
+                    ok, res = _send_to_conv(conv, cmd_txt, server.tmux_session)
+                self._send_json(
+                    {"ok": ok, "mode": "in_place", "conv_id": cur_id, "command": cmd_txt, **res},
+                    status=200 if ok else 400,
+                )
+                return
+
+            # Case 2: Cross-engine lossless handoff -> launch target engine, migrate title/workspace/pin, close old
+            handoff_prompt = _build_handoff_prompt(cur_id, cur_engine, cur_title, cwd=cur_cwd)
+            handoff_meta = {"conv_id": cur_id, "engine": cur_engine, "pinned": was_pinned}
+
+            def _retire_old_session() -> None:
+                try:
+                    if conv:
+                        if conv.tmux_window_id:
+                            subprocess.run(
+                                ["tmux", "kill-window", "-t", conv.tmux_window_id],
+                                stderr=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL,
+                                timeout=3.0,
+                            )
+                        if was_pinned:
+                            _hub.save_conv_pinned(conv, False)
+                    elif csess:
+                        cbin = shutil.which("claude")
+                        if cbin and csess.get("has_tmux") and csess.get("claude_bg_id"):
+                            subprocess.run(
+                                [cbin, "stop", csess["claude_bg_id"]],
+                                stderr=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL,
+                                timeout=8.0,
+                            )
+                        if was_pinned:
+                            _hub._save_ext_meta_field(f"claude:{cur_id}", "pinned", False)
+                except Exception:
+                    pass
+
+            if target_engine == "claude":
+                claude_bin = shutil.which("claude")
+                if not claude_bin:
+                    self._send_json({"ok": False, "error": "claude_not_installed"}, status=500)
+                    return
+                cmd = [claude_bin, "--bg"]
+                if resolved_model:
+                    cmd += ["--model", resolved_model]
+                if target_effort:
+                    cmd += ["--effort", target_effort]
+                if cur_title:
+                    cmd += ["--name", cur_title]
+                cmd.append(handoff_prompt)
+                try:
+                    r = subprocess.run(cmd, cwd=cur_cwd, capture_output=True, text=True, timeout=20.0)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": "claude_launch_error", "detail": str(exc)}, status=500)
+                    return
+                if r.returncode != 0:
+                    self._send_json(
+                        {"ok": False, "error": "claude_launch_failed", "detail": (r.stderr or r.stdout or "").strip()[:240]},
+                        status=500,
+                    )
+                    return
+                _invalidate_claude_cache()
+                bg_id = ""
+                m_id = re.search(r"\b([0-9a-f]{8}(?:-[0-9a-f-]{28})?)\b", (r.stdout or "").strip())
+                if m_id:
+                    bg_id = m_id.group(1)
+                new_csess = None
+                deadline = time.time() + 3.0
+                while time.time() < deadline and bg_id:
+                    new_csess = _find_claude_session(bg_id, force=True)
+                    if new_csess:
+                        break
+                    time.sleep(0.25)
+                new_id = str(new_csess["conv_id"]) if new_csess else bg_id
+                if new_id:
+                    if cur_title:
+                        _hub._save_ext_meta_field(f"claude:{new_id}", "title", cur_title)
+                    _migrate_session_metadata(cur_id, cur_engine, new_id, "claude", was_pinned=was_pinned)
+                    if new_csess:
+                        new_csess["title"] = cur_title
+                        new_csess["pinned"] = was_pinned
+                _retire_old_session()
+                _invalidate_sessions_cache()
+                _invalidate_claude_cache()
+                self._send_json({
+                    "ok": True,
+                    "mode": "handoff",
+                    "old_conv_id": cur_id,
+                    "new_conv_id": new_id,
+                    "claude_bg_id": bg_id,
+                    "session": new_csess,
+                })
+                return
+
+            # Target is agy or codex
+            if not _hub._ensure_base_tmux_session(server.tmux_session):
+                self._send_json({"ok": False, "error": "tmux_unavailable"}, status=500)
+                return
+            launched = _hub.launch_new_session_tmux(
+                session=server.tmux_session,
+                prompt=handoff_prompt,
+                cwd=cur_cwd,
+                engine=target_engine,
+                model=resolved_model or None,
+                effort=target_effort or None,
+                title_override=cur_title,
+                detached=True,
+            )
+            if not launched:
+                self._send_json({"ok": False, "error": "launch_failed"}, status=500)
+                return
+            win_id, _ = launched
+            _FRESH_LAUNCH_WINDOWS[win_id] = time.time()
+            matched_new: Optional[_hub.Conversation] = None
+            pending_new: Optional[_hub.Conversation] = None
+            deadline = time.time() + 2.0
+            while time.time() <= deadline:
+                for c in _hub.load_conversations(server.tmux_session):
+                    if c.tmux_window_id == win_id:
+                        if not c.conv_id.startswith("pending-"):
+                            matched_new = c
+                            break
+                        pending_new = c
+                if matched_new is not None:
+                    break
+                time.sleep(0.25)
+            chosen = matched_new or pending_new
+            if matched_new is not None:
+                if cur_title:
+                    _hub.save_conv_title(matched_new, cur_title)
+                    prefix = "cdx:" if matched_new.engine == "codex" else ""
+                    _hub.sync_tmux_window_name(win_id, prefix + cur_title)
+                    matched_new.title = cur_title
+                _migrate_session_metadata(
+                    cur_id, cur_engine, matched_new.conv_id, matched_new.engine,
+                    was_pinned=was_pinned, new_conv=matched_new,
+                )
+                matched_new.pinned = was_pinned
+            else:
+                threading.Thread(
+                    target=_finalize_new_session_bg,
+                    args=(server.tmux_session, win_id, target_engine, cur_title, handoff_meta),
+                    daemon=True,
+                ).start()
+            _retire_old_session()
+            _invalidate_sessions_cache()
+            _invalidate_claude_cache()
+            self._send_json({
+                "ok": True,
+                "mode": "handoff",
+                "old_conv_id": cur_id,
+                "new_conv_id": chosen.conv_id if chosen else "",
+                "tmux_window_id": win_id,
+                "session": _serialize_conv(chosen) if chosen else None,
+            })
             return
 
         m_act = re.fullmatch(r"/api/sessions/([^/]+)/(send|queue|queue-cancel|queue-retry|rename|pin|archive|close|ensure-tmux|keys|prompt-reply)", path)

@@ -7525,6 +7525,14 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   });
   $('#menuBtn').onclick = openDrawer;
   $('#scrim').onclick = () => { closeDrawer(); closeTasksDrawer(); closeCommentsDrawer(); };
+  $('#chatScroll').addEventListener('click', e => {
+    if (!state.tasksOpen && !state.commentsOpen) return;
+    if (e.target.closest && e.target.closest('mark.comment-hl')) return;
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed) return;
+    if (state.tasksOpen) closeTasksDrawer();
+    if (state.commentsOpen) closeCommentsDrawer();
+  });
 
   // Desktop keyboard shortcuts:
   // - Ctrl+Shift+N -> open New Session modal defaulted to personal AGY Gemini-4-Neon(medium) (leaves Ctrl+N free for macOS cursor-down)

@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#3b5bdb">
 <title>AGY Hub</title>
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" type="image/svg+xml" href="vendor/favicon.svg" sizes="any">
 <link rel="icon" type="image/png" href="vendor/apple-touch-icon.png" sizes="180x180">
 <link rel="apple-touch-icon" href="vendor/apple-touch-icon.png" sizes="180x180">
@@ -1868,6 +1870,25 @@ mark.comment-hl:hover {
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.err { border-color: var(--err); color: var(--err); }
+#pushBtn { position: relative; }
+#pushBtn .push-dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: none; box-shadow: 0 0 0 1.5px var(--rail); }
+#pushBtn.subscribed .push-dot { display: block; }
+.push-status-card { padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--rail); font-size: 12.5px; line-height: 1.5; color: var(--ink2); margin-bottom: 12px; }
+.push-status-card b { color: var(--ink); }
+.push-status-card.ok { border-color: rgba(22, 163, 74, .32); background: rgba(22, 163, 74, .06); }
+.push-status-card.warn { border-color: rgba(217, 119, 6, .35); background: rgba(217, 119, 6, .07); }
+.push-actions-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.push-mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 12px; }
+.push-mode-opt { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--surface); text-align: left; cursor: pointer; font-size: 12px; color: var(--ink2); transition: all .12s; }
+.push-mode-opt:hover { border-color: var(--acc); color: var(--ink); }
+.push-mode-opt.on { border-color: var(--acc); background: var(--acc-soft); color: var(--acc); font-weight: 600; }
+.push-mode-opt small { display: block; font-weight: 400; font-size: 11px; opacity: .82; margin-top: 2px; }
+.push-sub-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; margin-top: 6px; }
+.push-sub-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--rail); font-size: 12px; }
+.push-sub-meta { min-width: 0; flex: 1; }
+.push-sub-name { color: var(--ink); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.push-sub-host { color: var(--ink3); font-size: 11px; }
+.push-check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink2); cursor: pointer; margin: 10px 0 12px; user-select: none; }
 
 /* Right Background Tasks / Subagents Drawer (collapsed by default) */
 .tasks-drawer {
@@ -2398,6 +2419,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         <button class="icon-btn" id="searchToggleBtn" title="搜索对话">
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         </button>
+        <button class="icon-btn" id="pushBtn" title="手机/桌面推送通知">
+          <svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span class="push-dot"></span>
+        </button>
         <button class="icon-btn" id="themeBtn" title="切换浅色/深色主题">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
         </button>
@@ -2785,6 +2810,36 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <div class="modal-foot">
       <button class="btn-ghost" id="cancelSwitchBtn">取消</button>
       <button class="btn-primary" id="confirmSwitchBtn" style="height:34px;padding:0 18px;font-size:13.5px">切换模型</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-bg" id="pushModal">
+  <div class="modal" style="max-width:440px">
+    <div class="modal-head">
+      <div class="modal-title">推送通知 (PWA Web Push)</div>
+      <button class="icon-btn" id="closePushModalBtn" title="关闭"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+    <div class="push-status-card" id="pushStatusCard">正在检测本机推送能力…</div>
+    <div class="push-actions-row">
+      <button class="btn-primary" id="pushToggleSubBtn" style="height:34px;padding:0 14px;font-size:13px">开启本机推送</button>
+      <button class="btn-ghost" id="pushTestBtn" style="height:34px;padding:0 14px;font-size:13px">发送测试通知</button>
+    </div>
+    <div style="font-size:12px;font-weight:600;color:var(--ink2);margin-bottom:6px">自动推送范围</div>
+    <div class="push-mode-grid" id="pushModeGrid">
+      <button type="button" class="push-mode-opt" data-mode="all">全部对话<small>回复完成 + 需确认/报错</small></button>
+      <button type="button" class="push-mode-opt" data-mode="pinned_and_attention">置顶 + 异常<small>置顶回复 + 全部需确认/报错</small></button>
+      <button type="button" class="push-mode-opt" data-mode="attention_only">仅需介入/报错<small>安静模式，仅卡住时提醒</small></button>
+      <button type="button" class="push-mode-opt" data-mode="off">暂停自动推送<small>仍可手动触发通知</small></button>
+    </div>
+    <label class="push-check-row">
+      <input type="checkbox" id="pushLarkFallbackChk">
+      <span>Web Push 不可达时降级发飞书私信兜底</span>
+    </label>
+    <div style="font-size:12px;font-weight:600;color:var(--ink2)">已订阅设备 (<span id="pushSubCnt">0</span>)</div>
+    <div class="push-sub-list" id="pushSubList"></div>
+    <div class="modal-foot" style="margin-top:12px">
+      <button class="btn-ghost" id="closePushFootBtn">完成</button>
     </div>
   </div>
 </div>
@@ -8654,6 +8709,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }, 4000);
     })();
     setInterval(loadQuota, 30000);
+    initWebPush();
     // Adaptive message polling: 1.2s when busy, 2.5s when idle
     (function pollLoop() {
       const delay = state.activity.busy ? 1200 : 2500;
@@ -8662,6 +8718,288 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         pollLoop();
       }, delay);
     })();
+  }
+
+  // --- PWA Web Push Notification Manager ---
+  const pushState = {
+    reg: null,
+    sub: null,
+    vapidKey: '',
+    config: { mode: 'all', lark_fallback: false },
+    subscriptions: [],
+  };
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = atob(base64);
+    const out = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) out[i] = rawData.charCodeAt(i);
+    return out;
+  }
+
+  function detectDeviceLabel() {
+    const ua = navigator.userAgent || '';
+    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    let os = 'Desktop';
+    if (/iPhone/i.test(ua)) os = 'iPhone';
+    else if (/iPad/i.test(ua)) os = 'iPad';
+    else if (/Android/i.test(ua)) os = 'Android';
+    else if (/Macintosh|Mac OS X/i.test(ua)) os = 'macOS';
+    else if (/Windows/i.test(ua)) os = 'Windows';
+    return os + (isStandalone ? ' PWA' : ' Browser');
+  }
+
+  function isIOSBrowserNotStandalone() {
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    return isIOS && !isStandalone;
+  }
+
+  async function refreshPushStatus() {
+    try {
+      const res = await api('api/push/status');
+      if (res && res.ok) {
+        pushState.vapidKey = res.vapid_public_key || '';
+        pushState.config = res.config || pushState.config;
+        pushState.subscriptions = res.subscriptions || [];
+      }
+    } catch (_) {}
+    if (pushState.reg && pushState.reg.pushManager) {
+      try {
+        pushState.sub = await pushState.reg.pushManager.getSubscription();
+      } catch (_) {
+        pushState.sub = null;
+      }
+    }
+    const btn = $('#pushBtn');
+    if (btn) btn.classList.toggle('subscribed', !!pushState.sub);
+    renderPushModal();
+  }
+
+  function renderPushModal() {
+    const card = $('#pushStatusCard');
+    const toggleBtn = $('#pushToggleSubBtn');
+    const testBtn = $('#pushTestBtn');
+    if (!card || !toggleBtn) return;
+
+    const supported = ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window);
+    card.className = 'push-status-card';
+    if (isIOSBrowserNotStandalone()) {
+      card.classList.add('warn');
+      card.innerHTML = '<b>iOS 需要从桌面 PWA 打开</b><br>请点击 Safari 底部分享按钮 ->「添加到主屏幕」，然后从桌面图标打开 AGY Hub 即可开启系统级推送。';
+      toggleBtn.textContent = '需从主屏幕打开';
+      toggleBtn.disabled = true;
+    } else if (!supported) {
+      card.classList.add('warn');
+      card.innerHTML = '<b>当前浏览器不支持 Web Push</b><br>请使用 iOS 16.4+ 主屏幕 PWA，或桌面/Android Chrome、Edge、Safari。';
+      toggleBtn.textContent = '不支持';
+      toggleBtn.disabled = true;
+    } else if (Notification.permission === 'denied') {
+      card.classList.add('warn');
+      card.innerHTML = '<b>通知权限已被系统拒绝</b><br>请在手机「设置 -> 通知 -> AGY Hub」或浏览器站点设置中重新允许通知。';
+      toggleBtn.textContent = '权限已拒绝';
+      toggleBtn.disabled = true;
+    } else if (pushState.sub) {
+      card.classList.add('ok');
+      card.innerHTML = `<b>已开启本机推送</b>（${esc(detectDeviceLabel())}）<br>推送经 APNs / FCM 直达系统，手机不挂 VPN 也能收到提醒。`;
+      toggleBtn.textContent = '关闭本机推送';
+      toggleBtn.disabled = false;
+    } else {
+      card.innerHTML = `<b>本机尚未开启推送</b><br>点击下方「开启本机推送」授权后，Agent 回复完成或卡住需确认时会弹出系统通知。`;
+      toggleBtn.textContent = '开启本机推送';
+      toggleBtn.disabled = false;
+    }
+
+    if (testBtn) testBtn.disabled = pushState.subscriptions.length === 0 && !pushState.sub;
+
+    $$('#pushModeGrid .push-mode-opt').forEach(el => {
+      el.classList.toggle('on', el.dataset.mode === (pushState.config.mode || 'all'));
+    });
+    const fbChk = $('#pushLarkFallbackChk');
+    if (fbChk) fbChk.checked = !!pushState.config.lark_fallback;
+
+    const cntEl = $('#pushSubCnt');
+    if (cntEl) cntEl.textContent = String(pushState.subscriptions.length);
+    const listEl = $('#pushSubList');
+    if (listEl) {
+      if (!pushState.subscriptions.length) {
+        listEl.innerHTML = '<div style="font-size:12px;color:var(--ink3);padding:6px 2px">暂无已订阅设备</div>';
+      } else {
+        listEl.innerHTML = pushState.subscriptions.map(s => `
+          <div class="push-sub-row">
+            <div class="push-sub-meta">
+              <div class="push-sub-name">${esc(s.device || 'Device')}</div>
+              <div class="push-sub-host">${esc(s.endpoint_host || '')}</div>
+            </div>
+            <button class="btn-ghost" data-del-sub="${esc(s.id)}" style="height:26px;padding:0 8px;font-size:11.5px">移除</button>
+          </div>
+        `).join('');
+        listEl.querySelectorAll('[data-del-sub]').forEach(b => {
+          b.onclick = async () => {
+            await api('api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ id: b.dataset.delSub }) });
+            toast('已移除设备订阅');
+            await refreshPushStatus();
+          };
+        });
+      }
+    }
+  }
+
+  async function enablePushOnThisDevice() {
+    if (!pushState.reg) {
+      pushState.reg = await navigator.serviceWorker.register('sw.js');
+      await navigator.serviceWorker.ready;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      toast('未授予通知权限', true);
+      await refreshPushStatus();
+      return;
+    }
+    if (!pushState.vapidKey) await refreshPushStatus();
+    if (!pushState.vapidKey) {
+      toast('获取 VAPID 公钥失败', true);
+      return;
+    }
+    let sub = await pushState.reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await pushState.reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(pushState.vapidKey),
+      });
+    }
+    const subJson = sub.toJSON ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
+    const res = await api('api/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({ subscription: subJson, device: detectDeviceLabel() }),
+    });
+    if (res && res.ok) {
+      pushState.sub = sub;
+      toast('已开启本机推送通知');
+      await refreshPushStatus();
+    } else {
+      toast('订阅保存失败: ' + (res?.error || 'unknown'), true);
+    }
+  }
+
+  async function disablePushOnThisDevice() {
+    if (pushState.sub) {
+      const ep = pushState.sub.endpoint;
+      try { await pushState.sub.unsubscribe(); } catch (_) {}
+      await api('api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ endpoint: ep }) }).catch(() => {});
+      pushState.sub = null;
+      toast('已关闭本机推送');
+      await refreshPushStatus();
+    }
+  }
+
+  function sendPushHeartbeat() {
+    api('api/push/heartbeat', {
+      method: 'POST',
+      body: JSON.stringify({
+        visible: document.visibilityState === 'visible',
+        conv_id: state.selectedId || '',
+      }),
+    }).catch(() => {});
+  }
+
+  async function initWebPush() {
+    const pushBtn = $('#pushBtn');
+    const modal = $('#pushModal');
+    const closeFn = () => modal && modal.classList.remove('open');
+    if (pushBtn) {
+      pushBtn.onclick = async () => {
+        if (modal) modal.classList.add('open');
+        await refreshPushStatus();
+      };
+    }
+    const c1 = $('#closePushModalBtn');
+    const c2 = $('#closePushFootBtn');
+    if (c1) c1.onclick = closeFn;
+    if (c2) c2.onclick = closeFn;
+    if (modal) modal.addEventListener('click', e => { if (e.target === modal) closeFn(); });
+
+    const toggleBtn = $('#pushToggleSubBtn');
+    if (toggleBtn) {
+      toggleBtn.onclick = async () => {
+        toggleBtn.disabled = true;
+        try {
+          if (pushState.sub) await disablePushOnThisDevice();
+          else await enablePushOnThisDevice();
+        } catch (err) {
+          toast('操作失败: ' + (err?.message || err), true);
+          await refreshPushStatus();
+        }
+      };
+    }
+
+    const testBtn = $('#pushTestBtn');
+    if (testBtn) {
+      testBtn.onclick = async () => {
+        testBtn.disabled = true;
+        try {
+          const res = await api('api/push/test', {
+            method: 'POST',
+            body: JSON.stringify({}),
+          });
+          if (res && res.ok) {
+            toast(`已发送测试通知 (${res.sent}/${res.total} 设备成功)`);
+          } else {
+            const detail = (res?.results?.[0]?.error) || res?.error || '发送失败';
+            toast('测试推送失败: ' + detail, true);
+          }
+        } catch (err) {
+          toast('测试推送失败: ' + (err?.message || err), true);
+        } finally {
+          testBtn.disabled = false;
+          await refreshPushStatus();
+        }
+      };
+    }
+
+    $$('#pushModeGrid .push-mode-opt').forEach(el => {
+      el.onclick = async () => {
+        const mode = el.dataset.mode;
+        const res = await api('api/push/config', { method: 'POST', body: JSON.stringify({ mode }) });
+        if (res && res.ok) {
+          pushState.config = res.config;
+          renderPushModal();
+          toast('已更新推送范围');
+        }
+      };
+    });
+
+    const fbChk = $('#pushLarkFallbackChk');
+    if (fbChk) {
+      fbChk.onchange = async () => {
+        const res = await api('api/push/config', { method: 'POST', body: JSON.stringify({ lark_fallback: !!fbChk.checked }) });
+        if (res && res.ok) {
+          pushState.config = res.config;
+          toast(fbChk.checked ? '已开启飞书兜底' : '已关闭飞书兜底');
+        }
+      };
+    }
+
+    if ('serviceWorker' in navigator) {
+      try {
+        pushState.reg = await navigator.serviceWorker.register('sw.js');
+        navigator.serviceWorker.addEventListener('message', (ev) => {
+          const d = ev.data || {};
+          if (d.type === 'OPEN_CONV' && d.conv_id) {
+            selectSession(d.conv_id, 'chat');
+          }
+        });
+      } catch (_) {}
+    }
+
+    await refreshPushStatus();
+    document.addEventListener('visibilitychange', sendPushHeartbeat);
+    setInterval(() => {
+      if (document.visibilityState === 'visible') sendPushHeartbeat();
+    }, 15000);
+    sendPushHeartbeat();
   }
 
   init();

@@ -46,6 +46,160 @@ if str(_THIS_DIR.parent) not in sys.path:
 
 from agy_hub import hub as _hub  # noqa: E402
 from agy_hub import statusline as _statusline  # noqa: E402
+from agy_hub import webpush as _webpush  # noqa: E402
+
+_WEBPUSH_STORE = _webpush.WebPushStore(_hub.HUB_DATA_DIR / "webpush.json")
+_PUSH_VISIBILITY_LOCK = threading.Lock()
+_PUSH_CLIENT_VISIBLE: Dict[str, Any] = {"ts": 0.0, "visible": False, "conv_id": ""}
+_PUSH_COOLDOWN_LOCK = threading.Lock()
+_PUSH_LAST_SENT: Dict[str, float] = {}
+
+_PWA_MANIFEST = {
+    "name": "AGY Hub",
+    "short_name": "AGY Hub",
+    "description": "Multi-engine AI Agent Workspace",
+    "start_url": "./",
+    "scope": "./",
+    "display": "standalone",
+    "background_color": "#ffffff",
+    "theme_color": "#3b5bdb",
+    "icons": [
+        {"src": "vendor/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+        {"src": "vendor/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+        {"src": "vendor/apple-touch-icon.png", "sizes": "180x180", "type": "image/png"},
+    ],
+}
+
+_PWA_SW_JS = r"""/* AGY Hub Service Worker — Web Push & Deep-Link Notification Click */
+self.addEventListener('install', (event) => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    if (event.data) data = event.data.json();
+  } catch (e) {
+    try { data = { title: 'AGY Hub', body: event.data ? event.data.text() : '' }; } catch (_) {}
+  }
+  const title = data.title || 'AGY Hub';
+  const options = {
+    body: data.body || '有新的对话动态',
+    icon: 'vendor/icon-192.png',
+    badge: 'vendor/icon-192.png',
+    tag: data.tag || 'agy-hub',
+    renotify: true,
+    data: {
+      url: data.url || './',
+      conv_id: data.conv_id || '',
+    },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const payload = (event.notification && event.notification.data) || {};
+  const convId = payload.conv_id || '';
+  const targetUrl = new URL(payload.url || (convId ? ('./#' + convId + '/chat') : './'), self.registration.scope).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url && client.url.startsWith(self.registration.scope)) {
+          if (convId) {
+            try { client.postMessage({ type: 'OPEN_CONV', conv_id: convId, url: targetUrl }); } catch (_) {}
+          }
+          if ('focus' in client) return client.focus();
+        }
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
+    })
+  );
+});
+"""
+
+
+def _send_lark_fallback_notice(title: str, body: str) -> None:
+    """Best-effort fallback via lark-cli --as bot when Web Push is unavailable."""
+    try:
+        st = subprocess.check_output(["lark-cli", "auth", "status"], stderr=subprocess.DEVNULL, text=True, timeout=6)
+        oid = (json.loads(st).get("identities") or {}).get("user", {}).get("openId", "")
+        if not oid:
+            return
+        text = f"🔔 {title}\n{body}" if body else f"🔔 {title}"
+        subprocess.run(
+            ["lark-cli", "im", "+messages-send", "--as", "bot", "--user-id", oid, "--text", text],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except Exception:
+        pass
+
+
+def _is_client_watching_conv(conv_id: str) -> bool:
+    if not conv_id:
+        return False
+    with _PUSH_VISIBILITY_LOCK:
+        st = dict(_PUSH_CLIENT_VISIBLE)
+    if not st.get("visible"):
+        return False
+    if (time.time() - float(st.get("ts") or 0.0)) > 25.0:
+        return False
+    return str(st.get("conv_id") or "") == conv_id
+
+
+def _dispatch_push_event(
+    *,
+    kind: str,  # "reply" | "attention" | "manual"
+    title: str,
+    body: str,
+    conv_id: str = "",
+    pinned: bool = False,
+    tag: str = "",
+    url: str = "",
+    force: bool = False,
+) -> None:
+    """Apply mode/visibility/cooldown rules and deliver Web Push asynchronously."""
+    cfg = _WEBPUSH_STORE.get_config()
+    mode = str(cfg.get("mode") or "all")
+    if not force:
+        if mode == "off":
+            return
+        if mode == "attention_only" and kind != "attention":
+            return
+        if mode == "pinned_and_attention" and kind != "attention" and not pinned:
+            return
+        if kind == "reply" and _is_client_watching_conv(conv_id):
+            return
+        cool_key = f"{kind}:{conv_id or tag}"
+        now = time.time()
+        with _PUSH_COOLDOWN_LOCK:
+            last = _PUSH_LAST_SENT.get(cool_key, 0.0)
+            if now - last < 8.0:
+                return
+            _PUSH_LAST_SENT[cool_key] = now
+
+    target_url = url or (f"./#{conv_id}/chat" if conv_id else "./")
+    notif_tag = tag or (f"agy-{kind}-{conv_id[:8]}" if conv_id else f"agy-{kind}")
+    lark_fb = bool(cfg.get("lark_fallback"))
+
+    def _worker() -> None:
+        res = _WEBPUSH_STORE.broadcast(
+            title=title,
+            body=body,
+            url=target_url,
+            tag=notif_tag,
+            conv_id=conv_id,
+        )
+        if not res.get("ok") and lark_fb:
+            _send_lark_fallback_notice(title, body)
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 WEB_UI_PATH = _THIS_DIR / "web_ui.html"
 WEB_VENDOR_DIR = _THIS_DIR / "web_vendor"
@@ -1966,8 +2120,11 @@ def _update_session_attention(
 
 
 def _attention_watchdog_loop(tmux_session: str) -> None:
-    """Zero-token background watchdog scanning live tmux sessions every 12s for prompts/errors/stalls."""
+    """Zero-token background watchdog scanning live tmux sessions every 12s for prompts/errors/stalls and push triggers."""
     time.sleep(2.5)
+    was_working: Dict[str, bool] = {}
+    last_notified_msg: Dict[str, str] = {}
+    initialized = False
     while True:
         try:
             convs = _hub.load_conversations(tmux_session)
@@ -1979,6 +2136,9 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                 live_ids.add(c.conv_id)
                 awaiting_reply = False
                 last_msg_age = 0.0
+                last_msg_id = ""
+                last_reply_text = ""
+                last_role = ""
                 try:
                     if c.engine == "codex":
                         ms, _, _ = parse_codex_messages(c.conv_id, limit=2)
@@ -1986,9 +2146,10 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                         ms, _, _, _, _ = parse_agy_messages(c.conv_id, limit=2)
                     if ms:
                         lm = ms[-1]
-                        lrole = lm.get("role")
-                        ltxt = str(lm.get("text") or "").strip()
-                        if lrole == "user" or (lrole == "assistant" and not ltxt):
+                        last_role = str(lm.get("role") or "")
+                        last_reply_text = str(lm.get("text") or "").strip()
+                        last_msg_id = str(lm.get("id") or f"{last_role}:{lm.get('ts') or ''}:{len(last_reply_text)}")
+                        if last_role == "user" or (last_role == "assistant" and not last_reply_text):
                             awaiting_reply = True
                         lts = _parse_iso_ts(lm.get("ts"))
                         if lts:
@@ -2000,13 +2161,55 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                     awaiting_reply=awaiting_reply,
                     last_msg_age_secs=last_msg_age,
                 )
-                if _update_session_attention(c.conv_id, pp, act):
+                att_changed = _update_session_attention(c.conv_id, pp, act)
+                if att_changed:
                     changed = True
+                is_now_working = bool(
+                    awaiting_reply or (isinstance(act, dict) and act.get("status") == "working")
+                )
+                if initialized:
+                    if att_changed:
+                        cur_att = _get_session_attention(c.conv_id)
+                        if cur_att:
+                            att_kind = str(cur_att.get("kind") or "error")
+                            att_sum = str(cur_att.get("summary") or "需要处理")
+                            prefix = "⚠️ 需要确认" if att_kind == "prompt" else "🔴 异常提醒"
+                            _dispatch_push_event(
+                                kind="attention",
+                                title=f"{prefix} · {c.title or c.conv_id[:8]}",
+                                body=att_sum,
+                                conv_id=c.conv_id,
+                                pinned=bool(c.pinned),
+                            )
+                    if (
+                        was_working.get(c.conv_id)
+                        and not is_now_working
+                        and last_role == "assistant"
+                        and last_reply_text
+                        and last_msg_id != last_notified_msg.get(c.conv_id, "")
+                    ):
+                        last_notified_msg[c.conv_id] = last_msg_id
+                        preview = _hub.sanitize_one_line(last_reply_text)[:120]
+                        _dispatch_push_event(
+                            kind="reply",
+                            title=f"✅ {c.title or c.conv_id[:8]}",
+                            body=preview,
+                            conv_id=c.conv_id,
+                            pinned=bool(c.pinned),
+                        )
+                else:
+                    if last_msg_id:
+                        last_notified_msg[c.conv_id] = last_msg_id
+                was_working[c.conv_id] = is_now_working
+            initialized = True
             with _SESSION_ATTENTION_LOCK:
                 stale = [cid for cid in list(_SESSION_ATTENTION.keys()) if cid not in live_ids]
                 for cid in stale:
                     _SESSION_ATTENTION.pop(cid, None)
                     changed = True
+            for cid in [k for k in list(was_working.keys()) if k not in live_ids]:
+                was_working.pop(cid, None)
+                last_notified_msg.pop(cid, None)
             if changed:
                 _invalidate_sessions_cache()
         except Exception:
@@ -4123,6 +4326,28 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self.send_error(HTTPStatus.NOT_FOUND)
             return
 
+        # PWA manifest & Service Worker (for iOS 16.4+ / Chrome Web Push)
+        if path == "/manifest.webmanifest" or path.endswith("/manifest.webmanifest"):
+            raw = json.dumps(_PWA_MANIFEST, ensure_ascii=False).encode("utf-8")
+            self._send_bytes(raw, "application/manifest+json; charset=utf-8", cache_control="no-cache")
+            return
+
+        if path == "/sw.js" or path.endswith("/sw.js"):
+            self._send_bytes(
+                _PWA_SW_JS.encode("utf-8"),
+                "application/javascript; charset=utf-8",
+                cache_control="no-cache, no-store, must-revalidate",
+            )
+            return
+
+        if path == "/api/push/status":
+            try:
+                st = _WEBPUSH_STORE.get_status()
+                self._send_json({"ok": True, **st})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=500)
+            return
+
         # Root favicon / apple-touch-icon shortcuts
         if path in ("/favicon.svg", "/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
             fname = "favicon.svg" if path.endswith(".svg") else "apple-touch-icon.png"
@@ -4413,6 +4638,76 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         server: AgyHubWebServer = self.server  # type: ignore[assignment]
+
+        if path == "/api/push/subscribe":
+            body = self._read_json_body()
+            sub = body.get("subscription") if isinstance(body.get("subscription"), dict) else body
+            device = str(body.get("device") or self.headers.get("User-Agent") or "")[:80]
+            try:
+                res = _WEBPUSH_STORE.upsert_subscription(sub, device=device)
+                self._send_json({"ok": True, **res, **_WEBPUSH_STORE.get_status()})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/push/unsubscribe":
+            body = self._read_json_body()
+            ep = str(body.get("endpoint") or "").strip()
+            sid = str(body.get("id") or "").strip()
+            removed = _WEBPUSH_STORE.remove_subscription(endpoint=ep, sub_id=sid)
+            self._send_json({"ok": True, "removed": removed, **_WEBPUSH_STORE.get_status()})
+            return
+
+        if path == "/api/push/config":
+            body = self._read_json_body()
+            mode = body.get("mode") if isinstance(body.get("mode"), str) else None
+            lark_fb = body.get("lark_fallback") if isinstance(body.get("lark_fallback"), bool) else None
+            cfg = _WEBPUSH_STORE.update_config(mode=mode, lark_fallback=lark_fb)
+            self._send_json({"ok": True, "config": cfg})
+            return
+
+        if path == "/api/push/heartbeat":
+            body = self._read_json_body()
+            with _PUSH_VISIBILITY_LOCK:
+                _PUSH_CLIENT_VISIBLE["ts"] = time.time()
+                _PUSH_CLIENT_VISIBLE["visible"] = bool(body.get("visible"))
+                _PUSH_CLIENT_VISIBLE["conv_id"] = str(body.get("conv_id") or "")
+            self._send_json({"ok": True})
+            return
+
+        if path == "/api/push/test":
+            body = self._read_json_body()
+            target_ep = str(body.get("endpoint") or "").strip()
+            title = str(body.get("title") or "AGY Hub 测试通知").strip()
+            msg = str(body.get("body") or "手机系统级推送通道已打通！点击可直达 AGY Hub。").strip()
+            res = _WEBPUSH_STORE.broadcast(
+                title=title,
+                body=msg,
+                url="./",
+                tag="agy-hub-test",
+                target_endpoint=target_ep,
+            )
+            self._send_json(res, status=200 if res.get("ok") else 400)
+            return
+
+        if path == "/api/push/send":
+            body = self._read_json_body()
+            title = str(body.get("title") or "AGY Hub").strip()
+            msg = str(body.get("body") or "").strip()
+            conv_id = str(body.get("conv_id") or "").strip()
+            tag = str(body.get("tag") or "agy-hub-manual").strip()
+            url = str(body.get("url") or (f"./#{conv_id}/chat" if conv_id else "./")).strip()
+            res = _WEBPUSH_STORE.broadcast(
+                title=title,
+                body=msg,
+                url=url,
+                tag=tag,
+                conv_id=conv_id,
+            )
+            if not res.get("ok") and body.get("lark_fallback"):
+                _send_lark_fallback_notice(title, msg)
+            self._send_json(res, status=200 if res.get("ok") else 400)
+            return
 
         if path == "/api/upload":
             body = self._read_json_body(max_bytes=int(MAX_UPLOAD_BYTES * 1.45))

@@ -3927,7 +3927,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     renderLightboxItem();
   }
   function openLightbox(src, cap, clickedImg) {
-    const scope = (clickedImg && clickedImg.closest('.msg')) || $('#chatInner');
+    const scope = (clickedImg && (clickedImg.closest('.msg') || clickedImg.closest('#attachBar'))) || $('#chatInner');
     const allImgs = [...scope.querySelectorAll('img[data-lightbox]')];
     lbState.items = allImgs.map(el => ({
       src: el.getAttribute('src') || '',
@@ -4865,7 +4865,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       const ringSvg = (r, circ) => `<svg class="att-ring" viewBox="0 0 32 32"><circle class="att-ring-bg" cx="16" cy="16" r="${r}"/><circle class="att-ring-fg" cx="16" cy="16" r="${r}" stroke-dasharray="${circ}" stroke-dashoffset="${(circ * (1 - pct / 100)).toFixed(2)}"/></svg>`;
       if (a.is_image && a.previewUrl) {
         const ringHtml = a.uploading ? `<div class="att-ring-overlay">${ringSvg(12, 75.4)}</div>` : '';
-        return `<div class="att-item img${upCls}"${uidAttr} title="${esc(a.name)}"><img src="${esc(a.previewUrl)}" alt="${esc(a.name)}">${ringHtml}<button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
+        return `<div class="att-item img${upCls}"${uidAttr} title="${esc(a.name)} (点击查看大图)"><img src="${esc(a.previewUrl)}" alt="${esc(a.name)}" data-lightbox="1" data-cap="${esc(a.name)}" style="cursor:zoom-in">${ringHtml}<button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
       }
       const fileRing = a.uploading ? ringSvg(12, 75.4) : '';
       return `<div class="att-item file${upCls}"${uidAttr} title="${esc(a.name)}">${fileRing}<span class="att-fname">${esc(a.name)}</span><button type="button" class="att-rm" data-rm="${idx}" title="移除">×</button></div>`;
@@ -4905,13 +4905,20 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       return;
     }
     const rm = e.target.closest('[data-rm]');
-    if (!rm) return;
-    const idx = Number(rm.dataset.rm);
-    const removed = state.attachments.splice(idx, 1)[0];
-    if (removed && removed.blobUrl) {
-      try { URL.revokeObjectURL(removed.blobUrl); } catch {}
+    if (rm) {
+      const idx = Number(rm.dataset.rm);
+      const removed = state.attachments.splice(idx, 1)[0];
+      if (removed && removed.blobUrl) {
+        try { URL.revokeObjectURL(removed.blobUrl); } catch {}
+      }
+      renderAttachments();
+      return;
     }
-    renderAttachments();
+    const attImg = e.target.closest('.att-item.img img[data-lightbox]');
+    if (attImg) {
+      e.stopPropagation();
+      openLightbox(attImg.getAttribute('src') || '', attImg.dataset.cap || attImg.alt || '', attImg);
+    }
   });
 
   let attUidSeq = 0;

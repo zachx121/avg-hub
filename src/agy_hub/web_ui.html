@@ -417,6 +417,11 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   background: var(--acc); opacity: .9;
   animation: pulse 1.8s infinite;
 }
+.si-bg-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+  border: 1.5px solid var(--acc); background: transparent;
+  display: inline-block; opacity: .88;
+}
 @keyframes attnBreatheWarn {
   0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, .62); opacity: 1; }
   50% { box-shadow: 0 0 0 5px rgba(217, 119, 6, 0); opacity: .7; }
@@ -3040,6 +3045,40 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   if (savedTheme) applyTheme(savedTheme);
   $('#themeBtn').onclick = () => applyTheme(isDark() ? 'light' : 'dark');
 
+  function resolveSessionUiState(s) {
+    if (!s || s.is_resident) return { state: 'idle', summary: '' };
+    const isSel = s.conv_id === state.selectedId;
+    if (isSel && state.pendingPrompt) {
+      return { state: 'prompt', summary: state.pendingPrompt.title || '需要人工输入' };
+    }
+    if (isSel && state.activity && state.activity.busy) {
+      return { state: 'running', summary: state.activity.label || '运行中' };
+    }
+    if (isSel && state.activity && state.activity.error) {
+      return { state: 'error', summary: state.activity.error.message || '异常/报错' };
+    }
+    const st = s.ui_state || 'idle';
+    const sum = s.ui_summary || (s.attention && s.attention.summary) || '';
+    return { state: st, summary: sum };
+  }
+
+  function renderSessionStatusDot(s) {
+    const { state: st, summary } = resolveSessionUiState(s);
+    if (st === 'prompt') {
+      return `<span class="si-attn-dot" title="${esc('需要人工输入: ' + (summary || '等待确认'))}"></span>`;
+    }
+    if (st === 'error') {
+      return `<span class="si-attn-dot err" title="${esc('异常/报错: ' + (summary || '需要处理'))}"></span>`;
+    }
+    if (st === 'running') {
+      return `<span class="si-busy" title="${esc(summary || '运行中')}"></span>`;
+    }
+    if (st === 'waiting_bg') {
+      return `<span class="si-bg-dot" title="${esc(summary || '后台任务运行中')}"></span>`;
+    }
+    return '';
+  }
+
   // --- Toast ---
   let toastTimer = null;
   function toast(msg, isErr = false) {
@@ -3500,20 +3539,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       const active = s.conv_id === state.selectedId ? ' active' : '';
       const picked = s.conv_id === state.pickId ? ' pick-focus' : '';
-      const isTrulyBusy = Boolean(
-        s.claude_busy ||
-        s.status === 'CASCADE_RUN_STATUS_RUNNING' ||
-        (s.conv_id === state.selectedId && state.activity.busy)
-      );
-      const attn = !isTrulyBusy ? s.attention : null;
-      let statusBadgeHtml = '';
-      if (attn) {
-        const isErr = attn.kind !== 'prompt';
-        const tipPrefix = isErr ? '异常/报错: ' : '需要人工输入: ';
-        statusBadgeHtml = `<span class="si-attn-dot${isErr ? ' err' : ''}" title="${esc(tipPrefix + (attn.summary || ''))}"></span>`;
-      } else if (isTrulyBusy) {
-        statusBadgeHtml = '<span class="si-busy" title="运行中"></span>';
-      }
+      const statusBadgeHtml = renderSessionStatusDot(s);
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
           : (s.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>'));
@@ -7712,8 +7738,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const councilList = councilOwnerId
       ? state.sessions.filter(x => x.spawned_by === councilOwnerId).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
       : [];
-    const councilAttnItems = councilList.filter(cs => cs.attention && !(cs.claude_busy || cs.status === 'CASCADE_RUN_STATUS_RUNNING'));
-    const councilHasErr = councilAttnItems.some(cs => cs.attention.kind !== 'prompt');
+    const councilAttnItems = councilList.filter(cs => {
+      const st = resolveSessionUiState(cs).state;
+      return st === 'error' || st === 'prompt';
+    });
+    const councilHasErr = councilAttnItems.some(cs => resolveSessionUiState(cs).state === 'error');
     const councilAttnDot = councilAttnItems.length
       ? `<span class="si-attn-dot${councilHasErr ? ' err' : ''}" title="${councilAttnItems.length} 个子对话${councilHasErr ? '异常/报错' : '需要人工输入'}"></span>`
       : '';
@@ -7728,15 +7757,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
               const isAct = curSess && cs.conv_id === curSess.conv_id;
               const badge = cs.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
                 : (cs.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>');
-              const cBusy = Boolean(cs.claude_busy || cs.status === 'CASCADE_RUN_STATUS_RUNNING');
-              let cStatHtml = '';
-              if (!cBusy && cs.attention) {
-                const isErr = cs.attention.kind !== 'prompt';
-                const tipPrefix = isErr ? '异常/报错: ' : '需要人工输入: ';
-                cStatHtml = `<span class="si-attn-dot${isErr ? ' err' : ''}" title="${esc(tipPrefix + (cs.attention.summary || ''))}"></span>`;
-              } else if (cBusy) {
-                cStatHtml = '<span class="si-busy" title="运行中"></span>';
-              }
+              const cStatHtml = renderSessionStatusDot(cs);
               return `<div class="td-council-card ${isAct ? 'active' : ''}" data-council-id="${esc(cs.conv_id)}">
                 <div class="td-council-top">
                   <span class="td-council-title">${esc(cs.title)}</span>

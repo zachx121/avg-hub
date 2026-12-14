@@ -1933,6 +1933,8 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "inject_socket": inj_sock,
                 "context_pct": ctx_pct,
                 "spawned_by": _hub.get_spawned_by(conv_id),
+                "ui_state": "running" if (is_busy and not is_resident) else "idle",
+                "ui_summary": "运行中" if (is_busy and not is_resident) else "",
             })
 
         _CLAUDE_SESS_CACHE = (time.time(), sessions)
@@ -2446,6 +2448,7 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
     time.sleep(2.5)
     initialized = False
     last_turn_sig: Dict[str, str] = {}
+    last_phase: Dict[str, str] = {}
     while True:
         try:
             convs = _hub.load_conversations(tmux_session)
@@ -2472,6 +2475,10 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                     live_ids.add(c.conv_id)
 
                 turn_state = _inspect_structured_turn_state(c)
+                cur_phase = str(turn_state.get("phase") or "unknown")
+                if last_phase.get(c.conv_id) != cur_phase:
+                    last_phase[c.conv_id] = cur_phase
+                    changed = True
                 act: Dict[str, Any] = {"busy": turn_state["phase"] == "running", "label": ""}
                 cur_att: Optional[Dict[str, Any]] = None
                 if has_tmux:
@@ -2517,6 +2524,9 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
             for cid in list(last_turn_sig.keys()):
                 if cid not in tracked_ids:
                     last_turn_sig.pop(cid, None)
+            for cid in list(last_phase.keys()):
+                if cid not in tracked_ids:
+                    last_phase.pop(cid, None)
             if changed:
                 _invalidate_sessions_cache()
         except Exception:
@@ -2524,11 +2534,36 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
         time.sleep(6.0)
 
 
+def _resolve_ui_state(c: _hub.Conversation, attention: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+    """Single source of truth for session UI indicator: prompt | running | error | waiting_bg | idle."""
+    if c.resident_info:
+        return "idle", ""
+    if attention and attention.get("kind") == "prompt":
+        return "prompt", str(attention.get("summary") or "需要人工输入")
+    if c.status in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING"):
+        return "running", "运行中"
+    if c.tmux_window_id or getattr(c, "is_running", False):
+        ts = _inspect_structured_turn_state(c)
+        phase = str(ts.get("phase") or "")
+        if phase == "running":
+            return "running", "运行中"
+        if attention:
+            return "error", str(attention.get("summary") or "异常/阻塞")
+        if phase == "waiting_bg":
+            return "waiting_bg", "后台任务运行中"
+        return "idle", ""
+    if attention:
+        return "error", str(attention.get("summary") or "异常/阻塞")
+    return "idle", ""
+
+
 def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
     is_resident = bool(c.resident_info)
     live_snip, live_mtime, ctx_pct = _tail_latest_snippet_and_mtime(c)
     summary = live_snip or (_hub.sanitize_one_line(c.summary)[:140] if c.summary else "")
     updated_at = max(_to_epoch(c.last_modified), live_mtime)
+    att = _get_session_attention(c.conv_id)
+    ui_state, ui_summary = _resolve_ui_state(c, att)
     return {
         "conv_id": c.conv_id,
         "short_id": c.conv_id[:8],
@@ -2550,7 +2585,9 @@ def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
         "inject_socket": _resident_inject_socket(c.resident_info) if is_resident else "",
         "context_pct": ctx_pct,
         "spawned_by": _hub.get_spawned_by(c.conv_id),
-        "attention": _get_session_attention(c.conv_id),
+        "attention": att,
+        "ui_state": ui_state,
+        "ui_summary": ui_summary,
     }
 
 

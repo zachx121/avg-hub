@@ -4870,6 +4870,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       { cmd: '/browser', desc: '浏览器检索与网页交互', immediate: false },
       { cmd: '/model', desc: '切换模型（终端交互菜单）', openTerm: true },
       { cmd: '/effort', desc: '切换思考深度（终端交互菜单）', openTerm: true },
+      { cmd: '/rewind', desc: '回退对话到指定节点（终端交互菜单）', openTerm: true },
     ],
     claude: [
       { cmd: '/compact', desc: '压缩当前对话上下文（可附焦点说明）', immediate: false },
@@ -6103,7 +6104,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     // 1. Snapshot for rollback on error, then update UI immediately in the same frame (0ms)
     const savedAtts = state.attachments.slice();
     const savedComments = draftComments;
-    const isTermMenuSlash = /^\/(model|effort)(\s|$)/i.test(msg);
+    const isTermMenuSlash = /^\/(model|effort|rewind)(\s|$)/i.test(msg);
     if (isTermMenuSlash && !s.is_resident) {
       $('#slashMenu').classList.remove('open');
       ta.value = '';

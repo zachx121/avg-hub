@@ -199,8 +199,10 @@ _CLAUDE_SESS_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
 _CLAUDE_SESS_CACHE_LOCK = threading.Lock()
 _CLAUDE_FG_BUSY_CACHE: Dict[str, Tuple[float, bool]] = {}
 _CLAUDE_FG_BUSY_LOCK = threading.Lock()
-_AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
+_AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, Optional[int], List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _AGY_MSG_CACHE_LOCK = threading.Lock()
+_AGY_DB_MAXSTEP_CACHE: Dict[str, Tuple[Tuple[int, int, int, int], Optional[int]]] = {}
+_AGY_DB_MAXSTEP_LOCK = threading.Lock()
 _CLAUDE_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _CLAUDE_MSG_CACHE_LOCK = threading.Lock()
 _SNIPPET_CACHE: Dict[str, Tuple[int, int, str, Optional[float], float]] = {}
@@ -655,6 +657,47 @@ def _summarize_tool_call(tc: Any) -> Dict[str, str]:
     return {"name": name, "summary": summary}
 
 
+def _get_agy_db_max_step_idx(conv_id: str) -> Optional[int]:
+    """Read MAX(idx) from AGY's live SQLite conversation DB to align with /rewind truncations."""
+    db_path = _hub.APP_DATA_DIR / "conversations" / f"{conv_id}.db"
+    if not db_path.is_file():
+        return None
+    try:
+        st = db_path.stat()
+        wal_path = db_path.with_name(db_path.name + "-wal")
+        if wal_path.is_file():
+            wst = wal_path.stat()
+            sig = (st.st_mtime_ns, st.st_size, wst.st_mtime_ns, wst.st_size)
+        else:
+            sig = (st.st_mtime_ns, st.st_size, 0, 0)
+    except OSError:
+        return None
+    with _AGY_DB_MAXSTEP_LOCK:
+        cached = _AGY_DB_MAXSTEP_CACHE.get(conv_id)
+        if cached and cached[0] == sig:
+            return cached[1]
+    max_idx: Optional[int] = None
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+        row = conn.execute("SELECT MAX(idx) FROM steps").fetchone()
+        if row and row[0] is not None:
+            max_idx = int(row[0])
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    with _AGY_DB_MAXSTEP_LOCK:
+        if len(_AGY_DB_MAXSTEP_CACHE) > 64:
+            _AGY_DB_MAXSTEP_CACHE.clear()
+        _AGY_DB_MAXSTEP_CACHE[conv_id] = (sig, max_idx)
+    return max_idx
+
+
 def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]:
     logs_dir = _hub.APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs"
     full_path = logs_dir / "transcript_full.jsonl"
@@ -663,22 +706,22 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
     if not transcript.is_file():
         return [], 0, None, [], 0.0
 
+    max_step_idx = _get_agy_db_max_step_idx(conv_id)
     try:
         st = transcript.stat()
         cache_key = str(transcript)
         with _AGY_MSG_CACHE_LOCK:
             cached = _AGY_MSG_CACHE.get(cache_key)
-            if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == limit:
-                return cached[3], cached[4], cached[5], cached[6], cached[7]
+            if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == limit and cached[3] == max_step_idx:
+                return cached[4], cached[5], cached[6], cached[7], cached[8]
         raw_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return [], 0, None, [], 0.0
 
-    messages: List[Dict[str, Any]] = []
-    latest_ctx: Optional[Dict[str, Any]] = None
-    latest_steps: List[Dict[str, str]] = []
-    latest_steps_ts: float = 0.0
-    # Merge consecutive assistant thinking/tool steps before final response or keep distinct turns cleanly
+    # Pre-filter & deduplicate by step_index so /rewind truncations and subsequent
+    # rewritten branches in append-only transcript.jsonl match the live SQLite trajectory.
+    parsed_objs: List[Tuple[int, Dict[str, Any]]] = []
+    last_sidx = -1
     for idx, line in enumerate(raw_lines):
         line = line.strip()
         if not line:
@@ -689,6 +732,28 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
             continue
         if not isinstance(obj, dict):
             continue
+        raw_sidx = obj.get("step_index")
+        sidx = int(raw_sidx) if isinstance(raw_sidx, int) else None
+        if sidx is not None:
+            if sidx <= last_sidx:
+                # Rewound and continued from an earlier step_index: drop superseded branch tail
+                while parsed_objs and isinstance(parsed_objs[-1][1].get("step_index"), int) and int(parsed_objs[-1][1]["step_index"]) >= sidx:
+                    parsed_objs.pop()
+            last_sidx = sidx
+        parsed_objs.append((idx, obj))
+    if max_step_idx is not None:
+        parsed_objs = [
+            (idx, obj)
+            for idx, obj in parsed_objs
+            if not (isinstance(obj.get("step_index"), int) and int(obj["step_index"]) > max_step_idx)
+        ]
+
+    messages: List[Dict[str, Any]] = []
+    latest_ctx: Optional[Dict[str, Any]] = None
+    latest_steps: List[Dict[str, str]] = []
+    latest_steps_ts: float = 0.0
+    # Merge consecutive assistant thinking/tool steps before final response or keep distinct turns cleanly
+    for idx, obj in parsed_objs:
 
         stype = str(obj.get("type") or "").upper()
         ts = str(obj.get("created_at") or obj.get("timestamp") or "")
@@ -801,7 +866,7 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
     with _AGY_MSG_CACHE_LOCK:
         if len(_AGY_MSG_CACHE) > 32:
             _AGY_MSG_CACHE.clear()
-        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, messages, total, latest_ctx, latest_steps, latest_steps_ts)
+        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, max_step_idx, messages, total, latest_ctx, latest_steps, latest_steps_ts)
     return messages, total, latest_ctx, latest_steps, latest_steps_ts
 
 

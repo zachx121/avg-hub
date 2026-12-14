@@ -1190,7 +1190,8 @@ mark.comment-hl:hover {
 .pane-err-card.show { display: flex; }
 .pane-err-top { display: flex; align-items: flex-start; gap: 7px; font-weight: 550; word-break: break-word; }
 .pane-err-detail { font-family: var(--mono); font-size: 11px; color: var(--ink3); padding-left: 20px; word-break: break-all; }
-.pane-err-acts { display: flex; align-items: center; gap: 6px; padding-left: 20px; margin-top: 2px; }
+.pane-err-acts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-left: 20px; margin-top: 2px; }
+.pane-err-hint { font-size: 11.5px; color: var(--ink3); font-weight: 400; }
 .pane-err-btn {
   height: 24px; padding: 0 9px; border-radius: 6px;
   border: 1px solid var(--line); background: var(--surface);
@@ -3586,12 +3587,10 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
             ${paneErr.detail ? `<div class="pane-err-detail">${esc(paneErr.detail)}</div>` : ''}
             <div class="pane-err-acts">
               <button type="button" class="pane-err-btn primary" id="paneErrRetryBtn">发「继续」重试</button>
-              <button type="button" class="pane-err-btn" id="paneErrTermBtn">查看终端</button>
+              <span class="pane-err-hint">右上角更多菜单（⋮）中可切换到原始终端查看</span>
             </div>`;
           const rBtn = $('#paneErrRetryBtn');
           if (rBtn) rBtn.onclick = () => sendQuickMessage('继续');
-          const tBtn = $('#paneErrTermBtn');
-          if (tBtn) tBtn.onclick = () => setMode('term');
         }
         errCard.classList.add('show');
       } else {

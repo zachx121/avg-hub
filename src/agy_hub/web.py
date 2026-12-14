@@ -2108,7 +2108,7 @@ def _inspect_pane_state(
     footer_text = "\n".join(tail[-5:])
 
     has_modal_footer = bool(re.search(
-        r"enter\s+to\s+(?:select|confirm|submit)|↑/↓\s*(?:to\s*)?(?:navigate|move|select)|use\s+arrow\s+keys|esc\s+to\s+cancel|tab\s+to\s+toggle|\[y/n\]|\(y/n\)",
+        r"enter\s+(?:to\s+)?(?:select|confirm|submit)|↑/↓\s*(?:to\s*)?(?:navigate|move|select)|use\s+arrow\s+keys|esc\s+to\s+cancel|tab\s+to\s+toggle|\[y/n\]|\(y/n\)",
         footer_text,
         re.I,
     ))
@@ -2130,6 +2130,36 @@ def _inspect_pane_state(
                     is_other = low_lbl.startswith("other") or "自定义" in lbl or "其他" in lbl
                     options.append({"index": num, "label": lbl, "is_other": is_other})
                     expected_num += 1
+
+        # Unnumbered arrow-navigated menus (e.g. AGY workspace trust prompt:
+        # `> Yes, I trust this folder` / `No, exit` + `↑/↓ Navigate · enter Confirm`)
+        if len(options) < 2 and has_modal_footer:
+            footer_idx = -1
+            for idx in range(len(tail) - 1, max(-1, len(tail) - 6), -1):
+                if re.search(r"↑/↓\s*(?:to\s*)?(?:navigate|move|select)|enter\s+(?:to\s+)?(?:select|confirm|submit)", tail[idx], re.I):
+                    footer_idx = idx
+                    break
+            if footer_idx > 0:
+                cursor_idx = -1
+                for idx in range(footer_idx - 1, max(-1, footer_idx - 8), -1):
+                    if re.match(r"^\s*[>›❯]\s+\S", tail[idx]):
+                        cursor_idx = idx
+                        break
+                if cursor_idx >= 0:
+                    unnum: List[Dict[str, Any]] = []
+                    for offset, idx in enumerate(range(cursor_idx, footer_idx)):
+                        lbl = re.sub(r"^\s*[>›❯]\s*", "", tail[idx]).strip()
+                        if not lbl or set(lbl) <= set("─━═-_=·•│ "):
+                            continue
+                        unnum.append({
+                            "index": offset + 1,
+                            "label": lbl,
+                            "key": f"arrow:{offset}",
+                            "is_other": False,
+                        })
+                    if len(unnum) >= 2:
+                        first_opt_idx = cursor_idx
+                        options = unnum
 
         if len(options) >= 2:
             title_lines: List[str] = []
@@ -2244,11 +2274,19 @@ def _reply_interactive_prompt(win_id: str, option_index: Optional[int], custom_t
     if not win_id:
         return False, {"ok": False, "error": "no_active_terminal"}
     try:
-        if raw_key in ("y", "n", "Escape"):
+        if raw_key in ("y", "n", "Escape", "Enter"):
             subprocess.run(["tmux", "send-keys", "-t", win_id, raw_key], stderr=subprocess.DEVNULL, timeout=2.0)
             if raw_key in ("y", "n"):
                 time.sleep(0.08)
                 subprocess.run(["tmux", "send-keys", "-t", win_id, "Enter"], stderr=subprocess.DEVNULL, timeout=2.0)
+            return True, {"ok": True}
+
+        if raw_key.startswith("arrow:") and raw_key[6:].isdigit():
+            steps = min(10, int(raw_key[6:]))
+            for _ in range(steps):
+                subprocess.run(["tmux", "send-keys", "-t", win_id, "Down"], stderr=subprocess.DEVNULL, timeout=2.0)
+                time.sleep(0.06)
+            subprocess.run(["tmux", "send-keys", "-t", win_id, "Enter"], stderr=subprocess.DEVNULL, timeout=2.0)
             return True, {"ok": True}
 
         if option_index is not None and option_index >= 1:

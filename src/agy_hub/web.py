@@ -2514,11 +2514,10 @@ def _inspect_pane_state(
         return bool(s) and set(s) <= set("─━═-_=·•│ ")
 
     # Detect normal active input prompt bar (`>` / `›` / `❯`, or `> <draft>` sandwiched between horizontal dividers).
-    # Real interactive choice/approval modals replace the input box; an active input box (even with a slash completion
-    # footer or numbered prose above it) must NEVER trigger a modal prompt card.
+    # Search up to bottom 12 non-empty lines so AGY's background-task footer rows don't push `>` out of window.
     prompt_idx = -1
     has_active_input_bar = False
-    for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 6), -1):
+    for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 12), -1):
         s_ln = non_empty[i].strip()
         if s_ln in (">", "›", "❯"):
             prompt_idx = i
@@ -2531,6 +2530,15 @@ def _inspect_pane_state(
                 prompt_idx = i
                 has_active_input_bar = True
                 break
+
+    # Detect active AGY background tasks footer (e.g. `● [04:40:26] uv run ... running`)
+    # or in-flight tool line (`○ Running (...)`). When background tasks are running, an idle `>`
+    # waiting for async completion is normal and must NOT trigger Layer 4b stall errors.
+    tail_joined = "\n".join(non_empty[-12:])
+    has_bg_running = bool(
+        re.search(r"^\s*[●•]\s+\[\d{2}:\d{2}:\d{2}\].*(?:running|run\s*\n\s*ning)", tail_joined, re.M | re.I)
+        or re.search(r"^\s*[○●]\s+Running\s*\(", tail_joined, re.M)
+    )
 
     # Layer 3: Interactive choice / permission approval menus
     tail = non_empty[-16:]
@@ -2706,9 +2714,9 @@ def _inspect_pane_state(
             }
 
         # 4b. Proof-by-contradiction fallback:
-        # Last turn has no assistant reply text yet, CLI is idle (not busy, no approval prompt),
-        # and either it returned to an idle `>` prompt or >4s elapsed since the last transcript event.
-        if awaiting_reply and (prompt_idx >= 0 or last_msg_age_secs >= 4.0):
+        # Last turn has no assistant reply text yet, CLI is idle (not busy, no approval prompt,
+        # no background tasks running), and either it returned to an idle `>` prompt or >4s elapsed.
+        if awaiting_reply and not has_bg_running and (prompt_idx >= 0 or last_msg_age_secs >= 4.0):
             # Exclude lines that are purely normal tool/thought lines if nothing else abnormal appeared
             visible_tail = [
                 ln for ln in raw_block[-6:]

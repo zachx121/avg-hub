@@ -1873,20 +1873,28 @@ mark.comment-hl:hover {
 #pushBtn { position: relative; }
 #pushBtn .push-dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: none; box-shadow: 0 0 0 1.5px var(--rail); }
 #pushBtn.subscribed .push-dot { display: block; }
-.push-status-card { padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--rail); font-size: 12.5px; line-height: 1.5; color: var(--ink2); margin-bottom: 12px; }
-.push-status-card b { color: var(--ink); }
-.push-status-card.ok { border-color: rgba(22, 163, 74, .32); background: rgba(22, 163, 74, .06); }
-.push-status-card.warn { border-color: rgba(217, 119, 6, .35); background: rgba(217, 119, 6, .07); }
-.push-actions-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line2); background: var(--surface); }
-.push-toggle-label { display: flex; align-items: center; gap: 9px; font-size: 13.5px; font-weight: 600; color: var(--ink); cursor: pointer; user-select: none; }
-.push-toggle-label input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--acc); cursor: pointer; }
-.push-toggle-label.disabled { opacity: .55; cursor: not-allowed; }
-.push-sub-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; margin-top: 6px; }
-.push-sub-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--rail); font-size: 12px; }
-.push-sub-meta { min-width: 0; flex: 1; }
-.push-sub-name { color: var(--ink); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.push-sub-host { color: var(--ink3); font-size: 11px; }
-.push-check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink2); cursor: pointer; margin: 8px 0; user-select: none; }
+.push-sec-hd { font-size: 11.5px; font-weight: 600; color: var(--ink3); letter-spacing: .02em; margin: 14px 0 6px 2px; display: flex; align-items: center; justify-content: space-between; }
+.push-sec-hd:first-of-type { margin-top: 2px; }
+.push-card { border-radius: 11px; border: 1px solid var(--line2); background: var(--rail); overflow: hidden; }
+.push-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 13px; background: var(--surface); }
+.push-row + .push-row { border-top: 1px solid var(--line); }
+.push-row.clickable { cursor: pointer; user-select: none; }
+.push-row.disabled { opacity: .55; cursor: not-allowed; }
+.push-row-info { min-width: 0; flex: 1; }
+.push-row-title { font-size: 13.5px; font-weight: 500; color: var(--ink); line-height: 1.35; }
+.push-row-sub { font-size: 11.5px; color: var(--ink3); line-height: 1.4; margin-top: 2px; word-break: break-word; }
+.push-row-sub.ok { color: var(--ok); }
+.push-row-sub.warn { color: var(--warn); }
+.push-row-sub.err { color: var(--err); }
+.push-switch { position: relative; display: inline-flex; align-items: center; width: 42px; height: 24px; flex-shrink: 0; cursor: pointer; }
+.push-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.push-switch-track { width: 42px; height: 24px; border-radius: 999px; background: var(--line2); transition: background .18s ease; position: relative; }
+.push-switch-track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.22); transition: transform .18s cubic-bezier(.4,0,.2,1); }
+.push-switch input:checked + .push-switch-track { background: var(--acc); }
+.push-switch input:checked + .push-switch-track::after { transform: translateX(18px); }
+.push-switch input:disabled + .push-switch-track { opacity: .5; cursor: not-allowed; }
+.push-sub-list { max-height: 160px; overflow-y: auto; }
+.push-empty-row { padding: 11px 13px; font-size: 12px; color: var(--ink3); background: var(--surface); }
 
 /* Right Background Tasks / Subagents Drawer (collapsed by default) */
 .tasks-drawer {
@@ -2814,28 +2822,55 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
 <div class="modal-bg" id="pushModal">
   <div class="modal" style="max-width:440px">
-    <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-      <div class="modal-title" style="margin:0">推送通知 (PWA Web Push)</div>
+    <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
+      <div class="modal-title" style="margin:0">推送通知</div>
       <button class="icon-btn" id="closePushModalBtn" title="关闭"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
-    <div class="push-status-card" id="pushStatusCard">正在检测本机推送能力…</div>
-    <div class="push-actions-row">
-      <label class="push-toggle-label" id="pushToggleWrap">
-        <input type="checkbox" id="pushToggleChk">
-        <span id="pushToggleTxt">开启本机推送</span>
+
+    <div class="push-sec-hd"><span>本机设备</span><span id="pushDeviceBadge" style="font-weight:500"></span></div>
+    <div class="push-card">
+      <label class="push-row clickable" id="pushToggleWrap">
+        <div class="push-row-info">
+          <div class="push-row-title" id="pushToggleTxt">接收本机推送</div>
+          <div class="push-row-sub" id="pushStatusSub">正在检测本机推送能力…</div>
+        </div>
+        <span class="push-switch">
+          <input type="checkbox" id="pushToggleChk">
+          <span class="push-switch-track"></span>
+        </span>
       </label>
-      <button class="btn-ghost" id="pushTestBtn" style="height:30px;padding:0 12px;font-size:12.5px">发送测试通知</button>
+      <div class="push-row" style="padding:9px 13px;background:var(--rail)">
+        <div class="push-row-sub" style="margin:0">Agent 可按约定主动推通知，不挂 VPN 也能收到</div>
+        <button class="btn-ghost" id="pushTestBtn" style="height:28px;padding:0 11px;font-size:12px;flex-shrink:0">发送测试</button>
+      </div>
     </div>
-    <label class="push-check-row">
-      <input type="checkbox" id="pushAttentionChk">
-      <span>会话需要输入、发生异常或阻塞报错时自动兜底提醒</span>
-    </label>
-    <label class="push-check-row" style="margin-bottom:12px">
-      <input type="checkbox" id="pushLarkFallbackChk">
-      <span>Web Push 不可达时降级发飞书私信兜底</span>
-    </label>
-    <div style="font-size:12px;font-weight:600;color:var(--ink2)">已订阅设备 (<span id="pushSubCnt">0</span>)</div>
-    <div class="push-sub-list" id="pushSubList"></div>
+
+    <div class="push-sec-hd"><span>全局策略（所有设备共用）</span></div>
+    <div class="push-card">
+      <label class="push-row clickable">
+        <div class="push-row-info">
+          <div class="push-row-title">异常 / 阻塞自动提醒</div>
+          <div class="push-row-sub">会话需要输入、发生报错或卡住时自动兜底推送</div>
+        </div>
+        <span class="push-switch">
+          <input type="checkbox" id="pushAttentionChk">
+          <span class="push-switch-track"></span>
+        </span>
+      </label>
+      <label class="push-row clickable">
+        <div class="push-row-info">
+          <div class="push-row-title">飞书私信降级兜底</div>
+          <div class="push-row-sub">Web Push 无设备或不可达时改发飞书私信</div>
+        </div>
+        <span class="push-switch">
+          <input type="checkbox" id="pushLarkFallbackChk">
+          <span class="push-switch-track"></span>
+        </span>
+      </label>
+    </div>
+
+    <div class="push-sec-hd"><span>已订阅设备 (<span id="pushSubCnt">0</span>)</span></div>
+    <div class="push-card push-sub-list" id="pushSubList"></div>
   </div>
 </div>
 
@@ -8776,47 +8811,51 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   }
 
   function renderPushModal() {
-    const card = $('#pushStatusCard');
+    const subEl = $('#pushStatusSub');
+    const badgeEl = $('#pushDeviceBadge');
     const toggleChk = $('#pushToggleChk');
     const toggleTxt = $('#pushToggleTxt');
     const toggleWrap = $('#pushToggleWrap');
     const testBtn = $('#pushTestBtn');
-    if (!card || !toggleChk) return;
+    if (!subEl || !toggleChk) return;
+
+    const devLabel = detectDeviceLabel();
+    if (badgeEl) badgeEl.textContent = devLabel;
 
     const supported = ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window);
-    card.className = 'push-status-card';
+    subEl.className = 'push-row-sub';
+    if (toggleTxt) toggleTxt.textContent = '接收本机推送';
+
     if (isIOSBrowserNotStandalone()) {
-      card.classList.add('warn');
-      card.innerHTML = '<b>iOS 需要从桌面 PWA 打开</b><br>请点击 Safari 底部分享按钮 ->「添加到主屏幕」，然后从桌面图标打开 AGY Hub 即可开启系统级推送。';
+      subEl.classList.add('warn');
+      subEl.textContent = 'iOS 请先从 Safari 分享 ->「添加到主屏幕」，再从桌面图标打开';
       toggleChk.checked = false;
       toggleChk.disabled = true;
-      if (toggleTxt) toggleTxt.textContent = '开启本机推送（需从主屏幕打开）';
     } else if (!supported) {
-      card.classList.add('warn');
-      card.innerHTML = '<b>当前浏览器不支持 Web Push</b><br>请使用 iOS 16.4+ 主屏幕 PWA，或桌面/Android Chrome、Edge、Safari。';
+      subEl.classList.add('warn');
+      subEl.textContent = '当前浏览器不支持 Web Push（请使用 iOS 16.4+ PWA 或 Chrome）';
       toggleChk.checked = false;
       toggleChk.disabled = true;
-      if (toggleTxt) toggleTxt.textContent = '本机不支持推送';
     } else if (Notification.permission === 'denied') {
-      card.classList.add('warn');
-      card.innerHTML = '<b>通知权限已被系统拒绝</b><br>请在手机「设置 -> 通知 -> AGY Hub」或浏览器站点设置中重新允许通知。';
+      subEl.classList.add('warn');
+      subEl.textContent = '系统通知权限已拒绝，请在系统设置中重新允许通知';
       toggleChk.checked = false;
       toggleChk.disabled = true;
-      if (toggleTxt) toggleTxt.textContent = '通知权限已拒绝';
     } else if (pushState.sub) {
-      card.classList.add('ok');
-      card.innerHTML = `<b>已开启本机推送</b>（${esc(detectDeviceLabel())}）<br>推送经 APNs / FCM 直达系统，手机不挂 VPN 也能收到提醒。`;
+      subEl.classList.add('ok');
+      subEl.textContent = '已开启 · 推送经 APNs / FCM 直达系统通知栏';
       toggleChk.checked = true;
       toggleChk.disabled = false;
-      if (toggleTxt) toggleTxt.textContent = '开启本机推送';
     } else {
-      const errHtml = (pushState.lastError || pushState.swError)
-        ? `<div style="margin-top:6px;color:var(--err);font-size:11.5px;word-break:break-all">诊断信息：${esc(pushState.lastError || pushState.swError)}</div>`
-        : '';
-      card.innerHTML = `<b>本机尚未开启推送</b>（${esc(detectDeviceLabel())}）<br>勾选下方「开启本机推送」授权后即可接收系统级推送通知。${errHtml}`;
+      const diag = pushState.lastError || pushState.swError;
+      if (diag) {
+        subEl.classList.add('err');
+        subEl.textContent = '未开启 · ' + diag;
+      } else {
+        subEl.textContent = '未开启 · 打开右侧开关并授权系统通知';
+      }
       toggleChk.checked = false;
       toggleChk.disabled = false;
-      if (toggleTxt) toggleTxt.textContent = '开启本机推送';
     }
     if (toggleWrap) toggleWrap.classList.toggle('disabled', !!toggleChk.disabled);
 
@@ -8832,15 +8871,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const listEl = $('#pushSubList');
     if (listEl) {
       if (!pushState.subscriptions.length) {
-        listEl.innerHTML = '<div style="font-size:12px;color:var(--ink3);padding:6px 2px">暂无已订阅设备</div>';
+        listEl.innerHTML = '<div class="push-empty-row">暂无已订阅设备</div>';
       } else {
         listEl.innerHTML = pushState.subscriptions.map(s => `
-          <div class="push-sub-row">
-            <div class="push-sub-meta">
-              <div class="push-sub-name">${esc(s.device || 'Device')}</div>
-              <div class="push-sub-host">${esc(s.endpoint_host || '')}</div>
+          <div class="push-row" style="padding:9px 13px">
+            <div class="push-row-info">
+              <div class="push-row-title" style="font-size:13px">${esc(s.device || 'Device')}</div>
+              <div class="push-row-sub">${esc(s.endpoint_host || '')}</div>
             </div>
-            <button class="btn-ghost" data-del-sub="${esc(s.id)}" style="height:26px;padding:0 8px;font-size:11.5px">移除</button>
+            <button class="btn-ghost" data-del-sub="${esc(s.id)}" style="height:26px;padding:0 9px;font-size:11.5px;flex-shrink:0">移除</button>
           </div>
         `).join('');
         listEl.querySelectorAll('[data-del-sub]').forEach(b => {

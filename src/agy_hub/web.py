@@ -1813,7 +1813,18 @@ def _send_to_claude(csess: Dict[str, Any], message: str) -> Tuple[bool, Dict[str
             r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=15.0)
             _invalidate_claude_cache()
             if r.returncode == 0:
-                return True, {"ok": True, "mode": "claude-bg-resume"}
+                old_cid = csess["conv_id"]
+                eff_cid, _ = _hub.sync_claude_resume_fork(
+                    old_cid,
+                    r.stdout or "",
+                    fallback_title=str(csess.get("title") or ""),
+                )
+                _invalidate_claude_cache()
+                res: Dict[str, Any] = {"ok": True, "mode": "claude-bg-resume"}
+                if eff_cid and eff_cid != old_cid:
+                    res["new_conv_id"] = eff_cid
+                    res["forked_from"] = old_cid
+                return True, res
             return False, {"ok": False, "error": "claude_resume_failed", "detail": (r.stderr or r.stdout or "").strip()[:240]}
         except Exception as e:
             return False, {"ok": False, "error": "claude_resume_error", "detail": str(e)}

@@ -393,6 +393,97 @@ def get_spawned_by(conv_id: str) -> str:
     return ""
 
 
+def sync_claude_resume_fork(
+    old_conv_id: str,
+    resume_stdout: str,
+    fallback_title: str = "",
+    wait_sec: float = 3.0,
+) -> Tuple[str, str]:
+    """Handle `claude --bg --resume <old_id>` when Claude forks a new session ID.
+
+    Claude Code's `--bg --resume` may start a copy with a fresh sessionId instead of
+    reusing `old_conv_id`. When that happens, inherit `spawned_by` / `title` / `pinned`
+    from the old session onto the new one, update `pin-order.json`, and archive the
+    superseded shell so COUNCIL / sidebar never split or drift.
+
+    Returns `(effective_conv_id, effective_short_id)`.
+    """
+    if not old_conv_id:
+        return old_conv_id, old_conv_id[:8]
+    m = re.search(r"\b([0-9a-f]{8}(?:-[0-9a-f-]{28})?)\b", (resume_stdout or "").strip())
+    bg_id = m.group(1) if m else ""
+    if not bg_id or old_conv_id.startswith(bg_id) or bg_id.startswith(old_conv_id):
+        return old_conv_id, old_conv_id[:8]
+
+    # Resolve full UUID from `claude agents --json` (or `--all`), fallback to project jsonl
+    new_conv_id = bg_id if len(bg_id) >= 32 else ""
+    claude_bin = shutil.which("claude")
+    deadline = time.time() + max(0.0, wait_sec)
+    while not new_conv_id and claude_bin and time.time() <= deadline:
+        for extra in ([], ["--all"]):
+            try:
+                out = subprocess.check_output(
+                    [claude_bin, "agents", "--json", *extra],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=3.0,
+                )
+                items = json.loads(out)
+                if isinstance(items, list):
+                    for it in items:
+                        if not isinstance(it, dict):
+                            continue
+                        it_bg = str(it.get("id") or "").strip()
+                        it_sid = str(it.get("sessionId") or "").strip()
+                        if it_sid and (it_bg == bg_id or it_sid.startswith(bg_id)):
+                            new_conv_id = it_sid
+                            break
+            except Exception:
+                pass
+            if new_conv_id:
+                break
+        if not new_conv_id:
+            time.sleep(0.25)
+
+    if not new_conv_id:
+        proj_root = pathlib.Path.home() / ".claude" / "projects"
+        if proj_root.is_dir():
+            for jp in proj_root.glob(f"*/{bg_id}*.jsonl"):
+                new_conv_id = jp.stem
+                break
+
+    if not new_conv_id or new_conv_id == old_conv_id:
+        return old_conv_id, old_conv_id[:8]
+
+    # Inherit metadata (spawned_by, title, pinned) from old session
+    data = _load_ext_meta()
+    parent_id = get_spawned_by(old_conv_id)
+    if parent_id:
+        save_spawned_by(new_conv_id, parent_id)
+
+    old_uid = f"claude:{old_conv_id}"
+    new_uid = f"claude:{new_conv_id}"
+    old_ov = data.get(old_uid) if isinstance(data.get(old_uid), dict) else {}
+    inherited_title = str(old_ov.get("title") or fallback_title or "").strip()
+    if inherited_title:
+        _save_ext_meta_field(new_uid, "title", inherited_title)
+    if old_ov.get("pinned"):
+        _save_ext_meta_field(new_uid, "pinned", True)
+        pin_order_path = HUB_DATA_DIR / "pin-order.json"
+        try:
+            if pin_order_path.is_file():
+                order = json.loads(pin_order_path.read_text(encoding="utf-8"))
+                if isinstance(order, list) and old_conv_id in order:
+                    order = [new_conv_id if x == old_conv_id else x for x in order]
+                    pin_order_path.write_text(json.dumps(order, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    # Archive the superseded old shell (new session already contains its full transcript)
+    _save_ext_meta_field(old_uid, "archived", True)
+    return new_conv_id, new_conv_id[:8]
+
+
 def _detect_caller_conv_id() -> str:
     """Detect the calling conversation ID across AGY, Codex, and Claude Code."""
     cid = (
@@ -3938,17 +4029,22 @@ def cmd_send(argv: List[str]) -> None:
                 fail("claude_wake_failed", (r.stderr or r.stdout or "").strip()[:240])
         except Exception as e:
             fail("claude_wake_error", str(e))
+        old_cid = target["conversation_id"]
+        eff_cid, eff_short = sync_claude_resume_fork(old_cid, r.stdout or "", fallback_title=target.get("title") or "")
         _append_audit_log({
             "timestamp": now_iso, "from_id": sender_id, "from_title": sender_title,
-            "to_id": target["conversation_id"], "to_title": target["title"],
-            "tmux_target": f"claude-wake:{target['short_id']}", "dry_run": False, "ok": True, "error": "",
+            "to_id": eff_cid, "to_title": target["title"],
+            "tmux_target": f"claude-wake:{eff_short}", "dry_run": False, "ok": True, "error": "",
             "preview": sanitize_one_line(body)[:120],
         })
-        print(json.dumps({
+        out_payload: Dict[str, Any] = {
             "ok": True, "mode": "claude-bg", "woken": True,
             "from": {"id": sender_id, "title": sender_title},
-            "to": {"conversation_id": target["conversation_id"], "short_id": target["short_id"], "title": target["title"]},
-        }, ensure_ascii=False, indent=2))
+            "to": {"conversation_id": eff_cid, "short_id": eff_short, "title": target["title"]},
+        }
+        if eff_cid != old_cid:
+            out_payload["forked_from"] = old_cid
+        print(json.dumps(out_payload, ensure_ascii=False, indent=2))
         return
 
     # Offline AGY/Codex session wake -> launch detached tmux window, then fall through to standard tmux delivery

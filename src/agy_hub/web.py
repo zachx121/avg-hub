@@ -2376,34 +2376,43 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
                     if agy_objs or bigger >= size:
                         break
 
-        has_running_step = False
+        active_bg_tasks: set = set()
         last_step_type = ""
         last_step_status = ""
         last_step_has_tools = False
         last_event_ts = 0.0
         last_planner_text = ""
         last_planner_idx = -1
-        for o in agy_objs[-40:]:
+        for o in agy_objs[-60:]:
             stype = str(o.get("type") or "").upper()
             sstatus = str(o.get("status") or "").upper()
             ts = _parse_iso_ts(o.get("created_at")) or 0.0
             if ts > last_event_ts:
                 last_event_ts = ts
+            content_s = str(o.get("content") or "")
             if sstatus == "RUNNING":
-                has_running_step = True
+                m_tid = re.search(r"task id:\s*(\S+)", content_s, re.I)
+                active_bg_tasks.add(m_tid.group(1) if m_tid else f"step-{o.get('step_index')}")
+            elif stype == "SYSTEM_MESSAGE" and "finished" in content_s.lower():
+                for m_done in re.finditer(r'Task id\s+"([^"]+)"\s+finished|sender=([^\s\]]+)', content_s, re.I):
+                    tid = m_done.group(1) or m_done.group(2)
+                    if tid:
+                        active_bg_tasks.discard(tid)
             if stype == "CHECKPOINT":
                 continue
             last_step_type = stype
             last_step_status = sstatus
             last_step_has_tools = bool(o.get("tool_calls"))
             if stype == "PLANNER_RESPONSE":
-                txt = str(o.get("content") or "").strip()
+                txt = content_s.strip()
                 if txt:
                     last_planner_text = txt
                     last_planner_idx = int(o.get("step_index") or 0)
             elif stype == "USER_INPUT":
                 last_planner_text = ""
                 last_planner_idx = -1
+
+        has_running_step = bool(active_bg_tasks)
 
         age = max(0.0, now_ts - last_event_ts) if last_event_ts else 0.0
         if status_str in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING"):

@@ -1466,9 +1466,13 @@ mark.comment-hl:hover {
 .composer textarea {
   flex: 1 1 auto; width: 100%; border: none; outline: none; resize: none;
   background: transparent; font-size: 14px; line-height: 1.5;
-  min-height: 24px; max-height: 160px; overflow-y: auto;
+  min-height: 24px; max-height: 160px; overflow-y: hidden;
+  scrollbar-width: thin; scrollbar-color: var(--line2) transparent;
   -webkit-overflow-scrolling: touch;
 }
+.composer textarea::-webkit-scrollbar { width: 4px; }
+.composer textarea::-webkit-scrollbar-track { background: transparent; }
+.composer textarea::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 99px; }
 .composer textarea::placeholder { color: var(--ink3); }
 .composer-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -3697,7 +3701,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (!ta) return;
     ta.style.height = 'auto';
     const maxH = MOBILE.matches ? 120 : 160;
-    ta.style.height = Math.min(maxH, ta.scrollHeight) + 'px';
+    const sh = ta.scrollHeight;
+    ta.style.height = Math.min(maxH, sh) + 'px';
+    ta.style.overflowY = sh > maxH + 1 ? 'auto' : 'hidden';
   }
 
   function selectSession(convId, preferredMode) {

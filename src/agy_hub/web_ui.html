@@ -1943,6 +1943,97 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   font-size: 11px; color: var(--ink3); line-height: 1.4;
   word-break: break-word; padding-right: 4px;
 }
+/* Feishu-style Comments Drawer & Header Badge & Compact Composer Summary Chip */
+.hdr-icon-wrap { position: relative; display: inline-flex; }
+.hdr-cnt-badge {
+  position: absolute; top: 1px; right: 1px;
+  min-width: 15px; height: 15px; padding: 0 4px; border-radius: 99px;
+  background: #eab308; color: #1c1917;
+  font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
+  pointer-events: none; display: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .18);
+}
+.hdr-cnt-badge.show { display: inline-block; }
+.att-item.comment-summary-chip {
+  height: 30px; padding: 0 9px; gap: 6px;
+  border-radius: 99px; cursor: pointer;
+  background: rgba(234, 179, 8, .12);
+  border: 1px solid rgba(234, 179, 8, .38);
+  color: var(--ink);
+  transition: background .15s, border-color .15s;
+}
+.att-item.comment-summary-chip:hover {
+  background: rgba(234, 179, 8, .2);
+  border-color: rgba(234, 179, 8, .65);
+}
+.att-item.comment-summary-chip svg {
+  width: 14px; height: 14px; stroke: #ca8a04; fill: none;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
+}
+.cs-lbl { font-size: 12px; font-weight: 550; color: var(--ink); }
+.cs-cnt {
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px;
+  background: #eab308; color: #1c1917;
+  font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.cm-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-top: 3px solid #f5c84c;
+  border-radius: 10px;
+  padding: 10px 12px 11px;
+  display: flex; flex-direction: column; gap: 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .05);
+  transition: border-color .18s, box-shadow .18s;
+}
+.cm-card.active {
+  border-top-color: #eab308;
+  box-shadow: 0 4px 14px rgba(234, 179, 8, .16);
+}
+.cm-card-hdr {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+}
+.cm-quote-btn {
+  flex: 1 1 auto; min-width: 0; text-align: left;
+  border: none; background: transparent; padding: 0 0 0 8px;
+  border-left: 2.5px solid var(--line2);
+  color: var(--ink3); font-family: var(--font); font-size: 12px; line-height: 1.4;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; cursor: pointer;
+  transition: color .14s, border-color .14s;
+}
+.cm-quote-btn:hover { color: var(--ink); border-left-color: #eab308; }
+.cm-card-acts {
+  display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+}
+.cm-act-btn {
+  width: 24px; height: 24px; border-radius: 6px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--ink3); font-size: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: color .14s, background .14s, border-color .14s;
+}
+.cm-act-btn:hover { color: var(--acc); background: var(--acc-soft); border-color: var(--line); }
+.cm-act-btn.danger:hover { color: var(--err); background: rgba(220, 38, 38, .08); border-color: rgba(220, 38, 38, .25); }
+.cm-body-txt {
+  font-size: 13px; color: var(--ink); line-height: 1.55;
+  white-space: pre-wrap; word-break: break-word;
+}
+.cm-edit-box { display: flex; flex-direction: column; gap: 7px; }
+.cm-edit-ta {
+  width: 100%; min-height: 64px; resize: vertical;
+  padding: 7px 9px; border-radius: 7px;
+  border: 1px solid var(--acc); background: var(--bg);
+  color: var(--ink); font-family: var(--font); font-size: 12.5px; line-height: 1.5;
+  outline: none; box-shadow: 0 0 0 2px var(--acc-soft);
+}
+.cm-edit-foot { display: flex; justify-content: flex-end; gap: 6px; }
+@keyframes cmFlash {
+  0% { background: rgba(234, 179, 8, .55); }
+  100% { background: rgba(234, 179, 8, .16); }
+}
+mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 .hdr-parent-btn {
   display: inline-flex; align-items: center; gap: 3px;
   max-width: 170px; height: 20px; padding: 0 7px; border-radius: 99px;
@@ -2181,6 +2272,12 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         </div>
       </div>
       <div class="stage-hdr-r">
+        <span class="hdr-icon-wrap" id="commentsBtnWrap" style="display:none">
+          <button class="icon-btn" id="commentsBtn" title="评论区">
+            <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg>
+          </button>
+          <span class="hdr-cnt-badge" id="commentsBadge"></span>
+        </span>
         <button class="icon-btn" id="tasksBtn" style="display:none" title="后台任务与子代理 (→)">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="12" height="4" rx="1"/><rect x="3" y="16" width="15" height="4" rx="1"/></svg>
         </button>
@@ -2321,6 +2418,23 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     </div>
     <div class="td-body" id="tasksBody">
       <div class="td-empty">展开后自动加载当前对话的 Workspace…</div>
+    </div>
+  </aside>
+
+  <!-- Right Feishu-style Comments Drawer -->
+  <aside class="tasks-drawer" id="commentsDrawer">
+    <div class="td-hdr">
+      <div class="td-title">
+        <span id="commentsDrawerTitle">评论 (0)</span>
+      </div>
+      <div class="td-acts">
+        <button class="icon-btn" id="closeCommentsBtn" title="收起">
+          <svg viewBox="0 0 24 24"><path d="m13 17 5-5-5-5M6 17l5-5-5-5"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="td-body" id="commentsBody">
+      <div class="td-empty">划选对话中的任意文字即可添加针对性批注</div>
     </div>
   </aside>
 </div>
@@ -2582,6 +2696,8 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     hiddenAgentCount: 0,
     quota: { g5: null, gw: null, ttadk: null, claude: null },
     tasksOpen: false,
+    commentsOpen: false,
+    activeCommentId: '',
     tasksTimer: null,
     lastTasksSig: '',
     activity: { busy: false, label: '' },
@@ -3175,6 +3291,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       $('#hdrRenameBtn').style.display = 'none';
       $('#hdrDot').className = 'st-dot hidden';
       $('#hdrSub').innerHTML = '';
+      $('#commentsBtnWrap').style.display = 'none';
       $('#tasksBtn').style.display = 'none';
       $('#closeWorkBtn').style.display = 'none';
       $('#moreBtn').style.display = 'none';
@@ -3184,6 +3301,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       $('#termPane').classList.add('hidden');
       $('#tasksBody').innerHTML = `<div class="td-empty">请先选择一个对话</div>`;
       if (state.tasksOpen) closeTasksDrawer();
+      if (state.commentsOpen) closeCommentsDrawer();
       closeCommentPop();
       hideSelCommentBtn();
       if (typeof closeQuickMenu === 'function') closeQuickMenu();
@@ -3195,6 +3313,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       $('#termPane').classList.add('hidden');
       $('#chatPane').classList.remove('hidden');
       $('#chatPane').classList.remove('preparing-stage');
+      $('#commentsBtnWrap').style.display = 'none';
       $('#tasksBtn').style.display = 'none';
       $('#closeWorkBtn').style.display = 'none';
       $('#moreBtn').style.display = 'none';
@@ -3213,6 +3332,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
     $('#chatPane').classList.remove('preparing-stage');
     $('#emptyStage').style.display = 'none';
+    $('#commentsBtnWrap').style.display = 'inline-flex';
     $('#tasksBtn').style.display = 'inline-flex';
     $('#closeWorkBtn').style.display = (!s.is_resident && (s.has_tmux || s.pinned)) ? 'inline-flex' : 'none';
     $('#moreBtn').style.display = 'inline-flex';
@@ -5058,32 +5178,83 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     const hit = getDraftComments().find(c => c.id === cid);
     if (!hit) return;
     e.stopPropagation();
-    openCommentPop({
-      kind: hit.kind,
-      quote: hit.quote,
-      comment: hit.comment,
-      editId: hit.id,
-      anchorRect: hl.getBoundingClientRect(),
-      msgFp: hit.msgFp || '',
-      msgOffset: typeof hit.msgOffset === 'number' ? hit.msgOffset : -1,
-    });
+    openCommentsDrawer(hit.id);
   });
 
-  // --- Attachments (file picker, drag & drop, clipboard paste) & Draft Comment Chips ---
+  // --- Attachments (file picker, drag & drop, clipboard paste) & Draft Comment Summary ---
+  function updateCommentsUI() {
+    const comments = getDraftComments();
+    const badge = $('#commentsBadge');
+    if (badge) {
+      badge.textContent = comments.length > 99 ? '99+' : String(comments.length);
+      badge.classList.toggle('show', comments.length > 0);
+    }
+    renderCommentsDrawer();
+  }
+
+  function renderCommentsDrawer() {
+    const titleEl = $('#commentsDrawerTitle');
+    const bodyEl = $('#commentsBody');
+    if (!bodyEl) return;
+    const comments = getDraftComments();
+    if (titleEl) titleEl.textContent = `评论 (${comments.length})`;
+    if (!comments.length) {
+      bodyEl.innerHTML = `<div class="td-empty">划选对话中的任意文字即可添加针对性批注，发送消息时会自动附带。</div>`;
+      return;
+    }
+    bodyEl.innerHTML = comments.map(c => {
+      const isAct = c.id === state.activeCommentId;
+      const prefix = c.kind === 'subagent' ? '[子代理] ' : '';
+      return `<div class="cm-card${isAct ? ' active' : ''}" data-cm-card="${esc(c.id)}">
+        <div class="cm-card-hdr">
+          <button type="button" class="cm-quote-btn" data-cm-locate="${esc(c.id)}" title="点击定位原文">${esc(prefix + c.quote)}</button>
+          <span class="cm-card-acts">
+            <button type="button" class="cm-act-btn" data-cm-edit="${esc(c.id)}" title="编辑">✎</button>
+            <button type="button" class="cm-act-btn danger" data-cm-del="${esc(c.id)}" title="删除">✕</button>
+          </span>
+        </div>
+        <div class="cm-body-txt">${esc(c.comment)}</div>
+      </div>`;
+    }).join('');
+  }
+
+  function openCommentsDrawer(focusCid = '') {
+    const s = currentSession();
+    if (!s || s._preparing) return;
+    closeDrawer();
+    if (state.tasksOpen) closeTasksDrawer();
+    if (focusCid) state.activeCommentId = focusCid;
+    state.commentsOpen = true;
+    renderCommentsDrawer();
+    $('#commentsDrawer').classList.add('open');
+    if (NARROW.matches) $('#scrim').classList.add('open');
+    if (focusCid) {
+      setTimeout(() => {
+        const card = $(`#commentsBody .cm-card[data-cm-card="${CSS.escape(focusCid)}"]`);
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 60);
+    }
+  }
+
+  function closeCommentsDrawer() {
+    state.commentsOpen = false;
+    $('#commentsDrawer')?.classList.remove('open');
+    if (!$('#rail').classList.contains('open') && !state.tasksOpen) $('#scrim').classList.remove('open');
+  }
+
   function renderAttachments() {
     const bar = $('#attachBar');
     const comments = getDraftComments();
+    updateCommentsUI();
     if (!state.attachments.length && !comments.length) {
       bar.classList.remove('has');
       bar.innerHTML = '';
       applyCommentHighlights();
       return;
     }
-    const commentHtml = comments.map(c => {
-      const ico = c.kind === 'subagent' ? '💬' : '❝';
-      const tip = `${c.quote}\n${c.comment}`;
-      return `<div class="att-item comment-chip" data-cid="${esc(c.id)}" title="${esc(tip)}"><span class="cc-ico" aria-hidden="true">${ico}</span><span class="cc-txt"><span class="cc-q">${esc(c.quote)}</span><span class="cc-sep">·</span><span class="cc-c">${esc(c.comment)}</span></span><button type="button" class="att-rm" data-rm-comment="${esc(c.id)}" title="移除">×</button></div>`;
-    }).join('');
+    const commentHtml = comments.length
+      ? `<div class="att-item comment-summary-chip" id="commentSummaryChip" title="点击展开右侧评论区查看/编辑"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg><span class="cs-lbl">评论</span><span class="cs-cnt">${comments.length}</span><button type="button" class="att-rm" data-clear-comments="1" title="清空全部评论">×</button></div>`
+      : '';
     const fileHtml = state.attachments.map((a, idx) => {
       const upCls = a.uploading ? ' uploading' : '';
       const pct = Math.max(0, Math.min(100, Number(a.progress || 0)));
@@ -5101,33 +5272,92 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     applyCommentHighlights();
   }
 
-  $('#attachBar').addEventListener('click', e => {
-    const rmComment = e.target.closest('[data-rm-comment]');
-    if (rmComment) {
+  $('#commentsBtn').onclick = () => state.commentsOpen ? closeCommentsDrawer() : openCommentsDrawer();
+  $('#closeCommentsBtn').onclick = closeCommentsDrawer;
+
+  $('#commentsBody').addEventListener('click', e => {
+    const convId = state.selectedId;
+    if (!convId) return;
+    const delBtn = e.target.closest('[data-cm-del]');
+    if (delBtn) {
       e.stopPropagation();
-      const cid = rmComment.dataset.rmComment;
-      const convId = state.selectedId;
-      if (convId && state.draftComments[convId]) {
+      const cid = delBtn.dataset.cmDel;
+      if (state.draftComments[convId]) {
         state.draftComments[convId] = state.draftComments[convId].filter(c => c.id !== cid);
         if (!state.draftComments[convId].length) delete state.draftComments[convId];
       }
       renderAttachments();
       return;
     }
-    const chip = e.target.closest('[data-cid]');
-    if (chip) {
+    const locBtn = e.target.closest('[data-cm-locate]');
+    if (locBtn) {
       e.stopPropagation();
-      const cid = chip.dataset.cid;
-      const hit = getDraftComments().find(c => c.id === cid);
-      if (hit) {
-        openCommentPop({
-          kind: hit.kind,
-          quote: hit.quote,
-          comment: hit.comment,
-          editId: hit.id,
-          anchorRect: chip.getBoundingClientRect(),
-        });
+      const cid = locBtn.dataset.cmLocate;
+      state.activeCommentId = cid;
+      $$('#commentsBody .cm-card').forEach(el => el.classList.toggle('active', el.dataset.cmCard === cid));
+      const hl = $(`#chatInner mark.comment-hl[data-hl-cid="${CSS.escape(cid)}"]`);
+      if (hl) {
+        if (NARROW.matches) closeCommentsDrawer();
+        hl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        hl.classList.remove('flash');
+        void hl.offsetWidth;
+        hl.classList.add('flash');
+      } else {
+        toast('未在当前可视消息中定位到该引用');
       }
+      return;
+    }
+    const editBtn = e.target.closest('[data-cm-edit]');
+    if (editBtn) {
+      e.stopPropagation();
+      const cid = editBtn.dataset.cmEdit;
+      const card = editBtn.closest('.cm-card');
+      const hit = getDraftComments().find(c => c.id === cid);
+      if (!card || !hit || card.querySelector('.cm-edit-ta')) return;
+      const bodyTxt = card.querySelector('.cm-body-txt');
+      if (!bodyTxt) return;
+      const origText = hit.comment || '';
+      bodyTxt.style.display = 'none';
+      const box = document.createElement('div');
+      box.className = 'cm-edit-box';
+      box.innerHTML = `<textarea class="cm-edit-ta"></textarea><div class="cm-edit-foot"><button type="button" class="btn-ghost" data-cm-cancel style="height:26px;padding:0 10px;font-size:12px">取消</button><button type="button" class="btn-primary" data-cm-save style="height:26px;padding:0 12px;font-size:12px">保存</button></div>`;
+      const ta = box.querySelector('.cm-edit-ta');
+      ta.value = origText;
+      bodyTxt.after(box);
+      const finish = (save) => {
+        if (save) {
+          const v = ta.value.trim();
+          if (v) hit.comment = v;
+        }
+        box.remove();
+        bodyTxt.style.display = '';
+        renderAttachments();
+      };
+      box.querySelector('[data-cm-cancel]').onclick = () => finish(false);
+      box.querySelector('[data-cm-save]').onclick = () => finish(true);
+      ta.onkeydown = ev => {
+        ev.stopPropagation();
+        if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+        else if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); finish(true); }
+      };
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    }
+  });
+
+  $('#attachBar').addEventListener('click', e => {
+    const clrAll = e.target.closest('[data-clear-comments]');
+    if (clrAll) {
+      e.stopPropagation();
+      const convId = state.selectedId;
+      if (convId) delete state.draftComments[convId];
+      renderAttachments();
+      return;
+    }
+    const sumChip = e.target.closest('#commentSummaryChip');
+    if (sumChip) {
+      e.stopPropagation();
+      openCommentsDrawer();
       return;
     }
     const rm = e.target.closest('[data-rm]');
@@ -7156,6 +7386,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     const s = currentSession();
     if (!s || s._preparing) return;
     closeDrawer();
+    if (state.commentsOpen) closeCommentsDrawer();
     state.tasksOpen = true;
     $('#tasksDrawer').classList.add('open');
     if (NARROW.matches) $('#scrim').classList.add('open');
@@ -7166,7 +7397,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     state.tasksOpen = false;
     clearTimeout(state.tasksTimer);
     $('#tasksDrawer').classList.remove('open');
-    if (!$('#rail').classList.contains('open')) $('#scrim').classList.remove('open');
+    if (!$('#rail').classList.contains('open') && !state.commentsOpen) $('#scrim').classList.remove('open');
   }
 
   $('#tasksBtn').onclick = () => state.tasksOpen ? closeTasksDrawer() : openTasksDrawer();
@@ -7293,7 +7524,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     });
   });
   $('#menuBtn').onclick = openDrawer;
-  $('#scrim').onclick = () => { closeDrawer(); closeTasksDrawer(); };
+  $('#scrim').onclick = () => { closeDrawer(); closeTasksDrawer(); closeCommentsDrawer(); };
 
   // Desktop keyboard shortcuts:
   // - Ctrl+Shift+N -> open New Session modal defaulted to personal AGY Gemini-4-Neon(medium) (leaves Ctrl+N free for macOS cursor-down)
@@ -7411,9 +7642,10 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       return;
     }
 
-    if (state.tasksOpen && e.key === 'Escape') {
+    if ((state.tasksOpen || state.commentsOpen) && e.key === 'Escape') {
       e.preventDefault();
-      closeTasksDrawer();
+      if (state.tasksOpen) closeTasksDrawer();
+      if (state.commentsOpen) closeCommentsDrawer();
       return;
     }
 

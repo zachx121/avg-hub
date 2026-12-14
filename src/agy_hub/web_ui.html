@@ -2849,6 +2849,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <div class="push-card">
       <label class="push-row clickable">
         <div class="push-row-info">
+          <div class="push-row-title">每轮回复完成自动推送</div>
+          <div class="push-row-sub">任意对话完成本轮回复时，推送对话标题与回复摘要</div>
+        </div>
+        <span class="push-switch">
+          <input type="checkbox" id="pushTurnCompleteChk">
+          <span class="push-switch-track"></span>
+        </span>
+      </label>
+      <label class="push-row clickable">
+        <div class="push-row-info">
           <div class="push-row-title">异常 / 阻塞自动提醒</div>
           <div class="push-row-sub">会话需要输入、发生报错或卡住时自动兜底推送</div>
         </div>
@@ -8757,7 +8767,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     swError: '',
     lastError: '',
     vapidKey: '',
-    config: { attention_alerts: true, lark_fallback: false },
+    config: { attention_alerts: true, turn_complete_alerts: false, lark_fallback: false },
     subscriptions: [],
   };
 
@@ -8861,6 +8871,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
     if (testBtn) testBtn.disabled = pushState.subscriptions.length === 0 && !pushState.sub;
 
+    const tcChk = $('#pushTurnCompleteChk');
+    if (tcChk) tcChk.checked = !!pushState.config.turn_complete_alerts;
     const attChk = $('#pushAttentionChk');
     if (attChk) attChk.checked = pushState.config.attention_alerts !== false;
     const fbChk = $('#pushLarkFallbackChk');
@@ -9035,6 +9047,17 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         } finally {
           testBtn.disabled = false;
           await refreshPushStatus();
+        }
+      };
+    }
+
+    const tcChk = $('#pushTurnCompleteChk');
+    if (tcChk) {
+      tcChk.onchange = async () => {
+        const res = await api('api/push/config', { method: 'POST', body: JSON.stringify({ turn_complete_alerts: !!tcChk.checked }) });
+        if (res && res.ok) {
+          pushState.config = res.config;
+          toast(tcChk.checked ? '已开启每轮回复完成自动推送' : '已关闭每轮回复完成自动推送');
         }
       };
     }

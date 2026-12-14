@@ -431,6 +431,7 @@ class WebPushStore:
 
     DEFAULT_CONFIG = {
         "attention_alerts": True,
+        "turn_complete_alerts": False,
         "lark_fallback": False,
     }
 
@@ -553,6 +554,7 @@ class WebPushStore:
     def update_config(
         self,
         attention_alerts: Optional[bool] = None,
+        turn_complete_alerts: Optional[bool] = None,
         lark_fallback: Optional[bool] = None,
     ) -> Dict[str, Any]:
         with _STORE_LOCK:
@@ -560,6 +562,8 @@ class WebPushStore:
             cfg = data["config"]
             if isinstance(attention_alerts, bool):
                 cfg["attention_alerts"] = attention_alerts
+            if isinstance(turn_complete_alerts, bool):
+                cfg["turn_complete_alerts"] = turn_complete_alerts
             if isinstance(lark_fallback, bool):
                 cfg["lark_fallback"] = lark_fallback
             cfg.pop("mode", None)

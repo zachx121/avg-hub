@@ -153,9 +153,29 @@ def _is_client_watching_conv(conv_id: str) -> bool:
     return str(st.get("conv_id") or "") == conv_id
 
 
+def _truncate_ellipsis(text: str, max_chars: int) -> str:
+    s = (text or "").strip()
+    if len(s) <= max_chars:
+        return s
+    return s[: max(1, max_chars - 1)].rstrip() + "…"
+
+
+def _format_turn_preview(raw_text: str, max_chars: int = 120) -> str:
+    s = str(raw_text or "").strip()
+    if not s:
+        return "已完成本轮回复"
+    s = re.sub(r"!\[[^\]]*\]\([^)]*\)", "[图片]", s)
+    s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
+    s = re.sub(r"```[a-zA-Z0-9_+-]*\n?", " ", s)
+    s = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", s)
+    s = re.sub(r"[`*_~]+", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return _truncate_ellipsis(s or "已完成本轮回复", max_chars)
+
+
 def _dispatch_push_event(
     *,
-    kind: str,  # "attention" | "manual"
+    kind: str,  # "attention" | "turn_complete" | "manual"
     title: str,
     body: str,
     conv_id: str = "",
@@ -163,10 +183,12 @@ def _dispatch_push_event(
     url: str = "",
     force: bool = False,
 ) -> None:
-    """Deliver Web Push asynchronously (watchdog only triggers on attention/error/block)."""
+    """Deliver Web Push asynchronously (respects global config, foreground visibility, and cooldown)."""
     cfg = _WEBPUSH_STORE.get_config()
     if not force:
         if kind == "attention" and not cfg.get("attention_alerts", True):
+            return
+        if kind == "turn_complete" and not cfg.get("turn_complete_alerts", False):
             return
         if _is_client_watching_conv(conv_id):
             return
@@ -2114,67 +2136,119 @@ def _update_session_attention(
 
 
 def _attention_watchdog_loop(tmux_session: str) -> None:
-    """Zero-token background watchdog scanning live tmux sessions every 12s for prompts/errors/stalls."""
+    """Zero-token background watchdog scanning active sessions every 6s for prompts/errors/stalls & turn completion."""
     time.sleep(2.5)
     initialized = False
+    last_assistant_sig: Dict[str, Tuple[str, str]] = {}
     while True:
         try:
             convs = _hub.load_conversations(tmux_session)
             live_ids: set = set()
+            tracked_ids: set = set()
             changed = False
+            now_ts = time.time()
             for c in convs:
-                if c.resident_info or not c.tmux_window_id or c.conv_id.startswith("pending-"):
+                if c.resident_info or c.conv_id.startswith("pending-"):
                     continue
-                live_ids.add(c.conv_id)
+                has_tmux = bool(c.tmux_window_id)
+                is_recent_bg_cc = (
+                    not has_tmux
+                    and c.engine == "claude"
+                    and (
+                        c.status in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING")
+                        or (now_ts - _to_epoch(c.last_modified)) <= 600.0
+                    )
+                )
+                if not has_tmux and not is_recent_bg_cc:
+                    continue
+                tracked_ids.add(c.conv_id)
+                if has_tmux:
+                    live_ids.add(c.conv_id)
                 awaiting_reply = False
                 last_msg_age = 0.0
+                last_role = ""
+                last_text = ""
+                last_ts_str = ""
                 try:
                     if c.engine == "codex":
-                        ms, _, _ = parse_codex_messages(c.conv_id, limit=2)
+                        ms, _, _ = parse_codex_messages(c.conv_id, limit=3)
+                    elif c.engine == "claude":
+                        ms, _, _, _, _ = parse_claude_messages(c.conv_id, c.workspace or "", limit=3)
                     else:
-                        ms, _, _, _, _ = parse_agy_messages(c.conv_id, limit=2)
+                        ms, _, _, _, _ = parse_agy_messages(c.conv_id, limit=3)
                     if ms:
                         lm = ms[-1]
-                        lrole = lm.get("role")
-                        ltxt = str(lm.get("text") or "").strip()
-                        if lrole == "user" or (lrole == "assistant" and not ltxt):
+                        last_role = str(lm.get("role") or "")
+                        last_text = str(lm.get("text") or "").strip()
+                        last_ts_str = str(lm.get("ts") or "")
+                        if last_role == "user" or (last_role == "assistant" and not last_text):
                             awaiting_reply = True
-                        lts = _parse_iso_ts(lm.get("ts"))
+                        lts = _parse_iso_ts(last_ts_str)
                         if lts:
-                            last_msg_age = max(0.0, time.time() - lts)
+                            last_msg_age = max(0.0, now_ts - lts)
                 except Exception:
                     pass
-                pp, act = _inspect_pane_state(
-                    c.tmux_window_id,
-                    awaiting_reply=awaiting_reply,
-                    last_msg_age_secs=last_msg_age,
-                )
-                att_changed = _update_session_attention(c.conv_id, pp, act)
-                if att_changed:
-                    changed = True
-                    if initialized:
-                        cur_att = _get_session_attention(c.conv_id)
-                        if cur_att:
+
+                act: Dict[str, Any] = {"busy": False, "label": ""}
+                cur_att: Optional[Dict[str, Any]] = None
+                if has_tmux:
+                    pp, act = _inspect_pane_state(
+                        c.tmux_window_id,
+                        awaiting_reply=awaiting_reply,
+                        last_msg_age_secs=last_msg_age,
+                    )
+                    att_changed = _update_session_attention(c.conv_id, pp, act)
+                    cur_att = _get_session_attention(c.conv_id)
+                    if att_changed:
+                        changed = True
+                        if initialized and cur_att:
                             att_kind = str(cur_att.get("kind") or "error")
                             att_sum = str(cur_att.get("summary") or "需要处理")
                             prefix = "⚠️ 需要输入" if att_kind == "prompt" else "🔴 异常阻塞"
                             _dispatch_push_event(
                                 kind="attention",
-                                title=f"{prefix} · {c.title or c.conv_id[:8]}",
+                                title=f"{prefix} · {_truncate_ellipsis(c.title or c.conv_id[:8], 24)}",
                                 body=att_sum,
                                 conv_id=c.conv_id,
                             )
+
+                is_busy = (
+                    bool(act.get("busy"))
+                    or (c.status in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING"))
+                    or bool(cur_att)
+                )
+                if not is_busy and last_role == "assistant" and last_text:
+                    sig = (
+                        last_ts_str,
+                        hashlib.sha1(last_text.encode("utf-8", errors="ignore")).hexdigest()[:12],
+                    )
+                    prev_sig = last_assistant_sig.get(c.conv_id)
+                    last_assistant_sig[c.conv_id] = sig
+                    if initialized and sig != prev_sig:
+                        # For newly discovered sessions, only notify if the reply is fresh (<=120s)
+                        if prev_sig is not None or (0.0 < last_msg_age <= 120.0):
+                            _dispatch_push_event(
+                                kind="turn_complete",
+                                title=_truncate_ellipsis(c.title or c.conv_id[:8], 28),
+                                body=_format_turn_preview(last_text, 120),
+                                conv_id=c.conv_id,
+                                tag=f"agy-done-{c.conv_id[:8]}",
+                            )
+
             initialized = True
             with _SESSION_ATTENTION_LOCK:
                 stale = [cid for cid in list(_SESSION_ATTENTION.keys()) if cid not in live_ids]
                 for cid in stale:
                     _SESSION_ATTENTION.pop(cid, None)
                     changed = True
+            for cid in list(last_assistant_sig.keys()):
+                if cid not in tracked_ids:
+                    last_assistant_sig.pop(cid, None)
             if changed:
                 _invalidate_sessions_cache()
         except Exception:
             pass
-        time.sleep(12.0)
+        time.sleep(6.0)
 
 
 def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
@@ -4621,8 +4695,13 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         if path == "/api/push/config":
             body = self._read_json_body()
             att = body.get("attention_alerts") if isinstance(body.get("attention_alerts"), bool) else None
+            tc = body.get("turn_complete_alerts") if isinstance(body.get("turn_complete_alerts"), bool) else None
             lark_fb = body.get("lark_fallback") if isinstance(body.get("lark_fallback"), bool) else None
-            cfg = _WEBPUSH_STORE.update_config(attention_alerts=att, lark_fallback=lark_fb)
+            cfg = _WEBPUSH_STORE.update_config(
+                attention_alerts=att,
+                turn_complete_alerts=tc,
+                lark_fallback=lark_fb,
+            )
             self._send_json({"ok": True, "config": cfg})
             return
 

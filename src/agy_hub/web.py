@@ -2030,8 +2030,39 @@ _SPINNER_LINE_RE = re.compile(r"^\s*([⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿
 _BUSY_HINT_RE = re.compile(r"esc\s+to\s+interrupt|ctrl\+c\s+to\s+cancel", re.I)
 
 
-def _inspect_pane_state(win_id: str) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
-    """Single tmux capture-pane pass returning (pending_prompt, activity)."""
+_SHELL_CMDS = {"bash", "zsh", "sh", "fish", "dash", "ksh"}
+
+
+def _get_pane_current_command(win_id: str) -> str:
+    try:
+        out = subprocess.check_output(
+            ["tmux", "display-message", "-p", "-t", win_id, "#{pane_current_command}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.0,
+        )
+        return out.strip().lower()
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return ""
+
+
+def _inspect_pane_state(
+    win_id: str,
+    *,
+    awaiting_reply: bool = False,
+    last_msg_age_secs: float = 0.0,
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """State-machine tmux pane inspector returning (pending_prompt, activity).
+
+    Layers:
+      1. Process liveness: detect CLI exited back to shell (bash/zsh).
+      2. Active execution: spinner / 'esc to interrupt'.
+      3. Interactive approval / choice menus.
+      4. Known error extraction + proof-by-contradiction fallback:
+         if the last turn has no assistant reply yet and the CLI is neither busy
+         nor awaiting approval, surface the raw terminal tail so the WebApp
+         never goes silently unresponsive on unknown errors/prompts.
+    """
     idle_act: Dict[str, Any] = {"busy": False, "label": ""}
     if not win_id:
         return None, idle_act
@@ -2047,10 +2078,28 @@ def _inspect_pane_state(win_id: str) -> Tuple[Optional[Dict[str, Any]], Dict[str
 
     raw_lines = [ln.rstrip() for ln in captured.splitlines()]
     non_empty = [ln for ln in raw_lines if ln.strip()]
+
+    # Layer 1: Process liveness — CLI exited back to interactive shell
+    pane_cmd = _get_pane_current_command(win_id)
+    if pane_cmd in _SHELL_CMDS:
+        # Ignore brand-new windows still executing the launch shell command (<4s)
+        fresh_ts = _FRESH_LAUNCH_WINDOWS.get(win_id, 0.0)
+        if not (fresh_ts > 0.0 and (time.time() - fresh_ts) < 5.0):
+            tail_snip = "\n".join(ln.strip() for ln in non_empty[-4:] if ln.strip())
+            return None, {
+                "busy": False,
+                "label": "",
+                "error": {
+                    "kind": "exited",
+                    "message": f"CLI 进程已退出（当前停在 {pane_cmd}）",
+                    "detail": tail_snip[:320],
+                },
+            }
+
     if not non_empty:
         return None, idle_act
 
-    # 1. Detect active execution / spinner line (agy Braille spinner or codex 'esc to interrupt')
+    # Layer 2: Active execution / spinner line (agy Braille spinner or codex 'esc to interrupt')
     activity = idle_act
     for ln in reversed(non_empty[-12:]):
         m_sp = _SPINNER_LINE_RE.match(ln)
@@ -2064,62 +2113,11 @@ def _inspect_pane_state(win_id: str) -> Tuple[Optional[Dict[str, Any]], Dict[str
             activity = {"busy": True, "label": (lbl or "Working...")[:80]}
             break
 
-    # 2. Detect interactive choice / permission approval menus & terminal-only API errors
-    # Never trigger while busy or on plain prose numbered lists in normal assistant replies.
     if activity["busy"]:
         return None, activity
 
-    # 2a. Detect terminal-only API/runtime error printed right above the idle input prompt
-    # (e.g. `⚠ NOT_FOUND (code 404): Requested entity was not found.` + `Error ID: ...`,
-    # which agy/codex prints to TUI without writing a step into transcript.jsonl).
-    # Note: the bottom `>` prompt may occasionally be replaced by an inline survey prompt
-    # (e.g. `How's the CLI experience so far?` / `[1] Good [2] Fine [3] Bad [0] Skip`),
-    # so fall back to scanning right above the bottom status line when `>` is absent.
-    anchor_idx = -1
-    for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 6), -1):
-        s_ln = non_empty[i].strip()
-        if s_ln in (">", "›", "❯"):
-            anchor_idx = i
-            break
-    if anchor_idx < 0:
-        anchor_idx = len(non_empty)
-        # Skip bottom status bar line (e.g. `Gemini 4 Neon ... │ Ctx ...`)
-        if anchor_idx > 0 and ("│" in non_empty[anchor_idx - 1] or "Ctx " in non_empty[anchor_idx - 1]):
-            anchor_idx -= 1
-    if anchor_idx > 0:
-        err_block: List[str] = []
-        for i in range(anchor_idx - 1, max(-1, anchor_idx - 14), -1):
-            s_ln = non_empty[i].strip()
-            if not s_ln or set(s_ln) <= set("─━═-_=·•│ "):
-                if err_block:
-                    break
-                continue
-            if re.match(r"^[>›❯]\s+\S", s_ln):
-                break
-            # Skip inline CLI feedback survey lines sitting between the error and status bar
-            if re.match(r"^(?:How's the CLI experience|\[1\]\s*Good\b)", s_ln, re.I):
-                continue
-            err_block.append(s_ln)
-        err_block.reverse()
-        if err_block:
-            err_msg = ""
-            err_detail = ""
-            for bl in err_block:
-                if re.match(r"^Error\s+ID\s*:", bl, re.I):
-                    err_detail = bl.strip()
-                elif bl.startswith("⚠") or re.match(r"^(?:API\s+Error|Error\s*:|Request\s+failed|Rate\s+limit|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|DEADLINE_EXCEEDED)\b", bl):
-                    err_msg = bl.lstrip("⚠ ").strip() if not err_msg else err_msg
-            if err_msg:
-                activity = {
-                    **activity,
-                    "error": {
-                        "message": err_msg[:260],
-                        "detail": err_detail[:120],
-                    },
-                }
-
+    # Layer 3: Interactive choice / permission approval menus
     tail = non_empty[-16:]
-    tail_text = "\n".join(tail)
     footer_text = "\n".join(tail[-5:])
 
     has_modal_footer = bool(re.search(
@@ -2128,57 +2126,129 @@ def _inspect_pane_state(win_id: str) -> Tuple[Optional[Dict[str, Any]], Dict[str
         re.I,
     ))
     is_blocked = any(pat.search(footer_text) for pat in _hub._BLOCKED_PROMPT_PATTERNS)
-    if not (is_blocked or has_modal_footer):
-        return None, activity
+    if is_blocked or has_modal_footer:
+        option_re = re.compile(r"^\s*(?:[›❯>●○*]\s*)?(\d+)\.\s+(.+)$")
+        options: List[Dict[str, Any]] = []
+        first_opt_idx = -1
+        expected_num = 1
+        for idx, ln in enumerate(tail):
+            m = option_re.match(ln)
+            if m:
+                num = int(m.group(1))
+                lbl = m.group(2).strip()
+                if lbl and num == expected_num and num <= 12:
+                    if first_opt_idx < 0:
+                        first_opt_idx = idx
+                    low_lbl = lbl.lower()
+                    is_other = low_lbl.startswith("other") or "自定义" in lbl or "其他" in lbl
+                    options.append({"index": num, "label": lbl, "is_other": is_other})
+                    expected_num += 1
 
-    option_re = re.compile(r"^\s*(?:[›❯>●○*]\s*)?(\d+)\.\s+(.+)$")
-    options: List[Dict[str, Any]] = []
-    first_opt_idx = -1
-    expected_num = 1
-    for idx, ln in enumerate(tail):
-        m = option_re.match(ln)
-        if m:
-            num = int(m.group(1))
-            lbl = m.group(2).strip()
-            if lbl and num == expected_num and num <= 12:
-                if first_opt_idx < 0:
-                    first_opt_idx = idx
-                low_lbl = lbl.lower()
-                is_other = low_lbl.startswith("other") or "自定义" in lbl or "其他" in lbl
-                options.append({"index": num, "label": lbl, "is_other": is_other})
-                expected_num += 1
-
-    if len(options) >= 2:
-        title_lines: List[str] = []
-        if first_opt_idx > 0:
-            for ln in reversed(tail[:first_opt_idx]):
-                s = ln.strip()
-                if not s or set(s) <= set("─━═-_=·•│ "):
-                    if title_lines:
+        if len(options) >= 2:
+            title_lines: List[str] = []
+            if first_opt_idx > 0:
+                for ln in reversed(tail[:first_opt_idx]):
+                    s = ln.strip()
+                    if not s or set(s) <= set("─━═-_=·•│ "):
+                        if title_lines:
+                            break
+                        continue
+                    title_lines.append(s)
+                    if len(title_lines) >= 3:
                         break
-                    continue
-                title_lines.append(s)
-                if len(title_lines) >= 3:
-                    break
-        title = " ".join(reversed(title_lines)).strip() or "需要你的确认或选择"
-        kind = "approval" if is_blocked and re.search(r"allow|deny|approve|permission|confirm", footer_text, re.I) else "choice"
-        return {
-            "kind": kind,
-            "title": title[:240],
-            "options": options,
-            "raw_tail": "\n".join(tail[-10:]),
-        }, activity
+            title = " ".join(reversed(title_lines)).strip() or "需要你的确认或选择"
+            kind = "approval" if is_blocked and re.search(r"allow|deny|approve|permission|confirm", footer_text, re.I) else "choice"
+            return {
+                "kind": kind,
+                "title": title[:240],
+                "options": options,
+                "raw_tail": "\n".join(tail[-10:]),
+            }, activity
 
-    if is_blocked:
-        return {
-            "kind": "approval",
-            "title": tail[-2] if len(tail) >= 2 else tail[-1],
-            "options": [
-                {"index": 1, "label": "允许 / 确认 (y)", "key": "y", "is_other": False},
-                {"index": 2, "label": "拒绝 / 取消 (n)", "key": "n", "is_other": False},
-            ],
-            "raw_tail": "\n".join(tail[-8:]),
-        }, activity
+        if is_blocked:
+            return {
+                "kind": "approval",
+                "title": tail[-2] if len(tail) >= 2 else tail[-1],
+                "options": [
+                    {"index": 1, "label": "允许 / 确认 (y)", "key": "y", "is_other": False},
+                    {"index": 2, "label": "拒绝 / 取消 (n)", "key": "n", "is_other": False},
+                ],
+                "raw_tail": "\n".join(tail[-8:]),
+            }, activity
+
+    # Layer 4: Known terminal error extraction + proof-by-contradiction fallback
+    prompt_idx = -1
+    for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 6), -1):
+        s_ln = non_empty[i].strip()
+        if s_ln in (">", "›", "❯"):
+            prompt_idx = i
+            break
+    anchor_idx = prompt_idx
+    if anchor_idx < 0:
+        anchor_idx = len(non_empty)
+        if anchor_idx > 0 and ("│" in non_empty[anchor_idx - 1] or "Ctx " in non_empty[anchor_idx - 1]):
+            anchor_idx -= 1
+
+    if anchor_idx > 0:
+        err_block: List[str] = []
+        raw_block: List[str] = []
+        for i in range(anchor_idx - 1, max(-1, anchor_idx - 14), -1):
+            s_ln = non_empty[i].strip()
+            if not s_ln or set(s_ln) <= set("─━═-_=·•│ "):
+                if err_block:
+                    break
+                continue
+            if re.match(r"^[>›❯]\s+\S", s_ln):
+                break
+            raw_block.append(s_ln)
+            if re.match(r"^(?:How's the CLI experience|\[1\]\s*Good\b)", s_ln, re.I):
+                continue
+            err_block.append(s_ln)
+        err_block.reverse()
+        raw_block.reverse()
+
+        # 4a. Structured error lines (e.g. `⚠ NOT_FOUND (code 404): ...` + `Error ID: ...`)
+        err_msg = ""
+        err_detail = ""
+        for bl in err_block:
+            if re.match(r"^Error\s+ID\s*:", bl, re.I):
+                err_detail = bl.strip()
+            elif bl.startswith("⚠") or re.match(
+                r"^(?:API\s+Error|Error\s*:|Request\s+failed|Rate\s+limit|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|DEADLINE_EXCEEDED|HTTP\s+[45]\d\d)\b",
+                bl,
+                re.I,
+            ):
+                if not err_msg:
+                    err_msg = bl.lstrip("⚠ ").strip()
+        if err_msg:
+            return None, {
+                **activity,
+                "error": {
+                    "kind": "error",
+                    "message": err_msg[:260],
+                    "detail": err_detail[:160],
+                },
+            }
+
+        # 4b. Proof-by-contradiction fallback:
+        # Last turn has no assistant reply text yet, CLI is idle (not busy, no approval prompt),
+        # and either it returned to an idle `>` prompt or >4s elapsed since the last transcript event.
+        if awaiting_reply and (prompt_idx >= 0 or last_msg_age_secs >= 4.0):
+            # Exclude lines that are purely normal tool/thought lines if nothing else abnormal appeared
+            visible_tail = [
+                ln for ln in raw_block[-6:]
+                if not re.match(r"^[○●]\s+(?:Thought|Ran|Explored|Read|Edited|Wrote)\b", ln)
+            ]
+            snippet = "\n".join(visible_tail[-4:] if visible_tail else raw_block[-4:]).strip()
+            return None, {
+                **activity,
+                "error": {
+                    "kind": "stalled",
+                    "message": "对话已暂停且未生成回复（终端最后输出如下）",
+                    "detail": snippet[:360] if snippet else "请切换至原始终端查看详情，或点击重试。",
+                },
+            }
+
     return None, activity
 
 
@@ -3686,7 +3756,22 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             pending_prompt = None
             activity: Dict[str, Any] = {"busy": False, "label": ""}
             if not conv.resident_info and conv.tmux_window_id:
-                pending_prompt, activity = _inspect_pane_state(conv.tmux_window_id)
+                awaiting_reply = False
+                last_msg_age = 0.0
+                if msgs:
+                    last_m = msgs[-1]
+                    last_role = last_m.get("role")
+                    last_txt = str(last_m.get("text") or "").strip()
+                    if last_role == "user" or (last_role == "assistant" and not last_txt):
+                        awaiting_reply = True
+                    last_ts = _parse_iso_ts(last_m.get("ts"))
+                    if last_ts:
+                        last_msg_age = max(0.0, time.time() - last_ts)
+                pending_prompt, activity = _inspect_pane_state(
+                    conv.tmux_window_id,
+                    awaiting_reply=awaiting_reply,
+                    last_msg_age_secs=last_msg_age,
+                )
             self._send_json({
                 "ok": True,
                 "session": _serialize_conv(conv),

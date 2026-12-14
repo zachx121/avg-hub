@@ -1179,6 +1179,27 @@ mark.comment-hl:hover {
   margin-top: 2px;
 }
 .working-pill.show { display: inline-flex; }
+.pane-err-card {
+  display: none; margin-top: 10px;
+  padding: 10px 12px; border-radius: 10px;
+  background: rgba(220, 38, 38, .07);
+  border: 1px solid rgba(220, 38, 38, .32);
+  color: var(--err); font-size: 12.5px; line-height: 1.45;
+  flex-direction: column; gap: 6px;
+}
+.pane-err-card.show { display: flex; }
+.pane-err-top { display: flex; align-items: flex-start; gap: 7px; font-weight: 550; word-break: break-word; }
+.pane-err-detail { font-family: var(--mono); font-size: 11px; color: var(--ink3); padding-left: 20px; word-break: break-all; }
+.pane-err-acts { display: flex; align-items: center; gap: 6px; padding-left: 20px; margin-top: 2px; }
+.pane-err-btn {
+  height: 24px; padding: 0 9px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--surface);
+  color: var(--ink2); font-size: 11.5px; font-weight: 500;
+  cursor: pointer; transition: border-color .15s, color .15s, background .15s;
+}
+.pane-err-btn:hover { border-color: var(--acc); color: var(--acc); background: var(--acc-soft); }
+.pane-err-btn.primary { border-color: rgba(220, 38, 38, .35); color: var(--err); }
+.pane-err-btn.primary:hover { background: rgba(220, 38, 38, .12); }
 .w-dots {
   display: inline-flex; align-items: center; gap: 3.5px; flex-shrink: 0;
 }
@@ -2143,6 +2164,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
             <span class="w-dots"><i></i><i></i><i></i></span>
             <span class="w-lbl" id="workingLabel">Working…</span>
           </div>
+          <div class="pane-err-card" id="paneErrCard"></div>
         </div>
       </div>
       <div class="composer-wrap">
@@ -2178,7 +2200,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
             </div>
           </div>
           <div class="composer-foot">
-            <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭 · [/] 翻页</span>
+            <span class="comp-hint" id="compHint">Enter 发送 · Shift+Enter 换行 · ctrl+shift+n 新建 · ctrl+t/x 置顶/关闭 · [/] 翻页</span>
           </div>
         </div>
       </div>
@@ -3148,13 +3170,13 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     if (s.is_resident && state.mode === 'term') setMode('chat');
 
     if (s.is_resident) {
-      $('#compHint').textContent = '通过本地 inject.sock 直接投递给常驻信使 · ctrl + n 新建 · [/] 翻页';
+      $('#compHint').textContent = '通过本地 inject.sock 直接投递给常驻信使 · ctrl+shift+n 新建 · [/] 翻页';
     } else if (!s.has_tmux) {
       $('#compHint').textContent = s.pinned
-        ? '历史会话未唤醒 · 发送时自动后台恢复 · ctrl + n/t/x 新建/置顶/关闭 · [/] 翻页'
-        : '历史会话未唤醒 · 发送时自动后台恢复 · ctrl + n/t 新建/置顶 · [/] 翻页';
+        ? '历史会话未唤醒 · 发送时自动后台恢复 · ctrl+shift+n 新建 · ctrl+t/x 置顶/关闭 · [/] 翻页'
+        : '历史会话未唤醒 · 发送时自动后台恢复 · ctrl+shift+n 新建 · ctrl+t 置顶 · [/] 翻页';
     } else {
-      $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行 · ctrl + n/t/x 新建/置顶/关闭 · [/] 翻页';
+      $('#compHint').textContent = 'Enter 发送 · Shift+Enter 换行 · ctrl+shift+n 新建 · ctrl+t/x 置顶/关闭 · [/] 翻页';
     }
   }
 
@@ -3544,12 +3566,41 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   function renderWorkingPill(act) {
     const busy = Boolean(act && act.busy);
     const label = (act && act.label) || 'Working…';
+    const paneErr = (!busy && act && act.error && act.error.message) ? act.error : null;
     const wasBusy = state.activity.busy;
-    state.activity = { busy, label };
+    const prevErrMsg = state.activity.error?.message || '';
+    state.activity = { busy, label, error: paneErr };
     const pill = $('#workingPill');
     if (pill) {
       pill.classList.toggle('show', busy);
       if (busy) $('#workingLabel').textContent = label;
+    }
+    const errCard = $('#paneErrCard');
+    if (errCard) {
+      if (paneErr) {
+        const errSig = `${paneErr.message}|${paneErr.detail || ''}`;
+        if (errCard.dataset.errSig !== errSig) {
+          errCard.dataset.errSig = errSig;
+          errCard.innerHTML = `
+            <div class="pane-err-top"><span>⚠</span><span>${esc(paneErr.message)}</span></div>
+            ${paneErr.detail ? `<div class="pane-err-detail">${esc(paneErr.detail)}</div>` : ''}
+            <div class="pane-err-acts">
+              <button type="button" class="pane-err-btn primary" id="paneErrRetryBtn">发「继续」重试</button>
+              <button type="button" class="pane-err-btn" id="paneErrTermBtn">查看终端</button>
+            </div>`;
+          const rBtn = $('#paneErrRetryBtn');
+          if (rBtn) rBtn.onclick = () => sendQuickMessage('继续');
+          const tBtn = $('#paneErrTermBtn');
+          if (tBtn) tBtn.onclick = () => setMode('term');
+        }
+        errCard.classList.add('show');
+      } else {
+        errCard.classList.remove('show');
+        if (errCard.dataset.errSig) {
+          errCard.dataset.errSig = '';
+          errCard.innerHTML = '';
+        }
+      }
     }
     const s = currentSession();
     if (s) {
@@ -3557,7 +3608,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
     const stopBtn = $('#stopBtn');
     if (stopBtn) stopBtn.classList.toggle('show', Boolean(busy && s && !s.is_resident));
-    if (busy && !wasBusy && isNearBottom($('#chatScroll'))) {
+    if (((busy && !wasBusy) || (paneErr && paneErr.message !== prevErrMsg)) && isNearBottom($('#chatScroll'))) {
       $('#chatScroll').scrollTop = $('#chatScroll').scrollHeight;
     }
   }
@@ -6909,7 +6960,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   $('#scrim').onclick = () => { closeDrawer(); closeTasksDrawer(); };
 
   // Desktop keyboard shortcuts:
-  // - Ctrl+N -> open New Session modal defaulted to personal AGY Gemini-4-Neon(medium)
+  // - Ctrl+Shift+N -> open New Session modal defaulted to personal AGY Gemini-4-Neon(medium) (leaves Ctrl+N free for macOS cursor-down)
   // - Ctrl+T -> pin/unpin current session
   // - Ctrl+X -> close current Working session (when no text is selected)
   // - ArrowLeft (on landing page, when no input is focused, or when composer is empty) -> highlight current/first session
@@ -6918,13 +6969,17 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     if (e.isComposing) return;
     if (state.selectedId && state.mode === 'term') return;
 
-    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+    if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey) {
       const k = e.key.toLowerCase();
-      if (k === 'n') {
+      if (k === 'n' || e.code === 'KeyN') {
         e.preventDefault();
         openNewModal(true);
         return;
       }
+    }
+
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      const k = e.key.toLowerCase();
       if (k === 't') {
         const s = currentSession();
         if (s && !s._preparing && !s.is_resident) {

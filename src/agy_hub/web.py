@@ -2064,10 +2064,48 @@ def _inspect_pane_state(win_id: str) -> Tuple[Optional[Dict[str, Any]], Dict[str
             activity = {"busy": True, "label": (lbl or "Working...")[:80]}
             break
 
-    # 2. Detect interactive choice / permission approval menus
+    # 2. Detect interactive choice / permission approval menus & terminal-only API errors
     # Never trigger while busy or on plain prose numbered lists in normal assistant replies.
     if activity["busy"]:
         return None, activity
+
+    # 2a. Detect terminal-only API/runtime error printed right above the idle input prompt
+    # (e.g. `⚠ NOT_FOUND (code 404): Requested entity was not found.` + `Error ID: ...`,
+    # which agy/codex prints to TUI without writing a step into transcript.jsonl).
+    prompt_idx = -1
+    for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 6), -1):
+        s_ln = non_empty[i].strip()
+        if s_ln in (">", "›", "❯"):
+            prompt_idx = i
+            break
+    if prompt_idx > 0:
+        err_block: List[str] = []
+        for i in range(prompt_idx - 1, max(-1, prompt_idx - 12), -1):
+            s_ln = non_empty[i].strip()
+            if not s_ln or set(s_ln) <= set("─━═-_=·•│ "):
+                if err_block:
+                    break
+                continue
+            if re.match(r"^[>›❯]\s+\S", s_ln):
+                break
+            err_block.append(s_ln)
+        err_block.reverse()
+        if err_block:
+            err_msg = ""
+            err_detail = ""
+            for bl in err_block:
+                if re.match(r"^Error\s+ID\s*:", bl, re.I):
+                    err_detail = bl.strip()
+                elif bl.startswith("⚠") or re.match(r"^(?:API\s+Error|Error\s*:|Request\s+failed|Rate\s+limit|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|DEADLINE_EXCEEDED)\b", bl):
+                    err_msg = bl.lstrip("⚠ ").strip() if not err_msg else err_msg
+            if err_msg:
+                activity = {
+                    **activity,
+                    "error": {
+                        "message": err_msg[:260],
+                        "detail": err_detail[:120],
+                    },
+                }
 
     tail = non_empty[-16:]
     tail_text = "\n".join(tail)

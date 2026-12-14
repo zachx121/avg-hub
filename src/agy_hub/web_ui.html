@@ -5406,15 +5406,16 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
 
     let msg = '';
     if (draftComments.length) {
-      const fmtBlock = c => {
-        const qLines = String(c.quote || '').split('\n').map(l => `> ${l}`).join('\n');
-        return `${qLines}\n${c.comment}`;
+      const fmtBlock = (c, prefix = '') => {
+        const refTag = c.kind === 'subagent' ? '[引用子代理]' : '[引用前文]';
+        const qText = String(c.quote || '').trim();
+        const cText = String(c.comment || '').trim();
+        return `${prefix}${refTag} ${qText}\n[我的批注] ${cText}`;
       };
-      if (draftComments.length === 1) {
-        msg = fmtBlock(draftComments[0]);
-      } else {
-        msg = draftComments.map((c, idx) => `${idx + 1}.\n${fmtBlock(c)}`).join('\n\n');
-      }
+      const body = draftComments.length === 1
+        ? fmtBlock(draftComments[0])
+        : draftComments.map((c, idx) => fmtBlock(c, `${idx + 1}. `)).join('\n\n');
+      msg = `以下是结合你前文的针对性批注：\n${body}`;
     }
     if (rawMsg) {
       msg = msg ? `${msg}\n\n${rawMsg}` : rawMsg;

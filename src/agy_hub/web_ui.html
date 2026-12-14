@@ -2914,8 +2914,14 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     return '';
   }
 
+  function stripPastedWrap(text) {
+    return String(text || '')
+      .replace(/<pasted_content\b[^>]*>\r?\n?/gi, '')
+      .replace(/\r?\n?<\/pasted_content[^>]*>/gi, '');
+  }
+
   function renderUserBubbleHtml(text) {
-    const raw = String(text || '');
+    const raw = stripPastedWrap(text);
     const imgs = [];
     const cleaned = raw.replace(/\[已上传图片:\s*(\/[^\]\n]+)\]/g, (m, p) => {
       const src = resolveImgUrl(p.trim());
@@ -3161,7 +3167,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             </div>
             <div class="si-row2">
               ${badge}
-              <span class="si-sub">${esc(s.summary)}</span>
+              <span class="si-sub">${esc(stripPastedWrap(s.summary))}</span>
             </div>
           </div>`;
       }
@@ -4089,7 +4095,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             const fa = m.from_agent;
             const badge = fa.kind === 'messenger' ? '信使' : (fa.kind === 'parent' ? '主对话' : 'Agent');
             const aMeta = tStr ? `<div class="msg-meta"><span>${esc(tStr)}</span></div>` : '';
-            return `<div class="msg agent-in"${fpAttr}><div class="msg-agent-card"><div class="msg-agent-hdr"><span class="msg-agent-pill">${badge}</span><span>来自 ${esc(fa.sender)}</span></div><div>${esc(fa.body)}</div></div>${aMeta}</div>`;
+            return `<div class="msg agent-in"${fpAttr}><div class="msg-agent-card"><div class="msg-agent-hdr"><span class="msg-agent-pill">${badge}</span><span>来自 ${esc(fa.sender)}</span></div><div>${esc(stripPastedWrap(fa.body))}</div></div>${aMeta}</div>`;
           }
           const uMeta = tStr ? `<div class="msg-meta"><span>${esc(tStr)}</span></div>` : '';
           return `<div class="msg user"${fpAttr}><div class="msg-user-bubble">${renderUserBubbleHtml(m.text)}</div>${uMeta}</div>`;

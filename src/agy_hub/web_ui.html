@@ -1895,6 +1895,30 @@ mark.comment-hl:hover {
   border-left: 1.5px solid var(--line);
   display: flex; flex-direction: column;
 }
+.td-res-subgrp {
+  display: block;
+}
+.td-res-subgrp + .td-res-subgrp {
+  border-top: 1px dashed var(--line);
+  margin-top: 2px;
+  padding-top: 2px;
+}
+.td-res-subgrp-sum {
+  list-style: none; cursor: pointer; user-select: none;
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 2px; border-radius: 5px;
+  font-size: 11.5px; font-weight: 540; color: var(--ink2);
+  transition: color .14s, background .14s;
+}
+.td-res-subgrp-sum::-webkit-details-marker { display: none; }
+.td-res-subgrp-sum:hover { color: var(--ink); background: var(--surface2); }
+.td-res-subgrp[open] > .td-res-subgrp-sum .td-res-grp-chev { transform: rotate(90deg); }
+.td-res-sublist {
+  margin: 1px 0 4px 6px;
+  padding-left: 8px;
+  border-left: 1.5px solid var(--line);
+  display: flex; flex-direction: column;
+}
 .td-res-row {
   display: flex; flex-direction: column; gap: 2px;
   padding: 5px 2px;
@@ -7051,6 +7075,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     body.querySelectorAll('details.td-res-grp[data-res-grp]').forEach(el => {
       prevResGrpOpen[el.dataset.resGrp] = el.open;
     });
+    const prevResSubGrpOpen = {};
+    body.querySelectorAll('details.td-res-subgrp[data-res-subgrp]').forEach(el => {
+      prevResSubGrpOpen[el.dataset.resSubgrp] = el.open;
+    });
     const prevLogs = {};
     body.querySelectorAll('.td-log[data-log-id]').forEach(el => {
       const lid = el.dataset.logId;
@@ -7160,12 +7188,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           ${sortedResGroups.map(([gName, items]) => {
             const meta = resGroupMeta[gName] || { cls: 'other' };
             const isOpen = (gName in prevResGrpOpen) ? prevResGrpOpen[gName] : false;
-            const rowsHtml = items.map(r => {
+            const renderResRow = (r, hideBadge = false) => {
               const target = String(r.target || '');
               const isUrl = /^https?:\/\//i.test(target);
               const boxUrl = !isUrl ? buildBoxFileUrl(target) : '';
               const openHref = isUrl ? target : boxUrl;
-              const badge = String(r.tag || '').trim();
+              const badge = hideBadge ? '' : String(r.tag || '').trim();
               const badgeHtml = badge ? `<span class="td-res-subtag ${esc(meta.cls)}">${esc(badge)}</span>` : '';
               const nameHtml = openHref
                 ? `<a class="td-res-name" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer" title="${esc(target)}">${esc(r.title)}</a>`
@@ -7180,7 +7208,38 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
                 </div>
                 ${noteHtml}
               </div>`;
-            }).join('');
+            };
+            // Sub-group by `tag` for 线上资源 (whenever tagged items exist) or any large group (>=6 items & >=2 distinct tags)
+            const tagBuckets = new Map();
+            let nonEmptyTags = 0;
+            for (const r of items) {
+              const t = String(r.tag || '').trim();
+              const key = t || '其他';
+              if (!tagBuckets.has(key)) {
+                tagBuckets.set(key, { tag: t, items: [] });
+                if (t) nonEmptyTags += 1;
+              }
+              tagBuckets.get(key).items.push(r);
+            }
+            const useSubGroups = (gName === '线上资源' && nonEmptyTags >= 1) || (items.length >= 6 && nonEmptyTags >= 2);
+            const innerHtml = useSubGroups
+              ? [...tagBuckets.entries()].map(([subName, bucket]) => {
+                  const subKey = `${gName}::${subName}`;
+                  const subOpen = (subKey in prevResSubGrpOpen) ? prevResSubGrpOpen[subKey] : false;
+                  const subCls = bucket.tag ? meta.cls : 'other';
+                  const subRowsHtml = bucket.items.map(r => renderResRow(r, true)).join('');
+                  return `<details class="td-res-subgrp" data-res-subgrp="${esc(subKey)}" ${subOpen ? 'open' : ''}>
+                    <summary class="td-res-subgrp-sum">
+                      <span class="td-res-subtag ${esc(subCls)}">${esc(subName)}</span>
+                      <span class="td-res-grp-r">
+                        <span class="td-res-grp-cnt">${bucket.items.length}</span>
+                        <span class="td-res-grp-chev">▸</span>
+                      </span>
+                    </summary>
+                    <div class="td-res-sublist">${subRowsHtml}</div>
+                  </details>`;
+                }).join('')
+              : items.map(r => renderResRow(r, false)).join('');
             return `<details class="td-res-grp" data-res-grp="${esc(gName)}" ${isOpen ? 'open' : ''}>
               <summary class="td-res-grp-sum">
                 <span class="td-res-grp-dot ${esc(meta.cls)}"></span>
@@ -7190,7 +7249,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
                   <span class="td-res-grp-chev">▸</span>
                 </span>
               </summary>
-              <div class="td-res-list">${rowsHtml}</div>
+              <div class="td-res-list">${innerHtml}</div>
             </details>`;
           }).join('')}
         </div>`

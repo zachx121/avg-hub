@@ -136,31 +136,53 @@ agy-hub milestone clear
 
 用于把与当前项目相关的关键入口沉淀到 AGY Hub 右侧 `Workspace -> RESOURCES` 栏（AGY / Codex / CC 通用，跨 `/compact` 持久保留）。**代码不做正则/关键词猜测，完全由 Agent 按下列设计思路显式指定 `group`（二级分栏）与 `tag`（短微标）**。
 
-**分级合并设计原则**：
+**分级合并与排序设计原则**：
 - 右侧空间有限，**必须先按资源性质合并到二级分栏**（默认折叠，点开看紧凑列表行），不要把所有链接和路径平铺成一长串。
-- 推荐按以下 4 个标准二级分栏归类（若项目有特殊模块，也允许自定义简洁的中文 `group` 名）：
-  1. **`线上资源`**（`group: "线上资源"`）：一切**在线运行/调度的生产与准生产实体**——如 Dorado 调度任务（`tag: "Dorado"`）、Abox CronJob（`tag: "Cron"`）、Merlin 实时 GPU 服务（`tag: "Merlin"`）、TensorTok 调度（`tag: "TensorTok"`）、Maxwell 规则与因子（`tag: "Maxwell"`）、TCE 服务（`tag: "TCE"`）、Aeolus 看板（`tag: "Aeolus"`）、Viking 向量库（`tag: "Viking"`）等。
-  2. **`WebApp`**（`group: "WebApp"`）：给人打开浏览、复核、交互的 Web 页面（如 ABox 上的审阅台 / 看板、妙搭页面等）。
-  3. **`文档`**（`group: "文档"`）：飞书文档/表格/Wiki/Base（`tag: "飞书"`）以及本机 `.md` / `.pdf` 评测报告与设计文档（`tag: "MD"`）。本机文件务必写**绝对路径**（如 `/root/workspace/.../report.md`），WebApp 会自动让资源名称可直接点击在 File Browser 中打开。
-  4. **`代码与数据`**（`group: "代码与数据"`）：Git 代码仓（`tag: "Repo"`）、关键本机数据/脚本目录（`tag: "Dir"`）、TOS/HDFS 存储前缀（`tag: "TOS"` / `"HDFS"`）。
+- **三级子级折叠（按 `tag` 自动聚合）**：WebApp 前端会自动把 `线上资源` 下带 `tag` 的条目按 `tag` 聚合成子级折叠分组（默认折叠、带计数、展开后条目不再重复显示同名 tag 徽标，保持首次出现顺序）；其他分栏当条目数 `>= 6` 且包含 `>= 2` 种不同 `tag` 时也会自动触发同样的子级折叠。因此同平台/同类条目务必使用一致的 `tag` 命名。
+- 推荐按以下 4 个标准二级分栏归类（若项目有特殊模块，也允许自定义简洁的中文 `group` 名），并遵循各分栏内部排序范式：
+  1. **`线上资源`**（`group: "线上资源"`）：一切**在线运行/调度的生产与准生产实体**——按 `tag` 聚成子级分组（`Merlin` / `TCC` / `Maxwell` / `Dorado` / `Cron` / `TensorTok` / `TCE` / `Aeolus` / `Viking` 等），同平台条目收在一组；`title` 必须写明真实服务名/配置名/因子名/规则名及关键 ID（如 `solicitation_qwen35_2b_sft_post_render (2B)`、`2B Factor: solicitation_qwen35_2b_post_render_sft (24577)`），不要只写泛称。
+  2. **`WebApp`**（`group: "WebApp"`）：给人打开浏览、复核、交互的 Web 页面——写 ABox 实际访问路径（如 `https://devbox.tiktok-row.net/<user>/_a/<app>/`）或妙搭 URL，`description` 简写核心 Tab/用途。
+  3. **`文档`**（`group: "文档"`）：飞书文档/表格/Wiki/Base（`tag: "飞书"`）以及本机 `.md` / `.pdf` / `.json` 评测报告与设计文档（`tag: "MD"`）。**最新、最核心的结论报告置顶**；飞书文档保持原标题；本机文件务必写**绝对路径**（如 `/root/workspace/.../report.md`），WebApp 会自动让资源名称可直接点击在 File Browser 中打开。
+  4. **`代码与数据`**（`group: "代码与数据"`）：按 **核心资产优先** 排序，推荐顺序：
+     1. `tag: "数据集"` 置顶（最新 Goldenset / 最新正式训练集 / 全量测试集目录，写明版本与条数）
+     2. `tag: "TOS"` / `"HDFS"`（模型权重前缀与同步目录）
+     3. `tag: "Repo"`（Git 代码仓，注明关键分支与子目录）
+     4. `tag: "Dir"`（本机核心实验/数据目录）
 - **字段书写规范**：
-  - `title`：简洁一眼能懂的名称（如 `Dorado 每日导出 (308673834)`、`多帧聚类方案定稿`），不塞完整 URL 或长路径。**飞书文档（含 Wiki / 表格 / Base）的 `title` 统一直接使用飞书文档本身的原标题，不要重新起名或自行改写；原标题超长时保留前缀并在末尾加 `...` 截断即可**。
+  - `title`：简洁一眼能懂的名称，不塞完整 URL 或长路径；线上资源写明真实配置/服务/因子/规则名及关键 ID。**飞书文档（含 Wiki / 表格 / Base）的 `title` 统一直接使用飞书文档本身的原标题，不要重新起名或自行改写；原标题超长时保留前缀并在末尾加 `...` 截断即可**。
   - `target`：完整 URL、本机绝对路径（`/root/...`）、TOS 路径或线上服务/规则标识；HTTP 链接与本机绝对路径点击资源名称即可直接新标签打开。
-  - `tag`（可选）：2~8 字简短微标，用于区分同组内的具体平台或格式（如 `Dorado` / `Merlin` / `Cron` / `MD` / `飞书` / `Repo` / `TOS`）；同组无需区分时（如 `WebApp`）可省略。
+  - `tag`（可选）：2~8 字简短微标，用于区分同组内的具体平台或格式（如 `Merlin` / `TCC` / `Maxwell` / `Dorado` / `Cron` / `MD` / `飞书` / `数据集` / `TOS` / `Repo` / `Dir`）；同组无需区分时（如 `WebApp`）可省略。
   - `description` / `--note`（可选）：一句极简说明（用途、分支、调度时间或关键版本），不重复路径。
+
+**内部平台可点击跳转 URL 拼接模板**：
+能拼出浏览器直达链接的线上资源，**优先填完整 `https://...` 作为 `target`**，点击名称即可直达对应页面；若缺少关键 ID 或拼不出来，**不要瞎猜**，留纯文本标识并询问用户：
+- **Merlin 推理服务 (ROW / i18n-tt)**：
+  - 服务总览/部署列表：`https://ml.tiktok-row.net/deployment/serviceList/service/detail/<psm>/deploy`
+  - 指定部署详情：`https://ml.tiktok-row.net/deployment/serviceList/service/detail/<psm>/deploy/<deployment_id>`
+- **TCC 动态配置 (ROW)**：
+  - 按配置名直达搜索：`https://cloud.tiktok-row.net/tcc/namespace/<namespace>?by_key=false&condition=name&configId=&dir_path=all_dir&env=prod&filter_empty_dir=false&filter_no_tag=false&keyword=<config_name>&order=&pn=1&region=all_region&release_operator=&release_status=&rn=10&scope=all&source=&tab=&x-global-detail-tab=i18n&x-resource-account=public&x-bc-region-id=bytedance`
+- **Maxwell 风控平台 (SG / ROW)**：
+  - Factor 按名称直达搜索：`https://bric-sg.tiktok-row.net/maxwell/ns/<namespace_id>/risk-defence/factors?is_mine=all&keyword=<factor_name>&pn=1&rn=10&total=1`
+  - 单条 Rule 详情页：`https://bric-sg.tiktok-row.net/maxwell/ns/<namespace_id>/risk-defence/rules/<rule_id>?mode=view`
+  - 同前缀规则组搜索：`https://bric-sg.tiktok-row.net/maxwell/ns/<namespace_id>/risk-defence/rules?is_mine=all&keyword=<rule_name_prefix>&pn=1&rn=10`
+- **Dorado 任务 (SG)**：
+  - 节点详情页：`https://dataleap-sg.tiktok-row.net/dorado/development/node/<node_token>?project=<project_id>`
 
 ```bash
 # 方式 1：批量整理写入（最推荐，由 Agent 统筹分级后一次性写入）
 agy-hub resource set --stdin <<'EOF'
 [
-  {"group": "线上资源", "tag": "Dorado", "title": "每日导出任务 (308673834)", "target": "https://dataleap-sg.tiktok-row.net/...", "description": "09:10 导出并触发 ABox + GPU 聚类"},
-  {"group": "线上资源", "tag": "Merlin", "title": "Qwen3.5-2B v6.0 推理服务", "target": "zp2b_q35_serving", "description": "ROW A10G vLLM 0.31.0"},
-  {"group": "线上资源", "tag": "Cron",   "title": "每日聚类汇总定时任务", "target": "abox cron: daily_cluster_report", "description": "每天 10:00 推送飞书"},
+  {"group": "线上资源", "tag": "Merlin",  "title": "Qwen3.5-2B v6.3 (bric.feed.qwen35_2b)", "target": "https://ml.tiktok-row.net/deployment/serviceList/service/detail/bric.feed.qwen35_2b/deploy", "description": "my2 B40 x4, DEFAULT_LORA=zp_v6_3"},
+  {"group": "线上资源", "tag": "TCC",     "title": "solicitation_qwen35_2b_sft_post_render", "target": "https://cloud.tiktok-row.net/tcc/namespace/bric.algo.gce?by_key=false&condition=name&configId=&dir_path=all_dir&env=prod&filter_empty_dir=false&filter_no_tag=false&keyword=solicitation_qwen35_2b_sft_post_render&order=&pn=1&region=all_region&release_operator=&release_status=&rn=10&scope=all&source=&tab=&x-global-detail-tab=i18n&x-resource-account=public&x-bc-region-id=bytedance", "description": "2B GCE 计算图, SG-Central"},
+  {"group": "线上资源", "tag": "Maxwell", "title": "2B Factor: solicitation_qwen35_2b_post_render_sft (24577)", "target": "https://bric-sg.tiktok-row.net/maxwell/ns/1311/risk-defence/factors?is_mine=all&keyword=solicitation_qwen35_2b_post_render_sft&pn=1&rn=10&total=1", "description": "Scene 1311, ROW 50% 分流"},
+  {"group": "线上资源", "tag": "Dorado",  "title": "Scene1311 每日导出任务 (308673834)", "target": "https://dataleap-sg.tiktok-row.net/dorado/development/node/308673834?project=12345", "description": "09:10 导出并触发 ABox + GPU 聚类"},
+  {"group": "线上资源", "tag": "Cron",    "title": "Scene1311 兜底补漏定时任务", "target": "abox cron: scene1311_catchup", "description": "每 2 小时扫描 TOS 待消费日期"},
   {"group": "WebApp",   "title": "zp-bench 审阅台", "target": "https://devbox.tiktok-row.net/bric_tong.zhou1/zp-bench", "description": "规则命中 / 每日Trend / 冲突簇复核"},
+  {"group": "文档",     "tag": "MD",     "title": "20.36k 纯血三集冲突审计报告 (v6.3)", "target": "/root/workspace/reports/conflict_report_v63.md", "description": "含 Top 15 高优冲突簇明细"},
   {"group": "文档",     "tag": "飞书",   "title": "项目主方案文档", "target": "https://bytedance.my.larkoffice.com/docx/xxxx", "description": "整体架构与评测结论"},
-  {"group": "文档",     "tag": "MD",     "title": "多帧聚类方案定稿", "target": "/root/workspace/reports/design.md", "description": "S0~S3 架构与 H1/H2 实测"},
-  {"group": "代码与数据", "tag": "Repo", "title": "Serving 服务仓 (bric_feed_cn_issue)", "target": "/root/workspace/bric_feed_cn_issue", "description": "master 分支"},
-  {"group": "代码与数据", "tag": "TOS",  "title": "SG LoRA 权重前缀", "target": "tos://bric-feed-frame-extract-v3-sg/...", "description": "4B v5.3 与 2B v6.0 权重"}
+  {"group": "代码与数据", "tag": "数据集", "title": "Goldenset v3.1 (4,200 条)", "target": "/root/workspace/data/goldenset_v31", "description": "最新线上评测基准"},
+  {"group": "代码与数据", "tag": "TOS",   "title": "SG LoRA 权重前缀", "target": "tos://bric-feed-frame-extract-v3-sg/...", "description": "4B v5.3 与 2B v6.3 权重"},
+  {"group": "代码与数据", "tag": "Repo",  "title": "Serving 服务仓 (bric_feed_cn_issue)", "target": "/root/workspace/bric_feed_cn_issue", "description": "master 分支"}
 ]
 EOF
 

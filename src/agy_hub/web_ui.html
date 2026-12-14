@@ -3955,6 +3955,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       state.renderedMsgCount = msgs.length;
       const serverQueued = Array.isArray(data.queued) ? data.queued : [];
 
+      const normForMatch = s => stripPastedWrap(s)
+        .replace(/[\u200B-\u200D\uFEFF\u2060\u00AD]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
       if (!isFromCache) {
       // Bridge the dispatch gap: when the server dispatcher pops a queued message and injects it,
       // it leaves `data.queued` immediately, while the underlying engine takes ~0.5-2s to write it
@@ -3962,16 +3967,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const prevSq = state.lastServerQueued[id] || [];
       if (prevSq.length) {
         const curSqIds = new Set(serverQueued.map(x => x.id));
-        const recentUserTextsNow = msgs.slice(-12).filter(m => m.role === 'user').map(m => m.text.trim());
+        const recentUserTextsNow = msgs.slice(-12).filter(m => m.role === 'user').map(m => normForMatch(m.text));
         for (const pq of prevSq) {
           if (curSqIds.has(pq.id) || state.cancelledQids.has(pq.id)) continue;
-          const trimmed = String(pq.text || '').trim();
+          const trimmed = normForMatch(pq.text);
           if (!trimmed) continue;
           const needle = trimmed.slice(0, 60);
           const alreadyPersisted = recentUserTextsNow.some(t => t === trimmed || (needle.length >= 4 && t.includes(needle)));
           if (alreadyPersisted) continue;
           if (!state.pendingSends[id]) state.pendingSends[id] = [];
-          const dup = state.pendingSends[id].some(x => x.id === pq.id || x.text.trim() === trimmed);
+          const dup = state.pendingSends[id].some(x => x.id === pq.id || normForMatch(x.text) === trimmed);
           if (!dup) {
             state.pendingSends[id].push({
               id: pq.id,
@@ -3989,7 +3994,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const qList = state.pendingSends[id] || [];
       if (qList.length) {
         const recentMsgs = msgs.slice(-12);
-        const recentUserTexts = recentMsgs.filter(m => m.role === 'user').map(m => m.text.trim());
+        const recentUserTexts = recentMsgs.filter(m => m.role === 'user').map(m => normForMatch(m.text));
         const recentSysTs = recentMsgs
           .filter(m => m.role === 'system' && m.ts)
           .map(m => Date.parse(m.ts))
@@ -4001,7 +4006,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           if (p.failed) return true;
           if (isBusy) p.sawBusy = true;
           if (nowMs - p.ts > 120000) return false;
-          const trimmed = p.text.trim();
+          const trimmed = normForMatch(p.text);
           const isCompact = /^\/compact(\s|$)/i.test(trimmed);
           const isSlash = /^\/[a-z0-9_-]+(\s|$)/i.test(trimmed);
           if (isCompact) {
@@ -4058,7 +4063,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           return `<div class="msg user send-err" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag err"><i></i>${errTxt}</span><span>· ${esc(tStr)}</span><span class="q-acts"><button type="button" class="q-btn" data-f-retry="${esc(p.id)}" title="重新发送">↻ 重发</button><button type="button" class="q-btn" data-f-edit="${esc(p.id)}" title="覆盖到输入框重新编辑">✎ 编辑</button><button type="button" class="q-btn danger" data-f-cancel="${esc(p.id)}" title="删除此条失败消息">✕ 取消</button></span></div></div>`;
         }
         const isCompact = /^\/compact(\s|$)/i.test(p.text.trim());
-        const isWaitingInQueue = Boolean(p.busyWhenSent || state.activity.busy);
+        const isWaitingInQueue = Boolean(p.busyWhenSent);
         const statusTxt = isWaitingInQueue
           ? '排队中，等待当前步骤完成'
           : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');

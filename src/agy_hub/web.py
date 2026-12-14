@@ -2072,15 +2072,23 @@ def _inspect_pane_state(win_id: str) -> Tuple[Optional[Dict[str, Any]], Dict[str
     # 2a. Detect terminal-only API/runtime error printed right above the idle input prompt
     # (e.g. `⚠ NOT_FOUND (code 404): Requested entity was not found.` + `Error ID: ...`,
     # which agy/codex prints to TUI without writing a step into transcript.jsonl).
-    prompt_idx = -1
+    # Note: the bottom `>` prompt may occasionally be replaced by an inline survey prompt
+    # (e.g. `How's the CLI experience so far?` / `[1] Good [2] Fine [3] Bad [0] Skip`),
+    # so fall back to scanning right above the bottom status line when `>` is absent.
+    anchor_idx = -1
     for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 6), -1):
         s_ln = non_empty[i].strip()
         if s_ln in (">", "›", "❯"):
-            prompt_idx = i
+            anchor_idx = i
             break
-    if prompt_idx > 0:
+    if anchor_idx < 0:
+        anchor_idx = len(non_empty)
+        # Skip bottom status bar line (e.g. `Gemini 4 Neon ... │ Ctx ...`)
+        if anchor_idx > 0 and ("│" in non_empty[anchor_idx - 1] or "Ctx " in non_empty[anchor_idx - 1]):
+            anchor_idx -= 1
+    if anchor_idx > 0:
         err_block: List[str] = []
-        for i in range(prompt_idx - 1, max(-1, prompt_idx - 12), -1):
+        for i in range(anchor_idx - 1, max(-1, anchor_idx - 14), -1):
             s_ln = non_empty[i].strip()
             if not s_ln or set(s_ln) <= set("─━═-_=·•│ "):
                 if err_block:
@@ -2088,6 +2096,9 @@ def _inspect_pane_state(win_id: str) -> Tuple[Optional[Dict[str, Any]], Dict[str
                 continue
             if re.match(r"^[>›❯]\s+\S", s_ln):
                 break
+            # Skip inline CLI feedback survey lines sitting between the error and status bar
+            if re.match(r"^(?:How's the CLI experience|\[1\]\s*Good\b)", s_ln, re.I):
+                continue
             err_block.append(s_ln)
         err_block.reverse()
         if err_block:

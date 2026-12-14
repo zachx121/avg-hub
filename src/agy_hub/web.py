@@ -2413,7 +2413,7 @@ def _transcript_path_for_handoff(conv_id: str, engine: str, cwd: str = "") -> st
     if engine == "claude":
         p = _find_claude_transcript(conv_id, cwd=cwd)
         return str(p) if p else ""
-    p = _hub.brain_dir(conv_id) / ".system_generated" / "logs" / "transcript.jsonl"
+    p = _hub.APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
     return str(p) if p.is_file() else ""
 
 

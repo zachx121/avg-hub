@@ -141,11 +141,11 @@ agy-hub milestone clear
 - 推荐按以下 4 个标准二级分栏归类（若项目有特殊模块，也允许自定义简洁的中文 `group` 名）：
   1. **`线上资源`**（`group: "线上资源"`）：一切**在线运行/调度的生产与准生产实体**——如 Dorado 调度任务（`tag: "Dorado"`）、Abox CronJob（`tag: "Cron"`）、Merlin 实时 GPU 服务（`tag: "Merlin"`）、TensorTok 调度（`tag: "TensorTok"`）、Maxwell 规则与因子（`tag: "Maxwell"`）、TCE 服务（`tag: "TCE"`）、Aeolus 看板（`tag: "Aeolus"`）、Viking 向量库（`tag: "Viking"`）等。
   2. **`WebApp`**（`group: "WebApp"`）：给人打开浏览、复核、交互的 Web 页面（如 ABox 上的审阅台 / 看板、妙搭页面等）。
-  3. **`文档`**（`group: "文档"`）：飞书文档/表格/Wiki/Base（`tag: "飞书"`）以及本机 `.md` / `.pdf` 评测报告与设计文档（`tag: "MD"`）。本机文件务必写**绝对路径**（如 `/root/workspace/.../report.md`），WebApp 会自动在右侧生成「`⧉` 复制绝对路径 + `↗` 在 File Browser 打开」双按钮。
+  3. **`文档`**（`group: "文档"`）：飞书文档/表格/Wiki/Base（`tag: "飞书"`）以及本机 `.md` / `.pdf` 评测报告与设计文档（`tag: "MD"`）。本机文件务必写**绝对路径**（如 `/root/workspace/.../report.md`），WebApp 会自动让资源名称可直接点击在 File Browser 中打开。
   4. **`代码与数据`**（`group: "代码与数据"`）：Git 代码仓（`tag: "Repo"`）、关键本机数据/脚本目录（`tag: "Dir"`）、TOS/HDFS 存储前缀（`tag: "TOS"` / `"HDFS"`）。
 - **字段书写规范**：
-  - `title`：简洁一眼能懂的名称（如 `Dorado 每日导出 (308673834)`、`多帧聚类方案定稿`），不塞完整 URL 或长路径。
-  - `target`：完整 URL、本机绝对路径（`/root/...`）、TOS 路径或线上服务/规则标识；HTTP 链接与本机绝对路径会自动生成跳转按钮。
+  - `title`：简洁一眼能懂的名称（如 `Dorado 每日导出 (308673834)`、`多帧聚类方案定稿`），不塞完整 URL 或长路径。**飞书文档（含 Wiki / 表格 / Base）的 `title` 统一直接使用飞书文档本身的原标题，不要重新起名或自行改写；原标题超长时保留前缀并在末尾加 `...` 截断即可**。
+  - `target`：完整 URL、本机绝对路径（`/root/...`）、TOS 路径或线上服务/规则标识；HTTP 链接与本机绝对路径点击资源名称即可直接新标签打开。
   - `tag`（可选）：2~8 字简短微标，用于区分同组内的具体平台或格式（如 `Dorado` / `Merlin` / `Cron` / `MD` / `飞书` / `Repo` / `TOS`）；同组无需区分时（如 `WebApp`）可省略。
   - `description` / `--note`（可选）：一句极简说明（用途、分支、调度时间或关键版本），不重复路径。
 

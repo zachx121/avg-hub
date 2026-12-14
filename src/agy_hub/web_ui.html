@@ -2968,19 +2968,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       });
 
       const imgs = [];
-      // 2d. Extract Markdown images ![alt](url) and local image links [label](file:///...img)
+      // 2d. Extract Markdown images ![alt](url) only (plain [label](file://...) stays as link/code, avoiding duplicate previews)
       raw = raw.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) => {
         const srcUrl = resolveImgUrl(url);
         if (!srcUrl) return m;
         const cap = (alt || url.split('/').pop() || '').trim();
         imgs.push(`<figure class="md-img-card"><img src="${esc(srcUrl)}" alt="${esc(cap)}" data-lightbox="1" data-cap="${esc(cap)}" loading="lazy">${cap ? `<figcaption class="md-img-cap">${esc(cap)}</figcaption>` : ''}</figure>`);
-        return `\x00IM${imgs.length - 1}\x00`;
-      });
-      raw = raw.replace(/\[([^\]]+)\]\(((?:file:\/\/|\/)[^)\s]+\.(?:png|jpe?g|webp|gif|svg|bmp))\)/gi, (m, label, url) => {
-        const srcUrl = resolveImgUrl(url);
-        if (!srcUrl) return m;
-        const cap = (label || url.split('/').pop() || '').trim();
-        imgs.push(`<code>${esc(label)}</code><figure class="md-img-card"><img src="${esc(srcUrl)}" alt="${esc(cap)}" data-lightbox="1" data-cap="${esc(cap)}" loading="lazy"><figcaption class="md-img-cap">${esc(cap)}</figcaption></figure>`);
         return `\x00IM${imgs.length - 1}\x00`;
       });
 

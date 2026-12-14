@@ -1878,17 +1878,12 @@ mark.comment-hl:hover {
 .push-status-card.ok { border-color: rgba(22, 163, 74, .32); background: rgba(22, 163, 74, .06); }
 .push-status-card.warn { border-color: rgba(217, 119, 6, .35); background: rgba(217, 119, 6, .07); }
 .push-actions-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
-.push-mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 12px; }
-.push-mode-opt { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--surface); text-align: left; cursor: pointer; font-size: 12px; color: var(--ink2); transition: all .12s; }
-.push-mode-opt:hover { border-color: var(--acc); color: var(--ink); }
-.push-mode-opt.on { border-color: var(--acc); background: var(--acc-soft); color: var(--acc); font-weight: 600; }
-.push-mode-opt small { display: block; font-weight: 400; font-size: 11px; opacity: .82; margin-top: 2px; }
 .push-sub-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; margin-top: 6px; }
 .push-sub-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--rail); font-size: 12px; }
 .push-sub-meta { min-width: 0; flex: 1; }
 .push-sub-name { color: var(--ink); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .push-sub-host { color: var(--ink3); font-size: 11px; }
-.push-check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink2); cursor: pointer; margin: 10px 0 12px; user-select: none; }
+.push-check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink2); cursor: pointer; margin: 8px 0; user-select: none; }
 
 /* Right Background Tasks / Subagents Drawer (collapsed by default) */
 .tasks-drawer {
@@ -2825,14 +2820,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       <button class="btn-primary" id="pushToggleSubBtn" style="height:34px;padding:0 14px;font-size:13px">开启本机推送</button>
       <button class="btn-ghost" id="pushTestBtn" style="height:34px;padding:0 14px;font-size:13px">发送测试通知</button>
     </div>
-    <div style="font-size:12px;font-weight:600;color:var(--ink2);margin-bottom:6px">自动推送范围</div>
-    <div class="push-mode-grid" id="pushModeGrid">
-      <button type="button" class="push-mode-opt" data-mode="all">全部对话<small>回复完成 + 需确认/报错</small></button>
-      <button type="button" class="push-mode-opt" data-mode="pinned_and_attention">置顶 + 异常<small>置顶回复 + 全部需确认/报错</small></button>
-      <button type="button" class="push-mode-opt" data-mode="attention_only">仅需介入/报错<small>安静模式，仅卡住时提醒</small></button>
-      <button type="button" class="push-mode-opt" data-mode="off">暂停自动推送<small>仍可手动触发通知</small></button>
-    </div>
     <label class="push-check-row">
+      <input type="checkbox" id="pushAttentionChk">
+      <span>会话需要输入、发生异常或阻塞报错时自动兜底提醒</span>
+    </label>
+    <label class="push-check-row" style="margin-bottom:12px">
       <input type="checkbox" id="pushLarkFallbackChk">
       <span>Web Push 不可达时降级发飞书私信兜底</span>
     </label>
@@ -8725,7 +8717,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     reg: null,
     sub: null,
     vapidKey: '',
-    config: { mode: 'all', lark_fallback: false },
+    config: { attention_alerts: true, lark_fallback: false },
     subscriptions: [],
   };
 
@@ -8814,9 +8806,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
     if (testBtn) testBtn.disabled = pushState.subscriptions.length === 0 && !pushState.sub;
 
-    $$('#pushModeGrid .push-mode-opt').forEach(el => {
-      el.classList.toggle('on', el.dataset.mode === (pushState.config.mode || 'all'));
-    });
+    const attChk = $('#pushAttentionChk');
+    if (attChk) attChk.checked = pushState.config.attention_alerts !== false;
     const fbChk = $('#pushLarkFallbackChk');
     if (fbChk) fbChk.checked = !!pushState.config.lark_fallback;
 
@@ -8959,17 +8950,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       };
     }
 
-    $$('#pushModeGrid .push-mode-opt').forEach(el => {
-      el.onclick = async () => {
-        const mode = el.dataset.mode;
-        const res = await api('api/push/config', { method: 'POST', body: JSON.stringify({ mode }) });
+    const attChk = $('#pushAttentionChk');
+    if (attChk) {
+      attChk.onchange = async () => {
+        const res = await api('api/push/config', { method: 'POST', body: JSON.stringify({ attention_alerts: !!attChk.checked }) });
         if (res && res.ok) {
           pushState.config = res.config;
-          renderPushModal();
-          toast('已更新推送范围');
+          toast(attChk.checked ? '已开启异常/阻塞兜底提醒' : '已关闭异常/阻塞兜底提醒');
         }
       };
-    });
+    }
 
     const fbChk = $('#pushLarkFallbackChk');
     if (fbChk) {

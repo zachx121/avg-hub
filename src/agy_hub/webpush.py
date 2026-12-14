@@ -430,7 +430,7 @@ class WebPushStore:
     """Persistent VAPID keypair, push subscriptions, and notification preferences."""
 
     DEFAULT_CONFIG = {
-        "mode": "all",  # all | pinned_and_attention | attention_only | off
+        "attention_alerts": True,
         "lark_fallback": False,
     }
 
@@ -550,14 +550,19 @@ class WebPushStore:
                 return True
             return False
 
-    def update_config(self, mode: Optional[str] = None, lark_fallback: Optional[bool] = None) -> Dict[str, Any]:
+    def update_config(
+        self,
+        attention_alerts: Optional[bool] = None,
+        lark_fallback: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         with _STORE_LOCK:
             data = self._load_unlocked()
             cfg = data["config"]
-            if mode in ("all", "pinned_and_attention", "attention_only", "off"):
-                cfg["mode"] = mode
+            if isinstance(attention_alerts, bool):
+                cfg["attention_alerts"] = attention_alerts
             if isinstance(lark_fallback, bool):
                 cfg["lark_fallback"] = lark_fallback
+            cfg.pop("mode", None)
             self._save_unlocked(data)
             return dict(cfg)
 

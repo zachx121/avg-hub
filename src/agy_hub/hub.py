@@ -4669,6 +4669,81 @@ def cmd_new(argv: List[str]) -> None:
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+def cmd_notify(argv: List[str]) -> None:
+    """Send a PWA Web Push notification to all subscribed user devices (with optional Lark fallback)."""
+    p = argparse.ArgumentParser(
+        prog="agy-hub notify",
+        description="Send a system push notification via AGY Hub WebApp (PWA Web Push).",
+    )
+    p.add_argument("message", nargs="+", help="Title and body: <title> <body>, or single <body>")
+    p.add_argument("--conv", default="", help="Target conversation id/short_id to open on click (default: current caller conv)")
+    p.add_argument("--url", default="", help="Override click target URL")
+    p.add_argument("--tag", default="", help="Notification tag for grouping/replacing")
+    p.add_argument("--lark-fallback", action="store_true", help="Fallback to lark-cli bot DM if Web Push has no subscriptions or fails")
+    p.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux base session (default: {TMUX_SESSION_DEFAULT})")
+    args = p.parse_args(argv)
+
+    conv_id = (args.conv or "").strip() or (_detect_caller_conv_id() or "")
+    conv_title = ""
+    if conv_id:
+        try:
+            convs = load_conversations(args.session)
+            for c in convs:
+                if c.conv_id == conv_id or c.conv_id.startswith(conv_id):
+                    conv_id = c.conv_id
+                    conv_title = c.title or ""
+                    break
+        except Exception:
+            pass
+
+    if len(args.message) == 1:
+        title = conv_title or "AGY Hub"
+        body = args.message[0]
+    else:
+        title = args.message[0]
+        body = " ".join(args.message[1:])
+
+    _this_dir = pathlib.Path(__file__).resolve().parent
+    if str(_this_dir.parent) not in sys.path:
+        sys.path.insert(0, str(_this_dir.parent))
+    from agy_hub import webpush as _webpush
+
+    store = _webpush.WebPushStore(HUB_DATA_DIR / "webpush.json")
+    cfg = store.get_config()
+    target_url = args.url.strip() or (f"./#{conv_id}/chat" if conv_id else "./")
+    notif_tag = args.tag.strip() or (f"agy-notify-{conv_id[:8]}" if conv_id else "agy-notify")
+
+    res = store.broadcast(
+        title=title,
+        body=body,
+        url=target_url,
+        tag=notif_tag,
+        conv_id=conv_id,
+    )
+    use_lark_fb = bool(args.lark_fallback or cfg.get("lark_fallback"))
+    if not res.get("ok") and use_lark_fb:
+        try:
+            st = subprocess.check_output(["lark-cli", "auth", "status"], stderr=subprocess.DEVNULL, text=True, timeout=6)
+            oid = (json.loads(st).get("identities") or {}).get("user", {}).get("openId", "")
+            if oid:
+                text = f"🔔 {title}\n{body}" if body else f"🔔 {title}"
+                cp = subprocess.run(
+                    ["lark-cli", "im", "+messages-send", "--as", "bot", "--user-id", oid, "--text", text],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                )
+                res["lark_fallback_sent"] = cp.returncode == 0
+                if cp.returncode == 0:
+                    res["ok"] = True
+        except Exception as e:
+            res["lark_fallback_error"] = str(e)
+
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    if not res.get("ok"):
+        sys.exit(1)
+
+
 def main() -> None:
     os.environ.setdefault("ESCDELAY", "25")
     locale.setlocale(locale.LC_ALL, "")
@@ -4687,6 +4762,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] in ("resource", "resources", "res"):
         cmd_resources(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "notify":
+        cmd_notify(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "update":
         cmd_update()

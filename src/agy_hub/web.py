@@ -155,26 +155,20 @@ def _is_client_watching_conv(conv_id: str) -> bool:
 
 def _dispatch_push_event(
     *,
-    kind: str,  # "reply" | "attention" | "manual"
+    kind: str,  # "attention" | "manual"
     title: str,
     body: str,
     conv_id: str = "",
-    pinned: bool = False,
     tag: str = "",
     url: str = "",
     force: bool = False,
 ) -> None:
-    """Apply mode/visibility/cooldown rules and deliver Web Push asynchronously."""
+    """Deliver Web Push asynchronously (watchdog only triggers on attention/error/block)."""
     cfg = _WEBPUSH_STORE.get_config()
-    mode = str(cfg.get("mode") or "all")
     if not force:
-        if mode == "off":
+        if kind == "attention" and not cfg.get("attention_alerts", True):
             return
-        if mode == "attention_only" and kind != "attention":
-            return
-        if mode == "pinned_and_attention" and kind != "attention" and not pinned:
-            return
-        if kind == "reply" and _is_client_watching_conv(conv_id):
+        if _is_client_watching_conv(conv_id):
             return
         cool_key = f"{kind}:{conv_id or tag}"
         now = time.time()
@@ -2120,10 +2114,8 @@ def _update_session_attention(
 
 
 def _attention_watchdog_loop(tmux_session: str) -> None:
-    """Zero-token background watchdog scanning live tmux sessions every 12s for prompts/errors/stalls and push triggers."""
+    """Zero-token background watchdog scanning live tmux sessions every 12s for prompts/errors/stalls."""
     time.sleep(2.5)
-    was_working: Dict[str, bool] = {}
-    last_notified_msg: Dict[str, str] = {}
     initialized = False
     while True:
         try:
@@ -2136,9 +2128,6 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                 live_ids.add(c.conv_id)
                 awaiting_reply = False
                 last_msg_age = 0.0
-                last_msg_id = ""
-                last_reply_text = ""
-                last_role = ""
                 try:
                     if c.engine == "codex":
                         ms, _, _ = parse_codex_messages(c.conv_id, limit=2)
@@ -2146,10 +2135,9 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                         ms, _, _, _, _ = parse_agy_messages(c.conv_id, limit=2)
                     if ms:
                         lm = ms[-1]
-                        last_role = str(lm.get("role") or "")
-                        last_reply_text = str(lm.get("text") or "").strip()
-                        last_msg_id = str(lm.get("id") or f"{last_role}:{lm.get('ts') or ''}:{len(last_reply_text)}")
-                        if last_role == "user" or (last_role == "assistant" and not last_reply_text):
+                        lrole = lm.get("role")
+                        ltxt = str(lm.get("text") or "").strip()
+                        if lrole == "user" or (lrole == "assistant" and not ltxt):
                             awaiting_reply = True
                         lts = _parse_iso_ts(lm.get("ts"))
                         if lts:
@@ -2164,52 +2152,24 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                 att_changed = _update_session_attention(c.conv_id, pp, act)
                 if att_changed:
                     changed = True
-                is_now_working = bool(
-                    awaiting_reply or (isinstance(act, dict) and act.get("status") == "working")
-                )
-                if initialized:
-                    if att_changed:
+                    if initialized:
                         cur_att = _get_session_attention(c.conv_id)
                         if cur_att:
                             att_kind = str(cur_att.get("kind") or "error")
                             att_sum = str(cur_att.get("summary") or "需要处理")
-                            prefix = "⚠️ 需要确认" if att_kind == "prompt" else "🔴 异常提醒"
+                            prefix = "⚠️ 需要输入" if att_kind == "prompt" else "🔴 异常阻塞"
                             _dispatch_push_event(
                                 kind="attention",
                                 title=f"{prefix} · {c.title or c.conv_id[:8]}",
                                 body=att_sum,
                                 conv_id=c.conv_id,
-                                pinned=bool(c.pinned),
                             )
-                    if (
-                        was_working.get(c.conv_id)
-                        and not is_now_working
-                        and last_role == "assistant"
-                        and last_reply_text
-                        and last_msg_id != last_notified_msg.get(c.conv_id, "")
-                    ):
-                        last_notified_msg[c.conv_id] = last_msg_id
-                        preview = _hub.sanitize_one_line(last_reply_text)[:120]
-                        _dispatch_push_event(
-                            kind="reply",
-                            title=f"✅ {c.title or c.conv_id[:8]}",
-                            body=preview,
-                            conv_id=c.conv_id,
-                            pinned=bool(c.pinned),
-                        )
-                else:
-                    if last_msg_id:
-                        last_notified_msg[c.conv_id] = last_msg_id
-                was_working[c.conv_id] = is_now_working
             initialized = True
             with _SESSION_ATTENTION_LOCK:
                 stale = [cid for cid in list(_SESSION_ATTENTION.keys()) if cid not in live_ids]
                 for cid in stale:
                     _SESSION_ATTENTION.pop(cid, None)
                     changed = True
-            for cid in [k for k in list(was_working.keys()) if k not in live_ids]:
-                was_working.pop(cid, None)
-                last_notified_msg.pop(cid, None)
             if changed:
                 _invalidate_sessions_cache()
         except Exception:
@@ -4660,9 +4620,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
 
         if path == "/api/push/config":
             body = self._read_json_body()
-            mode = body.get("mode") if isinstance(body.get("mode"), str) else None
+            att = body.get("attention_alerts") if isinstance(body.get("attention_alerts"), bool) else None
             lark_fb = body.get("lark_fallback") if isinstance(body.get("lark_fallback"), bool) else None
-            cfg = _WEBPUSH_STORE.update_config(mode=mode, lark_fallback=lark_fb)
+            cfg = _WEBPUSH_STORE.update_config(attention_alerts=att, lark_fallback=lark_fb)
             self._send_json({"ok": True, "config": cfg})
             return
 

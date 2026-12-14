@@ -1,9 +1,9 @@
 ---
 name: agy-hub
 description: >-
-  使用 agy-hub 在多个并行运行的 Antigravity (agy) / Codex / Claude Code 对话及常驻飞书信使之间发现彼此、互发消息、拉起独立新对话，或维护 AGY Hub WebApp 右侧 Workspace 栏的项目里程碑（`agy-hub milestone`）与项目资源（`agy-hub resource`），以及更新 agy-hub 本身。
-  注意：若当前是 Claude Code (cc) 对话，找 cc 对话或 cc 信使（Abox信使(cc)）默认先用 cc 自带的 ListAgents + SendMessage，不走本 skill；跨引擎发消息或维护 milestone / resource 时均使用本 skill。
-  当用户要求「查一下当前在线的其他对话」「给某个对话或信使发消息 / 通知另一个对话」「拉起新对话 / 智囊团」「更新 milestone / 里程碑」「把 webapp / 飞书文档 / repo / 数据目录记到右侧 resources / workspace」「更新 agy-hub」，或当前对话收到 `【来自 <标题> (<short_id>)】` 格式的跨对话来信需要回复时触发。
+  使用 agy-hub 在多个并行运行的 Antigravity (agy) / Codex / Claude Code 对话及常驻飞书信使之间发现彼此、互发消息、拉起独立新对话，或维护 AGY Hub WebApp 右侧 Workspace 栏的项目里程碑（`agy-hub milestone`）与项目资源（`agy-hub resource`），给用户手机/桌面 PWA 发送系统级推送通知（`agy-hub notify`），以及更新 agy-hub 本身。
+  注意：若当前是 Claude Code (cc) 对话，找 cc 对话或 cc 信使（Abox信使(cc)）默认先用 cc 自带的 ListAgents + SendMessage，不走本 skill；跨引擎发消息、发推送通知或维护 milestone / resource 时均使用本 skill。
+  当用户要求「查一下当前在线的其他对话」「给某个对话或信使发消息 / 通知另一个对话」「拉起新对话 / 智囊团」「给我发通知 / 推一条手机通知 / 跑完提醒我」「更新 milestone / 里程碑」「把 webapp / 飞书文档 / repo / 数据目录记到右侧 resources / workspace」「更新 agy-hub」，或当前对话收到 `【来自 <标题> (<short_id>)】` 格式的跨对话来信需要回复时触发。
 ---
 
 # agy-hub 多会话协作与管理
@@ -201,14 +201,38 @@ agy-hub resource clear
 - Agent 维护资源时，**始终以 `target`（URL / 绝对路径）而非 `title` 判断是否为同一资源**——看到某个 `target` 的名字变了属于正常的用户自定义，不要误以为原资源丢失而重复添加一条。
 - 增量更新或全量 `set` 前，先用 `agy-hub resource list` 查看现有条目并保留用户改过的 `title`（后端在 `save_hub_resources` 也会对同 `target` 的 `[用户改名]` 条目自动兜底保留标题，避免误覆盖）。
 
-## 7. 更新 `agy-hub`
+## 7. 给用户发手机 / 桌面系统推送通知（`agy-hub notify`）
+
+**通知分工约定（重要）**：
+- AGY Hub WebApp 后台**不做**关键词/正则猜测「回复是否完成」，仅在会话**需要人工输入/确认、发生异常、阻塞或报错**时自动兜底发系统提醒。
+- 其他所有通知时机均由**用户与 Agent 约定**（如「跑完通知我」「出结论发一条提醒」「长任务结束提醒」），由 Agent 主动执行 `agy-hub notify` 通过 PWA Web Push（APNs / FCM）直达用户手机/桌面系统通知栏；点通知自动跳回对应对话，且手机不挂 VPN 也能收到。
+
+```bash
+# 基本用法：标题 + 正文（自动绑定当前对话 ID，点击通知直接打开本对话）
+agy-hub notify "评测完成" "SFT v5 全量评测已跑完，AUC 0.967，可查看报告"
+
+# 省略标题：只传正文，自动以当前对话标题作为通知标题
+agy-hub notify "Merlin GPU 训练已完成，权重已上传 SG TOS"
+
+# 显式指定点击跳转的目标对话（支持 8 位短 ID）
+agy-hub notify "子任务完成" "结果已回传" --conv 0aeec979
+
+# 若用户尚未在手机开启 Web Push，可加 --lark-fallback 降级发飞书私信
+agy-hub notify "任务完成" "详细结论见对话" --lark-fallback
+```
+
+注意：
+- 正文保持精简（一两句话说清结论，不超过 ~120 字），避免在锁屏通知栏被截断。
+- 若返回 `{"ok": false, "error": "no_subscriptions"}`，说明用户尚未在 WebApp 顶栏「🔔 铃铛」里开启本机推送，提醒用户点开铃铛授权即可。
+
+## 8. 更新 `agy-hub`
 
 ```bash
 agy-hub --update
 ```
 自动拉取最新代码、重新执行 `setup.sh` 并热刷新在线 hub 面板窗口。
 
-## 8. 安全与异常处理
+## 9. 安全与异常处理
 
 - `target_blocked_on_prompt`：目标停留在权限确认弹窗或非输入态，已拒绝投递，切勿强行 `tmux send-keys`。
 - `target_not_agy`：目标 pane 已退回普通 shell，已拒绝投递。

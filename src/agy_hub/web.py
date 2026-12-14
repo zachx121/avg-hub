@@ -3472,6 +3472,248 @@ def _read_claude_quota_summary() -> Dict[str, Any]:
     return out
 
 
+_AGY_REF_DOC_URL = "https://antigravity.google/docs/cli/reference.md"
+_SLASH_CACHE_TTL_SEC = 86400.0
+_SLASH_CACHE_LOCK = threading.Lock()
+_SLASH_MEM_CACHE: Optional[Dict[str, Any]] = None
+_SLASH_FETCHING = False
+
+_AGY_SLASH_ZH_DESC: Dict[str, str] = {
+    "/compact": "压缩当前对话上下文（可附焦点说明）",
+    "/rewind": "回退对话历史到指定节点（终端交互菜单）",
+    "/usage": "查询账户额度并刷新状态栏",
+    "/plan": "复杂任务先分步规划再执行",
+    "/goal": "长程自主目标模式（彻底完成再停）",
+    "/model": "切换模型（终端交互菜单）",
+    "/effort": "切换思考深度（终端交互菜单）",
+    "/context": "查看当前上下文占用可视化面板",
+    "/diff": "查看代码变更与提交差异面板",
+    "/fork": "从当前对话分叉一个新并行会话",
+    "/btw": "后台顺口提问（不打断当前主对话）",
+    "/swarm": "拉起多 Agent 协作 Swarm 共享消息板",
+    "/swarm board": "全屏打开 Swarm 实时消息板",
+    "/grill-me": "通过互动访谈对齐设计决策",
+    "/boost": "深度思考、多视角与严格验证",
+    "/teamwork": "多 Agent 协作完成大任务",
+    "/learn": "把本次经验沉淀为 skill / rule",
+    "/schedule": "定时任务或倒计时提醒",
+    "/browser": "浏览器检索与网页交互",
+    "/config": "打开交互式配置编辑器",
+    "/agents": "管理自定义 Agent 与后台子代理",
+    "/tasks": "查看后台 Shell 任务与日志",
+    "/artifact": "打开 Artifact 审阅面板",
+    "/skills": "查看或重载已加载的 Skills",
+    "/mcp": "管理 MCP 服务连接",
+    "/hooks": "查看已启用的 Hook 脚本",
+    "/permissions": "管理命令与工具权限规则",
+    "/plugin": "管理插件安装与启停",
+    "/resume": "切换或恢复历史对话",
+    "/rename": "重命名当前对话标题",
+    "/clear": "清空终端并开启新对话",
+    "/copy": "复制最近一条回复或 /btw 回答",
+    "/thinking": "开关完整思考过程流式展示（on/off）",
+    "/changelog": "查看 AGY CLI 版本更新日志",
+    "/credits": "查看剩余额度与账单信息",
+    "/help": "打开命令与快捷键帮助面板",
+    "/add-dir": "将目录添加到当前工作区",
+    "/open": "用系统默认编辑器打开指定文件",
+    "/projects": "管理本地或云端项目",
+    "/remote-control": "开关当前会话的远程控制",
+    "/statusline": "自定义底部状态栏",
+    "/keybindings": "打开快捷键配置面板",
+    "/title": "设置或开关终端窗口标题更新",
+    "/feedback": "提交产品反馈",
+    "/voice": "语音对话或语音听写输入",
+    "/credentials": "管理远程云端密钥凭证",
+    "/logout": "退出登录并清除本地凭证",
+    "/exit": "关闭当前终端会话",
+    "/agy-customizations": "加载自定义规则/Skill/MCP 参考",
+    "/antigravity-guide": "查询 Antigravity 官方使用文档",
+    "/migrate-agent-settings": "从 Claude/Codex/Cursor 迁移配置",
+}
+
+_AGY_OPEN_TERM_CMDS = {
+    "/model", "/effort", "/rewind", "/config", "/context", "/diff",
+    "/agents", "/tasks", "/artifact", "/skills", "/mcp", "/hooks",
+    "/permissions", "/plugin", "/resume", "/changelog", "/statusline",
+    "/keybindings", "/help", "/feedback", "/projects", "/swarm board",
+}
+
+_AGY_IMMEDIATE_CMDS = {
+    "/compact", "/usage", "/clear", "/copy", "/credits", "/fork", "/exit",
+}
+
+_AGY_PINNED_ORDER = [
+    "/compact", "/rewind", "/usage", "/plan", "/goal", "/model", "/effort",
+    "/context", "/diff", "/fork", "/btw", "/swarm", "/grill-me", "/boost",
+    "/teamwork", "/learn", "/schedule", "/browser", "/config", "/agents",
+    "/tasks", "/artifact", "/skills", "/mcp", "/permissions", "/resume",
+    "/rename", "/clear", "/copy", "/thinking", "/changelog", "/help",
+]
+
+
+def _default_agy_slash_commands() -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for cmd in _AGY_PINNED_ORDER:
+        out.append({
+            "cmd": cmd,
+            "desc": _AGY_SLASH_ZH_DESC.get(cmd, cmd),
+            "immediate": cmd in _AGY_IMMEDIATE_CMDS,
+            "openTerm": cmd in _AGY_OPEN_TERM_CMDS,
+        })
+    return out
+
+
+def _strip_md_inline(text: str) -> str:
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text or "")
+    s = re.sub(r"[`*_~]+", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _parse_agy_reference_slash_commands(md_text: str) -> List[Dict[str, Any]]:
+    """Parse `## Core slash commands` table from official AGY CLI reference.md."""
+    m_sec = re.search(r"^##\s+Core slash commands\s*$", md_text, re.M)
+    if not m_sec:
+        return []
+    rest = md_text[m_sec.end():]
+    m_next = re.search(r"^##\s+", rest, re.M)
+    sec = rest[:m_next.start()] if m_next else rest
+
+    seen: set = set()
+    parsed: List[Dict[str, Any]] = []
+    for raw_line in sec.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("|") or line.count("|") < 4:
+            continue
+        cols = [c.strip() for c in line.strip("|").split("|")]
+        if len(cols) < 4:
+            continue
+        if cols[0].lower() == "command" or set(cols[0].replace(" ", "")) <= {"-", ":"}:
+            continue
+        purpose_clean = _strip_md_inline(cols[3])
+        if "removed from antigravity cli" in purpose_clean.lower():
+            continue
+        # Extract command token(s) like `/rewind` or `/swarm board`, dropping `<arg>` / `[opt]`
+        cmd_raw = _strip_md_inline(cols[0])
+        m_cmd = re.match(r"^(/[a-z0-9][a-z0-9-]*(?:\s+[a-z0-9][a-z0-9-]*)?)", cmd_raw, re.I)
+        if not m_cmd:
+            continue
+        cmd = m_cmd.group(1).strip().lower()
+        if cmd in seen:
+            continue
+        seen.add(cmd)
+        # Auto-detect interactive overlays/panels from official purpose wording too
+        p_low = purpose_clean.lower()
+        is_panel = (cmd in _AGY_OPEN_TERM_CMDS) or any(
+            kw in p_low for kw in ("interactive ", " panel", " overlay", " picker", " viewer", " editor")
+        )
+        is_imm = (cmd in _AGY_IMMEDIATE_CMDS) and not is_panel
+        desc = _AGY_SLASH_ZH_DESC.get(cmd) or purpose_clean[:90]
+        parsed.append({
+            "cmd": cmd,
+            "desc": desc,
+            "immediate": is_imm,
+            "openTerm": is_panel,
+        })
+
+    if not parsed:
+        return []
+    # Keep high-frequency commands at the top, followed by remaining official commands in doc order
+    rank = {c: i for i, c in enumerate(_AGY_PINNED_ORDER)}
+    parsed.sort(key=lambda x: (0, rank[x["cmd"]]) if x["cmd"] in rank else (1, 0))
+    return parsed
+
+
+def _slash_cache_path() -> pathlib.Path:
+    return _hub.HUB_DATA_DIR / "slash-commands-cache.json"
+
+
+def _fetch_agy_slash_commands_live(timeout: float = 6.0) -> Optional[List[Dict[str, Any]]]:
+    req = urllib.request.Request(
+        _AGY_REF_DOC_URL,
+        headers={"User-Agent": "agy-hub/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except Exception:
+        return None
+    items = _parse_agy_reference_slash_commands(raw)
+    if len(items) < 10:
+        return None
+    payload = {
+        "updated_at": time.time(),
+        "source_url": _AGY_REF_DOC_URL,
+        "agy": items,
+    }
+    try:
+        p = _slash_cache_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+    with _SLASH_CACHE_LOCK:
+        global _SLASH_MEM_CACHE
+        _SLASH_MEM_CACHE = payload
+    return items
+
+
+def _refresh_slash_cache_async() -> None:
+    global _SLASH_FETCHING
+    with _SLASH_CACHE_LOCK:
+        if _SLASH_FETCHING:
+            return
+        _SLASH_FETCHING = True
+
+    def _worker() -> None:
+        global _SLASH_FETCHING
+        try:
+            _fetch_agy_slash_commands_live(timeout=6.0)
+        finally:
+            with _SLASH_CACHE_LOCK:
+                _SLASH_FETCHING = False
+
+    threading.Thread(target=_worker, daemon=True, name="slash-doc-sync").start()
+
+
+def _get_slash_commands(force_refresh: bool = False) -> Dict[str, Any]:
+    global _SLASH_MEM_CACHE
+    now = time.time()
+    if force_refresh:
+        live = _fetch_agy_slash_commands_live(timeout=6.0)
+        if live:
+            return {"agy": live, "source": "live", "updated_at": time.time()}
+
+    with _SLASH_CACHE_LOCK:
+        mem = _SLASH_MEM_CACHE
+    if isinstance(mem, dict) and isinstance(mem.get("agy"), list) and mem["agy"]:
+        age = now - float(mem.get("updated_at") or 0.0)
+        if age >= _SLASH_CACHE_TTL_SEC:
+            _refresh_slash_cache_async()
+        return {"agy": mem["agy"], "source": "cache", "updated_at": float(mem.get("updated_at") or 0.0)}
+
+    # Try loading from disk cache
+    p = _slash_cache_path()
+    if p.is_file():
+        try:
+            disk = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(disk, dict) and isinstance(disk.get("agy"), list) and disk["agy"]:
+                with _SLASH_CACHE_LOCK:
+                    _SLASH_MEM_CACHE = disk
+                age = now - float(disk.get("updated_at") or 0.0)
+                if age >= _SLASH_CACHE_TTL_SEC:
+                    _refresh_slash_cache_async()
+                return {"agy": disk["agy"], "source": "cache", "updated_at": float(disk.get("updated_at") or 0.0)}
+        except Exception:
+            pass
+
+    # No cache yet: return built-in fallback immediately and warm cache in background
+    _refresh_slash_cache_async()
+    return {"agy": _default_agy_slash_commands(), "source": "builtin", "updated_at": 0.0}
+
+
 def _read_quota_summary() -> Dict[str, Any]:
     now = time.time()
     cache = _statusline._read_quota_cache_unlocked(_statusline._quota_cache_path())
@@ -4011,6 +4253,11 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
 
         if path == "/api/quota":
             self._send_json({"ok": True, **_read_quota_summary()})
+            return
+
+        if path == "/api/slash-commands":
+            force = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+            self._send_json({"ok": True, **_get_slash_commands(force_refresh=force)})
             return
 
         if path == "/api/sessions":

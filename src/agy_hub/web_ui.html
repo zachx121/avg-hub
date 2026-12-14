@@ -4858,19 +4858,38 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   // --- Slash command autocomplete & Interactive Prompt Card ---
   const SLASH_COMMANDS_BY_ENGINE = {
     agy: [
-      { cmd: '/compact', desc: '压缩当前对话上下文', immediate: true },
+      { cmd: '/compact', desc: '压缩当前对话上下文（可附焦点说明）', immediate: true },
+      { cmd: '/rewind', desc: '回退对话历史到指定节点（终端交互菜单）', openTerm: true },
       { cmd: '/usage', desc: '查询账户额度并刷新状态栏', immediate: true },
       { cmd: '/plan', desc: '复杂任务先分步规划再执行', immediate: false },
       { cmd: '/goal', desc: '长程自主目标模式（彻底完成再停）', immediate: false },
+      { cmd: '/model', desc: '切换模型（终端交互菜单）', openTerm: true },
+      { cmd: '/effort', desc: '切换思考深度（终端交互菜单）', openTerm: true },
+      { cmd: '/context', desc: '查看当前上下文占用可视化面板', openTerm: true },
+      { cmd: '/diff', desc: '查看代码变更与提交差异面板', openTerm: true },
+      { cmd: '/fork', desc: '从当前对话分叉一个新并行会话', immediate: true },
+      { cmd: '/btw', desc: '后台顺口提问（不打断当前主对话）', immediate: false },
+      { cmd: '/swarm', desc: '拉起多 Agent 协作 Swarm 共享消息板', immediate: false },
       { cmd: '/grill-me', desc: '通过互动访谈对齐设计决策', immediate: false },
       { cmd: '/boost', desc: '深度思考、多视角与严格验证', immediate: false },
       { cmd: '/teamwork', desc: '多 Agent 协作完成大任务', immediate: false },
       { cmd: '/learn', desc: '把本次经验沉淀为 skill / rule', immediate: false },
       { cmd: '/schedule', desc: '定时任务或倒计时提醒', immediate: false },
       { cmd: '/browser', desc: '浏览器检索与网页交互', immediate: false },
-      { cmd: '/model', desc: '切换模型（终端交互菜单）', openTerm: true },
-      { cmd: '/effort', desc: '切换思考深度（终端交互菜单）', openTerm: true },
-      { cmd: '/rewind', desc: '回退对话到指定节点（终端交互菜单）', openTerm: true },
+      { cmd: '/config', desc: '打开交互式配置编辑器', openTerm: true },
+      { cmd: '/agents', desc: '管理自定义 Agent 与后台子代理', openTerm: true },
+      { cmd: '/tasks', desc: '查看后台 Shell 任务与日志', openTerm: true },
+      { cmd: '/artifact', desc: '打开 Artifact 审阅面板', openTerm: true },
+      { cmd: '/skills', desc: '查看或重载已加载的 Skills', openTerm: true },
+      { cmd: '/mcp', desc: '管理 MCP 服务连接', openTerm: true },
+      { cmd: '/permissions', desc: '管理命令与工具权限规则', openTerm: true },
+      { cmd: '/resume', desc: '切换或恢复历史对话', openTerm: true },
+      { cmd: '/rename', desc: '重命名当前对话标题', immediate: false },
+      { cmd: '/clear', desc: '清空终端并开启新对话', immediate: true },
+      { cmd: '/copy', desc: '复制最近一条回复或 /btw 回答', immediate: true },
+      { cmd: '/thinking', desc: '开关完整思考过程流式展示（on/off）', immediate: false },
+      { cmd: '/changelog', desc: '查看 AGY CLI 版本更新日志', openTerm: true },
+      { cmd: '/help', desc: '打开命令与快捷键帮助面板', openTerm: true },
     ],
     claude: [
       { cmd: '/compact', desc: '压缩当前对话上下文（可附焦点说明）', immediate: false },
@@ -6104,7 +6123,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     // 1. Snapshot for rollback on error, then update UI immediately in the same frame (0ms)
     const savedAtts = state.attachments.slice();
     const savedComments = draftComments;
-    const isTermMenuSlash = /^\/(model|effort|rewind)(\s|$)/i.test(msg);
+    const engKey = (s.engine || 'agy').toLowerCase();
+    const engCmds = SLASH_COMMANDS_BY_ENGINE[engKey] || SLASH_COMMANDS_BY_ENGINE.agy;
+    const msgLower = msg.toLowerCase();
+    const isTermMenuSlash = engCmds.some(
+      c => c.openTerm && (msgLower === c.cmd || msgLower.startsWith(c.cmd + ' '))
+    );
     if (isTermMenuSlash && !s.is_resident) {
       $('#slashMenu').classList.remove('open');
       ta.value = '';
@@ -6119,7 +6143,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       return;
     }
     const shouldServerQueue = Boolean(state.activity.busy && !s.is_resident && !s._preparing && !msg.startsWith('/') && !convId.startsWith('pending-'));
-    const tuiOnlySlash = /^\/(usage|model|effort|rename|clear|new|context|cost|status|memory|tasks|agents|skills|mcp|permissions|approvals|resume|rewind|diff|export|fork|config|help|fast|copy)(\s|$)/i.test(msg);
+    const tuiOnlySlash = /^\/(usage|quota|model|effort|rename|clear|new|context|cost|status|statusline|memory|tasks|agents|skills|mcp|hooks|permissions|approvals|resume|switch|rewind|undo|diff|export|fork|branch|config|settings|artifact|plugin|plugins|changelog|keybindings|projects|feedback|thinking|title|credits|logout|exit|quit|help|fast|copy)(\s|$)/i.test(msg);
     // Always paint an optimistic bubble at 0ms for normal & server-queued messages so text never "vanishes"
     const pendingItem = (shouldServerQueue || !tuiOnlySlash || state.activity.busy) ? {
       id: 'q-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
@@ -8605,6 +8629,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       : Promise.resolve(null);
 
     await Promise.all([metaP, loadSessions(), loadQuota()]);
+    // Warm & sync latest AGY slash commands asynchronously (non-blocking, 24h cached on backend)
+    api('api/slash-commands').then(sc => {
+      if (sc && Array.isArray(sc.agy) && sc.agy.length) {
+        SLASH_COMMANDS_BY_ENGINE.agy = sc.agy;
+      }
+    }).catch(() => {});
 
     // Restore from hash #<id>/<mode> only if it matches a real conversation
     if (hid) {

@@ -3036,16 +3036,20 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       $('#emptyStage').style.display = 'none';
       $('#termPane').classList.add('hidden');
       $('#chatPane').classList.remove('hidden');
-      $('#chatPane').classList.add('preparing-stage');
+      $('#chatPane').classList.remove('preparing-stage');
       $('#tasksBtn').style.display = 'none';
       $('#closeWorkBtn').style.display = 'none';
       $('#moreBtn').style.display = 'none';
       $('#hdrTitle').textContent = s.title;
       $('#hdrDot').className = 'st-dot working';
-      $('#hdrSub').innerHTML = `<span class="id-chip">启动中…</span>`;
-      $('#chatInner').innerHTML = '';
+      $('#hdrSub').innerHTML = `<span class="id-chip">正在启动，可直接输入…</span>`;
+      const pendingList = state.pendingSends[s.conv_id] || [];
+      if (!pendingList.length && !$('#chatInner').querySelector('[data-qid]')) {
+        $('#chatInner').innerHTML = `<div class="new-prep-hint" style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">新对话正在后台就绪，你可以直接开始输入并发送消息。</div>`;
+      }
       renderSteps([]);
       renderWorkingPill({ busy: false, label: '' });
+      $('#compHint').textContent = '对话后台启动中 · 可直接输入并发送，就绪后自动投递';
       return;
     }
     $('#chatPane').classList.remove('preparing-stage');
@@ -5296,7 +5300,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       }, 450);
       return;
     }
-    const shouldServerQueue = Boolean(state.activity.busy && !s.is_resident && !msg.startsWith('/') && !convId.startsWith('pending-'));
+    const shouldServerQueue = Boolean(state.activity.busy && !s.is_resident && !s._preparing && !msg.startsWith('/') && !convId.startsWith('pending-'));
     const tuiOnlySlash = /^\/(usage|model|effort|rename|clear|new|context|cost|status|memory|tasks|agents|skills|mcp|permissions|approvals|resume|rewind|diff|export|fork|config|help|fast|copy)(\s|$)/i.test(msg);
     // Always paint an optimistic bubble at 0ms for normal & server-queued messages so text never "vanishes"
     const pendingItem = (shouldServerQueue || !tuiOnlySlash || state.activity.busy) ? {
@@ -5337,6 +5341,8 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       wrap.className = 'msg user ' + (isWaitingInQueue ? 'queued' : 'sent-wait');
       wrap.dataset.qid = pendingItem.id;
       wrap.innerHTML = `<div class="msg-user-bubble">${renderUserBubbleHtml(pendingItem.text)}</div><div class="msg-meta"><span class="queued-tag${isWaitingInQueue ? '' : ' sent'}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div>`;
+      const prepHint = $('#chatInner').querySelector('.new-prep-hint');
+      if (prepHint) prepHint.remove();
       $('#chatInner').appendChild(wrap);
       state.lastMsgSig = '';
       scrollChatToBottom();
@@ -5348,26 +5354,48 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
 
     sendingLock = true;
+    let targetConvId = convId;
     try {
+      // Edge case: user typed and hit Enter before api/sessions/new finished returning
+      if (s._preparing) {
+        const launchRec = state.launchingSessions.find(p => p.tempId === convId);
+        if (launchRec && launchRec.readyPromise) {
+          const resolvedId = await launchRec.readyPromise;
+          if (!resolvedId) {
+            throw new Error(launchRec.error || '对话启动失败');
+          }
+          targetConvId = resolvedId;
+          if (pendingItem && targetConvId !== convId) {
+            if (state.pendingSends[convId]) {
+              state.pendingSends[convId] = state.pendingSends[convId].filter(p => p !== pendingItem);
+              if (!state.pendingSends[convId].length) delete state.pendingSends[convId];
+            }
+            if (!state.pendingSends[targetConvId]) state.pendingSends[targetConvId] = [];
+            if (!state.pendingSends[targetConvId].includes(pendingItem)) {
+              state.pendingSends[targetConvId].push(pendingItem);
+            }
+          }
+        }
+      }
       if (shouldServerQueue) {
-        const qRes = await api(`api/sessions/${encodeURIComponent(convId)}/queue`, {
+        const qRes = await api(`api/sessions/${encodeURIComponent(targetConvId)}/queue`, {
           method: 'POST',
           timeoutMs: 15000,
           body: JSON.stringify({ message: msg }),
         });
         savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
         // Seamlessly promote optimistic draft to the confirmed server-queued item (zero flicker, no duplicate)
-        if (pendingItem && state.pendingSends[convId]) {
+        if (pendingItem && state.pendingSends[targetConvId]) {
           if (qRes && qRes.item && qRes.item.id) {
             pendingItem.id = qRes.item.id;
           }
           if (qRes && Array.isArray(qRes.queued)) {
-            state.pendingSends[convId] = state.pendingSends[convId].filter(p => p !== pendingItem);
-            const cached = state.msgCache.get(convId);
-            if (cached && cached.data && state.selectedId === convId && state.mode === 'chat') {
+            state.pendingSends[targetConvId] = state.pendingSends[targetConvId].filter(p => p !== pendingItem);
+            const cached = state.msgCache.get(targetConvId);
+            if (cached && cached.data && state.selectedId === targetConvId && state.mode === 'chat') {
               cached.data = { ...cached.data, queued: qRes.queued };
               state.lastMsgSig = '';
-              applyMessagesData(convId, cached.data, true, false, false);
+              applyMessagesData(targetConvId, cached.data, true, false, false);
               loadMessages(false);
               return;
             }
@@ -5375,21 +5403,22 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         }
         state.lastMsgSig = '';
         await loadMessages(true);
-        if (pendingItem && state.pendingSends[convId]) {
-          state.pendingSends[convId] = state.pendingSends[convId].filter(p => p !== pendingItem);
+        if (pendingItem && state.pendingSends[targetConvId]) {
+          state.pendingSends[targetConvId] = state.pendingSends[targetConvId].filter(p => p !== pendingItem);
         }
         return;
       }
-      const sendRes = await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
+      const isFreshTarget = targetConvId.startsWith('pending-') || s._preparing;
+      const sendRes = await api(`api/sessions/${encodeURIComponent(targetConvId)}/send`, {
         method: 'POST',
-        timeoutMs: 15000,
+        timeoutMs: isFreshTarget ? 25000 : 15000,
         body: JSON.stringify({ message: msg }),
       });
       savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
-      if (sendRes && sendRes.new_conv_id && state.selectedId === convId) {
-        if (state.pendingSends[convId]) {
-          state.pendingSends[sendRes.new_conv_id] = (state.pendingSends[sendRes.new_conv_id] || []).concat(state.pendingSends[convId]);
-          delete state.pendingSends[convId];
+      if (sendRes && sendRes.new_conv_id && (state.selectedId === targetConvId || state.selectedId === convId)) {
+        if (state.pendingSends[targetConvId]) {
+          state.pendingSends[sendRes.new_conv_id] = (state.pendingSends[sendRes.new_conv_id] || []).concat(state.pendingSends[targetConvId]);
+          delete state.pendingSends[targetConvId];
         }
         state.selectedId = sendRes.new_conv_id;
         state.lastMsgSig = '';
@@ -5405,14 +5434,14 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         // Keep the bubble in chat marked as failed with Retry / Edit / Cancel buttons (do not auto-overwrite composer)
         pendingItem.failed = true;
         pendingItem.error = e.message || '发送失败';
-        refreshPendingView(convId);
+        refreshPendingView(targetConvId);
         toast('发送失败，可点击消息下方「重发」或「编辑」', true);
       } else {
         // No bubble (e.g. TUI-only slash command): restore to composer if empty
-        if (rawMsg && state.selectedId === convId && !ta.value) {
+        if (rawMsg && (state.selectedId === targetConvId || state.selectedId === convId) && !ta.value) {
           ta.value = rawMsg;
           resizeComposerInput(ta);
-          saveDraftText(convId, rawMsg);
+          saveDraftText(targetConvId, rawMsg);
         }
         toast('发送失败: ' + e.message, true);
       }
@@ -7373,32 +7402,50 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     const modelObj = ((state.meta?.models?.[engine]) || []).find(m => m.id === model);
     const placeholderTitle = title || (prompt ? prompt.slice(0, 24) : (modelObj?.label || (engine === 'codex' ? '新 Codex 对话' : (engine === 'claude' ? '新 Claude 对话' : '新 AGY 对话'))));
 
-    // Immediately close modal, add preparing card under Working, and jump straight into dimmed preparing stage
+    // Immediately close modal, add preparing card under Working, and jump straight into live composer (0ms)
     closeNewModal();
     $('#newTitle').value = '';
     $('#newPrompt').value = '';
-    state.launchingSessions.unshift({
+    let resolveReady;
+    const readyPromise = new Promise(resolve => { resolveReady = resolve; });
+    const launchRec = {
       tempId,
       engine,
       title: placeholderTitle,
       updated_at: Date.now() / 1000,
-    });
+      readyPromise,
+      error: '',
+    };
+    state.launchingSessions.unshift(launchRec);
+    // Save current composer draft of previous session before switching to the new blank chat
+    if (state.selectedId) {
+      saveDraftText(state.selectedId, $('#msgInput').value);
+    }
     state.selectedId = tempId;
     state.mode = 'chat';
+    state.messages = [];
+    state.msgTotal = 0;
+    state.activity = { busy: false, label: '' };
+    state.currentCtx = null;
+    $('#msgInput').value = '';
+    $('#msgInput').style.height = 'auto';
     if (NARROW.matches) closeDrawer();
     renderSessions();
     updateHeader();
+    if (!TOUCH.matches) setTimeout(() => $('#msgInput')?.focus(), 20);
 
-    // Launch asynchronously in the background; smoothly enter real session once ready (unless user navigated away)
+    // Launch asynchronously in the background; smoothly promote tempId -> realId without interrupting typing
     api('api/sessions/new', {
       method: 'POST',
       body: JSON.stringify({ engine, model, effort, title, cwd, prompt }),
     }).then(async res => {
-      const stillWatching = state.selectedId === tempId;
-      state.launchingSessions = state.launchingSessions.filter(p => p.tempId !== tempId);
-      await loadSessions();
-      if (stillWatching) {
-        let realId = res?.session?.conv_id || '';
+      let realId = res?.session?.conv_id || '';
+      if (res?.session && realId) {
+        const idx = state.sessions.findIndex(x => x.conv_id === realId);
+        if (idx >= 0) state.sessions[idx] = res.session;
+        else state.sessions.unshift(res.session);
+      } else {
+        await loadSessions();
         if (!realId && res?.tmux_window_id) {
           const hit = state.sessions.find(s => s.tmux_window_id === res.tmux_window_id);
           if (hit) realId = hit.conv_id;
@@ -7407,22 +7454,75 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
           const hit = state.sessions.find(s => s.claude_bg_id === res.claude_bg_id);
           if (hit) realId = hit.conv_id;
         }
-        if (realId) {
-          selectSession(realId, 'chat');
-          if (!TOUCH.matches) setTimeout(() => $('#msgInput')?.focus(), 60);
+      }
+      resolveReady(realId || '');
+      const stillWatching = state.selectedId === tempId;
+      state.launchingSessions = state.launchingSessions.filter(p => p.tempId !== tempId);
+      if (realId) {
+        // Migrate any typed draft, comments, or already-sent optimistic bubbles seamlessly
+        const ta = $('#msgInput');
+        const liveVal = stillWatching ? ta.value : (state.draftTexts[tempId] || '');
+        const selStart = stillWatching ? ta.selectionStart : null;
+        const selEnd = stillWatching ? ta.selectionEnd : null;
+        const hadFocus = stillWatching && document.activeElement === ta;
+        if (liveVal) saveDraftText(realId, liveVal);
+        delete state.draftTexts[tempId];
+        if (state.draftComments[tempId]) {
+          state.draftComments[realId] = (state.draftComments[realId] || []).concat(state.draftComments[tempId]);
+          delete state.draftComments[tempId];
+        }
+        if (state.pendingSends[tempId]) {
+          const existing = state.pendingSends[realId] || [];
+          const merged = existing.slice();
+          for (const p of state.pendingSends[tempId]) {
+            if (!merged.includes(p)) merged.push(p);
+          }
+          state.pendingSends[realId] = merged;
+          delete state.pendingSends[tempId];
+        }
+        if (stillWatching) {
+          state.selectedId = realId;
+          state.lastMsgSig = '';
+          syncHash();
+          renderSessions();
+          updateHeader();
+          if (liveVal && ta.value !== liveVal) {
+            ta.value = liveVal;
+            autoGrowInput();
+          }
+          if (hadFocus) {
+            ta.focus();
+            if (typeof selStart === 'number' && typeof selEnd === 'number') {
+              try { ta.setSelectionRange(selStart, selEnd); } catch {}
+            }
+          }
+          loadMessages(false);
         } else {
+          renderSessions();
+        }
+        // Background sync to pick up real UUID & updated metadata
+        setTimeout(() => loadSessions(), 500);
+      } else {
+        if (stillWatching) {
           state.selectedId = null;
           renderSessions();
           updateHeader();
+        } else {
+          renderSessions();
         }
       }
     }).catch(e => {
+      launchRec.error = e?.message || '创建失败';
+      resolveReady('');
       const stillWatching = state.selectedId === tempId;
       state.launchingSessions = state.launchingSessions.filter(p => p.tempId !== tempId);
-      if (stillWatching) state.selectedId = null;
+      if (stillWatching) {
+        const hasPending = Boolean((state.pendingSends[tempId] || []).length);
+        if (!hasPending) state.selectedId = null;
+      }
       renderSessions();
       updateHeader();
-      toast('创建失败: ' + e.message, true);
+      toast('创建失败: ' + launchRec.error, true);
     });
   };
 

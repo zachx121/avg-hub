@@ -2166,6 +2166,42 @@ def _reply_interactive_prompt(win_id: str, option_index: Optional[int], custom_t
         return False, {"ok": False, "error": "prompt_reply_failed", "detail": str(e)}
 
 
+_FRESH_LAUNCH_WINDOWS: Dict[str, float] = {}
+
+
+def _finalize_new_session_bg(tmux_session: str, win_id: str, engine: str, title: str) -> None:
+    """Wait asynchronously for a freshly launched tmux window to bind its real conv_id & apply custom title."""
+    deadline = time.time() + 25.0
+    while time.time() <= deadline:
+        if engine == "codex":
+            _dismiss_codex_update_prompt(win_id)
+        try:
+            convs = _hub.load_conversations(tmux_session)
+        except Exception:
+            convs = []
+        matched = None
+        has_win = False
+        for c in convs:
+            if c.tmux_window_id == win_id:
+                has_win = True
+                if not c.conv_id.startswith("pending-"):
+                    matched = c
+                    break
+        if matched is not None:
+            if title:
+                try:
+                    _hub.save_conv_title(matched, title)
+                    prefix = "cdx:" if matched.engine == "codex" else ""
+                    _hub.sync_tmux_window_name(win_id, prefix + title)
+                except Exception:
+                    pass
+            _invalidate_sessions_cache()
+            return
+        if not has_win and (time.time() - _FRESH_LAUNCH_WINDOWS.get(win_id, 0.0)) > 5.0:
+            return
+        time.sleep(0.45)
+
+
 def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[bool, Dict[str, Any]]:
     text = message.strip()
     if not text:
@@ -2199,15 +2235,18 @@ def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[
     if not win_id:
         return False, {"ok": False, "error": "tmux_launch_failed", "detail": "Failed to open tmux window for session"}
 
-    if just_launched:
-        # Wait briefly for agy/codex TUI prompt to appear before pasting
-        deadline = time.time() + 8.0
+    fresh_ts = _FRESH_LAUNCH_WINDOWS.get(win_id, 0.0)
+    is_fresh = fresh_ts > 0.0 and (time.time() - fresh_ts) < 15.0
+    if just_launched or conv.conv_id.startswith("pending-") or is_fresh:
+        # Wait for agy/codex TUI prompt to become ready before pasting so early first messages are never dropped
+        deadline = time.time() + 12.0
         while time.time() < deadline:
             _dismiss_codex_update_prompt(win_id)
             ready, _ = _hub._check_pane_ready_for_input(win_id)
             if ready:
+                _FRESH_LAUNCH_WINDOWS.pop(win_id, None)
                 break
-            time.sleep(0.35)
+            time.sleep(0.3)
     else:
         _dismiss_codex_update_prompt(win_id)
 
@@ -3730,12 +3769,12 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 if m_id:
                     bg_id = m_id.group(1)
                 csess = None
-                deadline = time.time() + 5.0
+                deadline = time.time() + 1.5
                 while time.time() < deadline and bg_id:
                     csess = _find_claude_session(bg_id, force=True)
                     if csess:
                         break
-                    time.sleep(0.35)
+                    time.sleep(0.25)
                 self._send_json({
                     "ok": True,
                     "bound": csess is not None,
@@ -3762,30 +3801,36 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "launch_failed"}, status=500)
                 return
             win_id, _ = launched
+            _FRESH_LAUNCH_WINDOWS[win_id] = time.time()
+            # Fast return: immediately locate the live pending-@XX (or already-bound) session
+            # without blocking up to 10s waiting for disk UUID creation.
             matched: Optional[_hub.Conversation] = None
-            deadline = time.time() + 10.0
-            while time.time() <= deadline:
-                if engine == "codex":
-                    _dismiss_codex_update_prompt(win_id)
-                for c in _hub.load_conversations(server.tmux_session):
-                    if c.tmux_window_id == win_id and not c.conv_id.startswith("pending-"):
+            pending_conv: Optional[_hub.Conversation] = None
+            for c in _hub.load_conversations(server.tmux_session):
+                if c.tmux_window_id == win_id:
+                    if not c.conv_id.startswith("pending-"):
                         matched = c
                         break
-                if matched is not None:
-                    break
-                time.sleep(0.4)
+                    pending_conv = c
+            chosen = matched or pending_conv
             if matched is not None and title:
                 _hub.save_conv_title(matched, title)
                 prefix = "cdx:" if matched.engine == "codex" else ""
                 _hub.sync_tmux_window_name(win_id, prefix + title)
                 matched.title = title
+            else:
+                threading.Thread(
+                    target=_finalize_new_session_bg,
+                    args=(server.tmux_session, win_id, engine, title),
+                    daemon=True,
+                ).start()
 
             _invalidate_sessions_cache()
             self._send_json({
                 "ok": True,
                 "bound": matched is not None,
                 "tmux_window_id": win_id,
-                "session": _serialize_conv(matched) if matched else None,
+                "session": _serialize_conv(chosen) if chosen else None,
             })
             return
 

@@ -3508,8 +3508,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const attn = !isTrulyBusy ? s.attention : null;
       let statusBadgeHtml = '';
       if (attn) {
-        const isErr = attn.kind === 'error' || attn.kind === 'exited';
-        const tipPrefix = isErr ? '报错: ' : '需要人工介入: ';
+        const isErr = attn.kind !== 'prompt';
+        const tipPrefix = isErr ? '异常/报错: ' : '需要人工输入: ';
         statusBadgeHtml = `<span class="si-attn-dot${isErr ? ' err' : ''}" title="${esc(tipPrefix + (attn.summary || ''))}"></span>`;
       } else if (isTrulyBusy) {
         statusBadgeHtml = '<span class="si-busy" title="运行中"></span>';
@@ -4190,7 +4190,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (paneErr) {
         const kind = paneErr.kind || 'error';
         const errSig = `${kind}|${paneErr.message}|${paneErr.detail || ''}`;
-        errCard.classList.toggle('stalled', kind === 'stalled');
+        errCard.classList.remove('stalled');
         if (errCard.dataset.errSig !== errSig) {
           errCard.dataset.errSig = errSig;
           const actBtnHtml = kind === 'exited'
@@ -7713,9 +7713,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       ? state.sessions.filter(x => x.spawned_by === councilOwnerId).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
       : [];
     const councilAttnItems = councilList.filter(cs => cs.attention && !(cs.claude_busy || cs.status === 'CASCADE_RUN_STATUS_RUNNING'));
-    const councilHasErr = councilAttnItems.some(cs => cs.attention.kind === 'error' || cs.attention.kind === 'exited');
+    const councilHasErr = councilAttnItems.some(cs => cs.attention.kind !== 'prompt');
     const councilAttnDot = councilAttnItems.length
-      ? `<span class="si-attn-dot${councilHasErr ? ' err' : ''}" title="${councilAttnItems.length} 个子对话${councilHasErr ? '报错' : '需要人工介入'}"></span>`
+      ? `<span class="si-attn-dot${councilHasErr ? ' err' : ''}" title="${councilAttnItems.length} 个子对话${councilHasErr ? '异常/报错' : '需要人工输入'}"></span>`
       : '';
     const councilSecHtml = councilList.length
       ? `<details class="td-bg-sec td-council-sec" ${prevCouncilOpen ? 'open' : ''}>
@@ -7731,8 +7731,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
               const cBusy = Boolean(cs.claude_busy || cs.status === 'CASCADE_RUN_STATUS_RUNNING');
               let cStatHtml = '';
               if (!cBusy && cs.attention) {
-                const isErr = cs.attention.kind === 'error' || cs.attention.kind === 'exited';
-                const tipPrefix = isErr ? '报错: ' : '需要人工介入: ';
+                const isErr = cs.attention.kind !== 'prompt';
+                const tipPrefix = isErr ? '异常/报错: ' : '需要人工输入: ';
                 cStatHtml = `<span class="si-attn-dot${isErr ? ' err' : ''}" title="${esc(tipPrefix + (cs.attention.summary || ''))}"></span>`;
               } else if (cBusy) {
                 cStatHtml = '<span class="si-busy" title="运行中"></span>';

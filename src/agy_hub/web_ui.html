@@ -365,35 +365,24 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   animation: pulse 1.8s infinite;
 }
 @keyframes attnBreatheWarn {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, .55); opacity: 1; }
-  50% { box-shadow: 0 0 0 5px rgba(217, 119, 6, 0); opacity: .72; }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, .62); opacity: 1; }
+  50% { box-shadow: 0 0 0 5px rgba(217, 119, 6, 0); opacity: .7; }
 }
 @keyframes attnBreatheErr {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, .55); opacity: 1; }
-  50% { box-shadow: 0 0 0 5px rgba(220, 38, 38, 0); opacity: .72; }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, .62); opacity: 1; }
+  50% { box-shadow: 0 0 0 5px rgba(220, 38, 38, 0); opacity: .7; }
 }
-.si-attn {
-  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
-  height: 17px; padding: 0 6px; border-radius: 99px;
-  font-size: 10px; font-weight: 600; line-height: 1;
-  background: rgba(217, 119, 6, .13); color: var(--warn);
-  border: 1px solid rgba(217, 119, 6, .35);
-}
-.si-attn i {
-  width: 5.5px; height: 5.5px; border-radius: 50%;
+.si-attn-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
   background: var(--warn); display: inline-block;
   animation: attnBreatheWarn 1.8s ease-in-out infinite;
 }
-.si-attn.err {
-  background: rgba(220, 38, 38, .12); color: var(--err);
-  border-color: rgba(220, 38, 38, .35);
-}
-.si-attn.err i {
+.si-attn-dot.err {
   background: var(--err);
   animation: attnBreatheErr 1.6s ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .si-attn i { animation: none; }
+  .si-attn-dot { animation: none; }
 }
 @keyframes pulse {
   0% { box-shadow: 0 0 0 0 rgba(59, 91, 219, .42); }
@@ -2980,18 +2969,11 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         (s.conv_id === state.selectedId && state.activity.busy)
       );
       const attn = !isTrulyBusy ? s.attention : null;
-      const childAttn = !attn
-        ? state.sessions.find(x => x.spawned_by === s.conv_id && x.attention)?.attention || null
-        : null;
       let statusBadgeHtml = '';
       if (attn) {
         const isErr = attn.kind === 'error' || attn.kind === 'exited';
-        const lbl = attn.kind === 'prompt' ? '待确认'
-          : (attn.kind === 'exited' ? '已退出' : (attn.kind === 'error' ? '报错' : '暂停'));
-        statusBadgeHtml = `<span class="si-attn${isErr ? ' err' : ''}" title="${esc(attn.summary || lbl)}"><i></i>${lbl}</span>`;
-      } else if (childAttn) {
-        const isErr = childAttn.kind === 'error' || childAttn.kind === 'exited';
-        statusBadgeHtml = `<span class="si-attn${isErr ? ' err' : ''}" title="子对话需要处理: ${esc(childAttn.summary || '')}"><i></i>子对话</span>`;
+        const tipPrefix = isErr ? '报错: ' : '需要人工介入: ';
+        statusBadgeHtml = `<span class="si-attn-dot${isErr ? ' err' : ''}" title="${esc(tipPrefix + (attn.summary || ''))}"></span>`;
       } else if (isTrulyBusy) {
         statusBadgeHtml = '<span class="si-busy" title="运行中"></span>';
       }
@@ -6793,11 +6775,10 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     const councilList = councilOwnerId
       ? state.sessions.filter(x => x.spawned_by === councilOwnerId).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
       : [];
-    const councilAttnCnt = councilList.filter(cs => cs.attention).length;
     const councilSecHtml = councilList.length
       ? `<details class="td-bg-sec td-council-sec" ${prevCouncilOpen ? 'open' : ''}>
           <summary class="td-bg-sum">
-            <span class="td-bg-sum-l"><span>COUNCIL</span>${councilAttnCnt ? `<span class="si-attn" title="${councilAttnCnt} 个子对话待处理"><i></i>${councilAttnCnt} 待处理</span>` : ''}</span>
+            <span class="td-bg-sum-l"><span>COUNCIL</span></span>
             <span class="td-bg-sum-r"><span class="sec-cnt">${councilList.length}</span><span class="td-bg-chev">▸</span></span>
           </summary>
           <div class="td-bg-body">
@@ -6809,9 +6790,8 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
               let cStatHtml = '';
               if (!cBusy && cs.attention) {
                 const isErr = cs.attention.kind === 'error' || cs.attention.kind === 'exited';
-                const lbl = cs.attention.kind === 'prompt' ? '待确认'
-                  : (cs.attention.kind === 'exited' ? '已退出' : (cs.attention.kind === 'error' ? '报错' : '暂停'));
-                cStatHtml = `<span class="si-attn${isErr ? ' err' : ''}" title="${esc(cs.attention.summary || lbl)}"><i></i>${lbl}</span>`;
+                const tipPrefix = isErr ? '报错: ' : '需要人工介入: ';
+                cStatHtml = `<span class="si-attn-dot${isErr ? ' err' : ''}" title="${esc(tipPrefix + (cs.attention.summary || ''))}"></span>`;
               } else if (cBusy) {
                 cStatHtml = '<span class="si-busy" title="运行中"></span>';
               }

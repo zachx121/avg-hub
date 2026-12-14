@@ -2135,7 +2135,7 @@ def _update_session_attention(
         return True
 
 
-_TURN_STATE_CACHE: Dict[str, Tuple[int, int, str, bool, Dict[str, Any]]] = {}
+_TURN_STATE_CACHE: Dict[str, Tuple[int, int, str, bool, int, Dict[str, Any]]] = {}
 _TURN_STATE_CACHE_LOCK = threading.Lock()
 
 
@@ -2183,6 +2183,7 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
     eng = conv.engine or "agy"
     status_str = str(conv.status or "")
     is_running_meta = bool(getattr(conv, "is_running", False))
+    step_cap = int(getattr(conv, "step_count", 0) or 0) if eng not in ("codex", "claude") else 0
 
     if eng == "codex":
         path = _find_codex_rollout_file(conv.conv_id)
@@ -2214,9 +2215,10 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
             and cached[1] == size
             and cached[2] == status_str
             and cached[3] == is_running_meta
-            and cached[4].get("phase") in ("idle", "waiting_bg")
+            and cached[4] == step_cap
+            and cached[5].get("phase") in ("idle", "waiting_bg")
         ):
-            return dict(cached[4])
+            return dict(cached[5])
 
     objs = _read_tail_jsonl(path, max_bytes=65536)
     res: Dict[str, Any] = {
@@ -2353,6 +2355,25 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
 
     else:
         # AGY: authoritative SQLite status + not_fully_idle + transcript.jsonl step lifecycle
+        # Respect conv.step_count so steps discarded by `/rewind` are never treated as live tail.
+        agy_objs = objs
+        if step_cap > 0:
+            def _under_cap(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+                out: List[Dict[str, Any]] = []
+                for item in items:
+                    si = item.get("step_index")
+                    if isinstance(si, int) and si >= step_cap:
+                        continue
+                    out.append(item)
+                return out
+
+            agy_objs = _under_cap(objs)
+            if not agy_objs and path and size > 65536:
+                for bigger in (512 * 1024, 2 * 1024 * 1024):
+                    agy_objs = _under_cap(_read_tail_jsonl(path, max_bytes=bigger))
+                    if agy_objs or bigger >= size:
+                        break
+
         has_running_step = False
         last_step_type = ""
         last_step_status = ""
@@ -2360,7 +2381,7 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
         last_event_ts = 0.0
         last_planner_text = ""
         last_planner_idx = -1
-        for o in objs[-40:]:
+        for o in agy_objs[-40:]:
             stype = str(o.get("type") or "").upper()
             sstatus = str(o.get("status") or "").upper()
             ts = _parse_iso_ts(o.get("created_at")) or 0.0
@@ -2416,7 +2437,7 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
     with _TURN_STATE_CACHE_LOCK:
         if len(_TURN_STATE_CACHE) > 256:
             _TURN_STATE_CACHE.clear()
-        _TURN_STATE_CACHE[cache_key] = (mtime_ns, size, status_str, is_running_meta, dict(res))
+        _TURN_STATE_CACHE[cache_key] = (mtime_ns, size, status_str, is_running_meta, step_cap, dict(res))
     return res
 
 

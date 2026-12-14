@@ -2506,7 +2506,21 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         return (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
       } catch { return {}; }
     })(), // convId -> unsent composer text
-    pendingSends: {}, // convId -> [{id, text, ts, busyWhenSent}]
+    pendingSends: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem('agy_hub_failed_sends_v1') || '{}');
+        if (!raw || typeof raw !== 'object') return {};
+        const now = Date.now();
+        const maxAgeMs = 24 * 3600 * 1000;
+        const out = {};
+        for (const [cid, arr] of Object.entries(raw)) {
+          if (!Array.isArray(arr)) continue;
+          const kept = arr.filter(x => x && x.failed && x.text && (now - Number(x.ts || 0)) < maxAgeMs);
+          if (kept.length) out[cid] = kept;
+        }
+        return out;
+      } catch { return {}; }
+    })(), // convId -> [{id, text, ts, busyWhenSent, failed, error}]
     lastServerQueued: {}, // convId -> last seen server queued items (bridges pop -> transcript flush gap)
     cancelledQids: new Set(),
     msgCache: new Map(), // LRU cache: convId -> { data, limit, includeAgent, ts }
@@ -5204,7 +5218,35 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
     }
   }
 
+  function persistFailedSends() {
+    try {
+      const out = {};
+      const now = Date.now();
+      const maxAgeMs = 24 * 3600 * 1000;
+      for (const [cid, arr] of Object.entries(state.pendingSends || {})) {
+        if (!Array.isArray(arr)) continue;
+        const failed = arr
+          .filter(p => p && p.failed && p.text && (now - Number(p.ts || 0)) < maxAgeMs)
+          .map(p => ({
+            id: p.id,
+            text: p.text,
+            rawMsg: p.rawMsg || '',
+            ts: p.ts || now,
+            failed: true,
+            error: p.error || '',
+          }));
+        if (failed.length) out[cid] = failed;
+      }
+      if (Object.keys(out).length) {
+        localStorage.setItem('agy_hub_failed_sends_v1', JSON.stringify(out));
+      } else {
+        localStorage.removeItem('agy_hub_failed_sends_v1');
+      }
+    } catch {}
+  }
+
   function refreshPendingView(convId) {
+    persistFailedSends();
     state.lastMsgSig = '';
     const cached = state.msgCache.get(convId);
     if (cached && cached.data && state.selectedId === convId && state.mode === 'chat') {

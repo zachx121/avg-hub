@@ -3608,7 +3608,9 @@ def _check_pane_ready_for_input(tmux_target: str, _retry_after_dismiss: bool = T
             has_prompt = True
             break
     if not has_prompt:
-        return False, "target_blocked_on_prompt (no active agy/codex input prompt found)"
+        tail_ctx = " | ".join(ln.strip() for ln in non_empty[-3:-1] if ln.strip()) or (non_empty[-1].strip() if non_empty else "")
+        extra = f" — pane tail: {tail_ctx[:140]}" if tail_ctx else ""
+        return False, f"target_blocked_on_prompt (no active agy/codex input prompt found{extra})"
 
     return True, "prompt_ready"
 

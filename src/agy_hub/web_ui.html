@@ -1130,20 +1130,31 @@ mark.comment-hl:hover {
 }
 .load-older-btn:disabled { opacity: .6; cursor: default; }
 .msg.user.queued .msg-user-bubble {
-  opacity: .78;
+  opacity: .82;
   border-style: dashed;
-  border-color: var(--acc);
+  border-color: var(--warn);
+}
+.msg.user.sent-wait .msg-user-bubble {
+  opacity: 1;
+  border-style: solid;
+}
+.msg.user.send-err .msg-user-bubble {
+  opacity: 1;
+  border-style: solid;
+  border-color: var(--err);
 }
 .queued-tag {
   display: inline-flex; align-items: center; gap: 4px;
-  color: var(--acc); font-weight: 500;
+  color: var(--warn); font-weight: 500;
 }
+.queued-tag.sent { color: var(--ink3); font-weight: 450; }
 .queued-tag.err { color: var(--err); }
 .queued-tag i {
   width: 5px; height: 5px; border-radius: 50%;
-  background: var(--acc); display: inline-block;
+  background: var(--warn); display: inline-block;
   animation: wbounce 1.2s infinite ease-in-out;
 }
+.queued-tag.sent i { background: var(--ok); }
 .queued-tag.err i { background: var(--err); animation: none; }
 .q-acts {
   display: inline-flex; align-items: center; gap: 5px; margin-left: 6px;
@@ -3683,13 +3694,16 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         const tStr = fmtMsgTime(new Date(p.ts).toISOString());
         if (p.failed) {
           const errTxt = p.error ? `发送失败: ${esc(p.error)}` : '发送失败';
-          return `<div class="msg user queued" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag err"><i></i>${errTxt}</span><span>· ${esc(tStr)}</span><span class="q-acts"><button type="button" class="q-btn" data-f-retry="${esc(p.id)}" title="重新发送">↻ 重发</button><button type="button" class="q-btn" data-f-edit="${esc(p.id)}" title="覆盖到输入框重新编辑">✎ 编辑</button><button type="button" class="q-btn danger" data-f-cancel="${esc(p.id)}" title="删除此条失败消息">✕ 取消</button></span></div></div>`;
+          return `<div class="msg user send-err" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag err"><i></i>${errTxt}</span><span>· ${esc(tStr)}</span><span class="q-acts"><button type="button" class="q-btn" data-f-retry="${esc(p.id)}" title="重新发送">↻ 重发</button><button type="button" class="q-btn" data-f-edit="${esc(p.id)}" title="覆盖到输入框重新编辑">✎ 编辑</button><button type="button" class="q-btn danger" data-f-cancel="${esc(p.id)}" title="删除此条失败消息">✕ 取消</button></span></div></div>`;
         }
         const isCompact = /^\/compact(\s|$)/i.test(p.text.trim());
-        const statusTxt = (p.busyWhenSent || state.activity.busy)
+        const isWaitingInQueue = Boolean(p.busyWhenSent || state.activity.busy);
+        const statusTxt = isWaitingInQueue
           ? '排队中，等待当前步骤完成'
           : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');
-        return `<div class="msg user queued" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
+        const msgCls = isWaitingInQueue ? 'queued' : 'sent-wait';
+        const tagCls = isWaitingInQueue ? '' : ' sent';
+        return `<div class="msg user ${msgCls}" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag${tagCls}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
       }).join('');
       const serverQueuedHtml = serverQueued.map(p => {
         const tStr = fmtMsgTime(new Date(p.ts).toISOString());
@@ -3700,7 +3714,7 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
         const retryBtn = hasErr
           ? `<button type="button" class="q-btn" data-q-retry="${esc(p.id)}" title="重新发送">↻ 重发</button>`
           : '';
-        return `<div class="msg user queued" data-sq-id="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag ${hasErr ? 'err' : ''}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span><span class="q-acts">${retryBtn}<button type="button" class="q-btn" data-q-edit="${esc(p.id)}" title="撤回并编辑重发">✎ 编辑</button><button type="button" class="q-btn danger" data-q-cancel="${esc(p.id)}" title="取消发送">✕ 取消</button></span></div></div>`;
+        return `<div class="msg user ${hasErr ? 'send-err' : 'queued'}" data-sq-id="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag ${hasErr ? 'err' : ''}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span><span class="q-acts">${retryBtn}<button type="button" class="q-btn" data-q-edit="${esc(p.id)}" title="撤回并编辑重发">✎ 编辑</button><button type="button" class="q-btn danger" data-q-cancel="${esc(p.id)}" title="取消发送">✕ 取消</button></span></div></div>`;
       }).join('');
       const queuedHtml = localQueuedHtml + serverQueuedHtml;
 
@@ -5315,13 +5329,14 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       // Append bubble synchronously so it appears in the exact same frame as tap
       const tStr = fmtMsgTime(new Date(pendingItem.ts).toISOString());
       const isCompact = /^\/compact(\s|$)/i.test(pendingItem.text.trim());
-      const statusTxt = pendingItem.busyWhenSent
+      const isWaitingInQueue = Boolean(pendingItem.busyWhenSent);
+      const statusTxt = isWaitingInQueue
         ? '排队中，等待当前步骤完成'
         : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');
       const wrap = document.createElement('div');
-      wrap.className = 'msg user queued';
+      wrap.className = 'msg user ' + (isWaitingInQueue ? 'queued' : 'sent-wait');
       wrap.dataset.qid = pendingItem.id;
-      wrap.innerHTML = `<div class="msg-user-bubble">${renderUserBubbleHtml(pendingItem.text)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div>`;
+      wrap.innerHTML = `<div class="msg-user-bubble">${renderUserBubbleHtml(pendingItem.text)}</div><div class="msg-meta"><span class="queued-tag${isWaitingInQueue ? '' : ' sent'}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div>`;
       $('#chatInner').appendChild(wrap);
       state.lastMsgSig = '';
       scrollChatToBottom();
@@ -5586,13 +5601,14 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
 
     const tStr = fmtMsgTime(new Date(pendingItem.ts).toISOString());
     const isCompact = /^\/compact(\s|$)/i.test(msg.trim());
-    const statusTxt = pendingItem.busyWhenSent
+    const isWaitingInQueue = Boolean(pendingItem.busyWhenSent);
+    const statusTxt = isWaitingInQueue
       ? '排队中，等待当前步骤完成'
       : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');
     const wrap = document.createElement('div');
-    wrap.className = 'msg user queued';
+    wrap.className = 'msg user ' + (isWaitingInQueue ? 'queued' : 'sent-wait');
     wrap.dataset.qid = pendingItem.id;
-    wrap.innerHTML = `<div class="msg-user-bubble">${renderUserBubbleHtml(msg)}</div><div class="msg-meta"><span class="queued-tag"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div>`;
+    wrap.innerHTML = `<div class="msg-user-bubble">${renderUserBubbleHtml(msg)}</div><div class="msg-meta"><span class="queued-tag${isWaitingInQueue ? '' : ' sent'}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div>`;
     $('#chatInner').appendChild(wrap);
     state.lastMsgSig = '';
     scrollChatToBottom();

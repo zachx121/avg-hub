@@ -8716,6 +8716,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   const pushState = {
     reg: null,
     sub: null,
+    swError: '',
+    lastError: '',
     vapidKey: '',
     config: { attention_alerts: true, lark_fallback: false },
     subscriptions: [],
@@ -8799,7 +8801,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       toggleBtn.textContent = '关闭本机推送';
       toggleBtn.disabled = false;
     } else {
-      card.innerHTML = `<b>本机尚未开启推送</b><br>点击下方「开启本机推送」授权后，Agent 回复完成或卡住需确认时会弹出系统通知。`;
+      const errHtml = (pushState.lastError || pushState.swError)
+        ? `<div style="margin-top:6px;color:var(--err);font-size:11.5px;word-break:break-all">诊断信息：${esc(pushState.lastError || pushState.swError)}</div>`
+        : '';
+      card.innerHTML = `<b>本机尚未开启推送</b>（${esc(detectDeviceLabel())}）<br>点击下方「开启本机推送」授权后即可接收系统级推送通知。${errHtml}`;
       toggleBtn.textContent = '开启本机推送';
       toggleBtn.disabled = false;
     }
@@ -8838,29 +8843,60 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   }
 
+  function withTimeout(promise, ms, label) {
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error(label + ' 超时')), ms)),
+    ]);
+  }
+
   async function enablePushOnThisDevice() {
-    if (!pushState.reg) {
-      pushState.reg = await navigator.serviceWorker.register('sw.js');
-      await navigator.serviceWorker.ready;
-    }
+    const toggleBtn = $('#pushToggleSubBtn');
+    pushState.lastError = '';
+    // 1. MUST request Notification permission first inside direct user gesture (critical for iOS Safari)
+    if (toggleBtn) toggleBtn.textContent = '正在请求授权…';
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') {
-      toast('未授予通知权限', true);
+      pushState.lastError = '通知权限状态: ' + perm;
+      toast('未授予通知权限 (' + perm + ')', true);
       await refreshPushStatus();
       return;
     }
+
+    // 2. Register / wait for active Service Worker with timeout protection
+    if (toggleBtn) toggleBtn.textContent = '正在注册 SW…';
+    if (!pushState.reg) {
+      pushState.reg = await withTimeout(
+        navigator.serviceWorker.register('sw.js', { scope: './' }),
+        8000,
+        '注册 sw.js'
+      );
+    }
+    const readyReg = await withTimeout(navigator.serviceWorker.ready, 8000, '等待 Service Worker 激活');
+    if (readyReg) pushState.reg = readyReg;
+
+    // 3. Ensure VAPID public key
     if (!pushState.vapidKey) await refreshPushStatus();
     if (!pushState.vapidKey) {
-      toast('获取 VAPID 公钥失败', true);
-      return;
+      throw new Error('获取 VAPID 公钥失败');
     }
+
+    // 4. Subscribe PushManager
+    if (toggleBtn) toggleBtn.textContent = '正在订阅推送…';
     let sub = await pushState.reg.pushManager.getSubscription();
     if (!sub) {
-      sub = await pushState.reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(pushState.vapidKey),
-      });
+      sub = await withTimeout(
+        pushState.reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(pushState.vapidKey),
+        }),
+        10000,
+        '浏览器 PushManager 订阅'
+      );
     }
+
+    // 5. Persist subscription on backend
+    if (toggleBtn) toggleBtn.textContent = '正在保存订阅…';
     const subJson = sub.toJSON ? sub.toJSON() : JSON.parse(JSON.stringify(sub));
     const res = await api('api/push/subscribe', {
       method: 'POST',
@@ -8868,10 +8904,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     });
     if (res && res.ok) {
       pushState.sub = sub;
+      pushState.lastError = '';
       toast('已开启本机推送通知');
       await refreshPushStatus();
     } else {
-      toast('订阅保存失败: ' + (res?.error || 'unknown'), true);
+      throw new Error('订阅保存失败: ' + (res?.error || 'unknown'));
     }
   }
 
@@ -8920,7 +8957,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           if (pushState.sub) await disablePushOnThisDevice();
           else await enablePushOnThisDevice();
         } catch (err) {
-          toast('操作失败: ' + (err?.message || err), true);
+          pushState.lastError = String(err?.message || err);
+          toast('操作失败: ' + pushState.lastError, true);
           await refreshPushStatus();
         }
       };
@@ -8974,14 +9012,17 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
     if ('serviceWorker' in navigator) {
       try {
-        pushState.reg = await navigator.serviceWorker.register('sw.js');
+        pushState.reg = await navigator.serviceWorker.register('sw.js', { scope: './' });
+        pushState.swError = '';
         navigator.serviceWorker.addEventListener('message', (ev) => {
           const d = ev.data || {};
           if (d.type === 'OPEN_CONV' && d.conv_id) {
             selectSession(d.conv_id, 'chat');
           }
         });
-      } catch (_) {}
+      } catch (e) {
+        pushState.swError = 'SW注册失败: ' + String(e?.message || e);
+      }
     }
 
     await refreshPushStatus();

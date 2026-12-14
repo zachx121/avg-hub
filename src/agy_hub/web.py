@@ -2196,53 +2196,111 @@ def _inspect_pane_state(
     if activity["busy"]:
         return None, activity
 
+    def _is_divider_line(ln: str) -> bool:
+        s = ln.strip()
+        return bool(s) and set(s) <= set("─━═-_=·•│ ")
+
+    # Detect normal active input prompt bar (`>` / `›` / `❯`, or `> <draft>` sandwiched between horizontal dividers).
+    # Real interactive choice/approval modals replace the input box; an active input box (even with a slash completion
+    # footer or numbered prose above it) must NEVER trigger a modal prompt card.
+    prompt_idx = -1
+    has_active_input_bar = False
+    for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 6), -1):
+        s_ln = non_empty[i].strip()
+        if s_ln in (">", "›", "❯"):
+            prompt_idx = i
+            has_active_input_bar = True
+            break
+        if re.match(r"^[>›❯]\s+\S", s_ln):
+            above_div = i > 0 and _is_divider_line(non_empty[i - 1])
+            below_div = i + 1 < len(non_empty) and _is_divider_line(non_empty[i + 1])
+            if above_div and below_div:
+                prompt_idx = i
+                has_active_input_bar = True
+                break
+
     # Layer 3: Interactive choice / permission approval menus
     tail = non_empty[-16:]
     footer_text = "\n".join(tail[-5:])
 
-    has_modal_footer = bool(re.search(
+    modal_footer_re = re.compile(
         r"enter\s+(?:to\s+)?(?:select|confirm|submit)|↑/↓\s*(?:to\s*)?(?:navigate|move|select)|use\s+arrow\s+keys|esc\s+to\s+cancel|tab\s+to\s+toggle|\[y/n\]|\(y/n\)",
-        footer_text,
         re.I,
-    ))
+    )
+    has_modal_footer = bool(modal_footer_re.search(footer_text))
     is_blocked = any(pat.search(footer_text) for pat in _hub._BLOCKED_PROMPT_PATTERNS)
-    if is_blocked or has_modal_footer:
-        option_re = re.compile(r"^\s*(?:[›❯>●○*]\s*)?(\d+)\.\s+(.+)$")
+    if (is_blocked or has_modal_footer) and not has_active_input_bar:
+        # Locate the modal footer line so we only inspect lines ABOVE it and within the modal zone
+        # (never crossing dividers or normal assistant prose / tool-call lines).
+        footer_idx = len(tail) - 1
+        for idx in range(len(tail) - 1, max(-1, len(tail) - 6), -1):
+            if modal_footer_re.search(tail[idx]) or any(pat.search(tail[idx]) for pat in _hub._BLOCKED_PROMPT_PATTERNS):
+                footer_idx = idx
+                break
+
+        # Determine start of modal zone above footer_idx: stop at transcript markers or divider lines
+        # that separate prior assistant prose from the bottom modal.
+        zone_start = 0
+        for idx in range(footer_idx - 1, -1, -1):
+            s_ln = tail[idx].strip()
+            if re.match(r"^[○●]\s+(?:Thought|Ran|Explored|Read|Edited|Wrote)\b", s_ln):
+                zone_start = idx + 1
+                break
+            if _is_divider_line(tail[idx]) and idx < footer_idx - 1:
+                zone_start = idx + 1
+                break
+
+        option_re = re.compile(r"^\s*([›❯>●○◉▸*])?\s*(\d+)\.\s+(.+)$")
         options: List[Dict[str, Any]] = []
         first_opt_idx = -1
+        last_opt_idx = -1
+        has_cursor_opt = False
         expected_num = 1
-        for idx, ln in enumerate(tail):
-            m = option_re.match(ln)
+        for idx in range(zone_start, footer_idx + 1):
+            m = option_re.match(tail[idx])
             if m:
-                num = int(m.group(1))
-                lbl = m.group(2).strip()
+                cursor_ch = m.group(1) or ""
+                num = int(m.group(2))
+                lbl = m.group(3).strip()
                 if lbl and num == expected_num and num <= 12:
+                    if last_opt_idx >= 0 and (idx - last_opt_idx) > 3:
+                        continue
                     if first_opt_idx < 0:
                         first_opt_idx = idx
+                    last_opt_idx = idx
+                    if cursor_ch:
+                        has_cursor_opt = True
                     low_lbl = lbl.lower()
                     is_other = low_lbl.startswith("other") or "自定义" in lbl or "其他" in lbl
                     options.append({"index": num, "label": lbl, "is_other": is_other})
                     expected_num += 1
 
+        # Require an interactive cursor indicator (›/❯/>/●/○/▸/*) on at least one numbered option
+        # unless it's an explicit blocked approval prompt — prevents plain Markdown numbered lists
+        # ("1. ...\n2. ...") in assistant replies from ever rendering as choice cards.
+        if len(options) >= 2 and not has_cursor_opt and not is_blocked:
+            options = []
+            first_opt_idx = -1
+
         # Unnumbered arrow-navigated menus (e.g. AGY workspace trust prompt:
         # `> Yes, I trust this folder` / `No, exit` + `↑/↓ Navigate · enter Confirm`)
         if len(options) < 2 and has_modal_footer:
-            footer_idx = -1
+            nav_footer_idx = -1
             for idx in range(len(tail) - 1, max(-1, len(tail) - 6), -1):
                 if re.search(r"↑/↓\s*(?:to\s*)?(?:navigate|move|select)|enter\s+(?:to\s+)?(?:select|confirm|submit)", tail[idx], re.I):
-                    footer_idx = idx
+                    nav_footer_idx = idx
                     break
-            if footer_idx > 0:
+            if nav_footer_idx > zone_start:
                 cursor_idx = -1
-                for idx in range(footer_idx - 1, max(-1, footer_idx - 8), -1):
+                for idx in range(nav_footer_idx - 1, max(zone_start - 1, nav_footer_idx - 8), -1):
                     if re.match(r"^\s*[>›❯]\s+\S", tail[idx]):
                         cursor_idx = idx
                         break
                 if cursor_idx >= 0:
                     unnum: List[Dict[str, Any]] = []
-                    for offset, idx in enumerate(range(cursor_idx, footer_idx)):
+                    for offset, idx in enumerate(range(cursor_idx, nav_footer_idx)):
                         lbl = re.sub(r"^\s*[>›❯]\s*", "", tail[idx]).strip()
-                        if not lbl or set(lbl) <= set("─━═-_=·•│ "):
+                        if not lbl or _is_divider_line(tail[idx]):
                             continue
                         unnum.append({
                             "index": offset + 1,
@@ -2256,10 +2314,10 @@ def _inspect_pane_state(
 
         if len(options) >= 2:
             title_lines: List[str] = []
-            if first_opt_idx > 0:
-                for ln in reversed(tail[:first_opt_idx]):
+            if first_opt_idx > zone_start:
+                for ln in reversed(tail[zone_start:first_opt_idx]):
                     s = ln.strip()
-                    if not s or set(s) <= set("─━═-_=·•│ "):
+                    if not s or _is_divider_line(ln):
                         if title_lines:
                             break
                         continue
@@ -2275,10 +2333,10 @@ def _inspect_pane_state(
                 "raw_tail": "\n".join(tail[-10:]),
             }, activity
 
-        if is_blocked:
+        if is_blocked or re.search(r"\[y/n\]|\(y/n\)", footer_text, re.I):
             return {
                 "kind": "approval",
-                "title": tail[-2] if len(tail) >= 2 else tail[-1],
+                "title": tail[-2] if len(tail) >= 2 and not _is_divider_line(tail[-2]) else tail[-1],
                 "options": [
                     {"index": 1, "label": "允许 / 确认 (y)", "key": "y", "is_other": False},
                     {"index": 2, "label": "拒绝 / 取消 (n)", "key": "n", "is_other": False},
@@ -2287,12 +2345,6 @@ def _inspect_pane_state(
             }, activity
 
     # Layer 4: Known terminal error extraction + proof-by-contradiction fallback
-    prompt_idx = -1
-    for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 6), -1):
-        s_ln = non_empty[i].strip()
-        if s_ln in (">", "›", "❯"):
-            prompt_idx = i
-            break
     anchor_idx = prompt_idx
     if anchor_idx < 0:
         anchor_idx = len(non_empty)

@@ -2135,11 +2135,296 @@ def _update_session_attention(
         return True
 
 
+_TURN_STATE_CACHE: Dict[str, Tuple[int, int, str, bool, Dict[str, Any]]] = {}
+_TURN_STATE_CACHE_LOCK = threading.Lock()
+
+
+def _read_tail_jsonl(path: Optional[pathlib.Path], max_bytes: int = 65536) -> List[Dict[str, Any]]:
+    if not path or not path.is_file():
+        return []
+    try:
+        st = path.stat()
+        read_size = min(st.st_size, max_bytes)
+        with open(path, "rb") as f:
+            if st.st_size > read_size:
+                f.seek(st.st_size - read_size)
+            chunk = f.read(read_size).decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    lines = chunk.splitlines()
+    if st.st_size > max_bytes and lines:
+        lines = lines[1:]
+    objs: List[Dict[str, Any]] = []
+    for ln in lines:
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            o = json.loads(ln)
+            if isinstance(o, dict):
+                objs.append(o)
+        except json.JSONDecodeError:
+            continue
+    return objs
+
+
+def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
+    """Read authoritative structured turn lifecycle state from engine metadata & transcript JSONL.
+
+    Returns:
+      {
+        "phase": "running" | "waiting_bg" | "awaiting_reply" | "idle" | "unknown",
+        "last_event_ts": float,
+        "turn_done_sig": str,      # non-empty when turn finished with visible reply text
+        "last_reply_text": str,
+      }
+    """
+    now_ts = time.time()
+    eng = conv.engine or "agy"
+    status_str = str(conv.status or "")
+    is_running_meta = bool(getattr(conv, "is_running", False))
+
+    if eng == "codex":
+        path = _find_codex_rollout_file(conv.conv_id)
+    elif eng == "claude":
+        path = _find_claude_transcript(conv.conv_id, conv.workspace or "")
+    else:
+        logs_dir = _hub.APP_DATA_DIR / "brain" / conv.conv_id / ".system_generated" / "logs"
+        comp_p = logs_dir / "transcript.jsonl"
+        full_p = logs_dir / "transcript_full.jsonl"
+        path = comp_p if comp_p.is_file() else (full_p if full_p.is_file() else None)
+
+    mtime_ns = 0
+    size = 0
+    cache_key = f"{eng}:{conv.conv_id}:{path or ''}"
+    if path and path.is_file():
+        try:
+            st = path.stat()
+            mtime_ns = st.st_mtime_ns
+            size = st.st_size
+        except OSError:
+            pass
+
+    # For time-dependent grace transitions (e.g. tool_result waiting >6s), bypass cache if phase was running/awaiting
+    with _TURN_STATE_CACHE_LOCK:
+        cached = _TURN_STATE_CACHE.get(cache_key)
+        if (
+            cached
+            and cached[0] == mtime_ns
+            and cached[1] == size
+            and cached[2] == status_str
+            and cached[3] == is_running_meta
+            and cached[4].get("phase") in ("idle", "waiting_bg")
+        ):
+            return dict(cached[4])
+
+    objs = _read_tail_jsonl(path, max_bytes=65536)
+    res: Dict[str, Any] = {
+        "phase": "unknown",
+        "last_event_ts": 0.0,
+        "turn_done_sig": "",
+        "last_reply_text": "",
+    }
+
+    if eng == "codex":
+        in_task = False
+        turn_aborted = False
+        last_complete_ts = 0.0
+        last_user_ts = 0.0
+        last_event_ts = 0.0
+        last_role = ""
+        last_assistant_text = ""
+        for o in objs:
+            ts = _parse_iso_ts(o.get("timestamp")) or 0.0
+            if ts > last_event_ts:
+                last_event_ts = ts
+            rtype = o.get("type")
+            pl = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+            if rtype == "event_msg":
+                et = pl.get("type")
+                if et == "task_started":
+                    in_task = True
+                    turn_aborted = False
+                elif et == "task_complete":
+                    in_task = False
+                    turn_aborted = False
+                    last_complete_ts = ts or last_event_ts
+                elif et == "turn_aborted":
+                    in_task = False
+                    turn_aborted = True
+            elif rtype == "response_item" and pl.get("type") == "message":
+                role = pl.get("role")
+                items = pl.get("content")
+                parts = (
+                    [it.get("text", "") for it in items if isinstance(it, dict)]
+                    if isinstance(items, list)
+                    else ([items] if isinstance(items, str) else [])
+                )
+                txt = "\n".join(p.strip() for p in parts if isinstance(p, str) and p.strip()).strip()
+                if role == "user":
+                    if txt and not txt.startswith(("# AGENTS.md", "<environment_context>", "<permissions instructions>", "<collaboration_mode>", "<turn_aborted>")):
+                        last_role = "user"
+                        last_user_ts = ts or last_event_ts
+                        last_assistant_text = ""
+                elif role == "assistant":
+                    last_role = "assistant"
+                    if txt:
+                        last_assistant_text = txt
+        if in_task:
+            phase = "running"
+        elif turn_aborted:
+            phase = "idle"
+        elif last_role == "user" and last_user_ts > last_complete_ts:
+            phase = "awaiting_reply"
+        elif objs:
+            phase = "idle"
+        else:
+            phase = "unknown"
+        res["phase"] = phase
+        res["last_event_ts"] = last_event_ts
+        if phase == "idle" and not turn_aborted and last_assistant_text:
+            sig_hash = hashlib.sha1(last_assistant_text.encode("utf-8", errors="ignore")).hexdigest()[:10]
+            res["turn_done_sig"] = f"cdx:{int(last_complete_ts or last_event_ts)}:{sig_hash}"
+            res["last_reply_text"] = last_assistant_text
+
+    elif eng == "claude":
+        last_role = ""
+        last_stop = ""
+        last_is_tool_result = False
+        last_assistant_text = ""
+        last_ts = 0.0
+        last_ts_str = ""
+        for o in objs:
+            otype = o.get("type")
+            if otype not in ("user", "assistant"):
+                continue
+            msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+            role = str(msg.get("role") or otype)
+            ts_s = str(o.get("timestamp") or "")
+            ts = _parse_iso_ts(ts_s) or 0.0
+            if ts > last_ts:
+                last_ts = ts
+                last_ts_str = ts_s
+            content = msg.get("content")
+            if role == "assistant":
+                last_role = "assistant"
+                last_stop = str(msg.get("stop_reason") or "")
+                last_is_tool_result = False
+                texts: List[str] = []
+                if isinstance(content, str) and content.strip():
+                    texts.append(content.strip())
+                elif isinstance(content, list):
+                    for blk in content:
+                        if isinstance(blk, dict) and blk.get("type") == "text":
+                            t = str(blk.get("text") or "").strip()
+                            if t:
+                                texts.append(t)
+                if texts:
+                    last_assistant_text = "\n".join(texts)
+            elif role == "user":
+                last_role = "user"
+                last_stop = ""
+                if isinstance(content, list) and content and all(
+                    isinstance(blk, dict) and blk.get("type") == "tool_result" for blk in content
+                ):
+                    last_is_tool_result = True
+                else:
+                    last_is_tool_result = False
+                    last_assistant_text = ""
+
+        if status_str in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING"):
+            phase = "running"
+        elif last_role == "assistant" and last_stop == "tool_use":
+            phase = "running"
+        elif last_role == "user" and last_is_tool_result:
+            phase = "running" if (last_ts and (now_ts - last_ts) < 8.0) else "awaiting_reply"
+        elif last_role == "user":
+            phase = "awaiting_reply"
+        elif last_role == "assistant":
+            phase = "idle"
+        else:
+            phase = "unknown"
+        res["phase"] = phase
+        res["last_event_ts"] = last_ts
+        if phase == "idle" and last_assistant_text:
+            sig_hash = hashlib.sha1(last_assistant_text.encode("utf-8", errors="ignore")).hexdigest()[:10]
+            res["turn_done_sig"] = f"cc:{last_ts_str}:{sig_hash}"
+            res["last_reply_text"] = last_assistant_text
+
+    else:
+        # AGY: authoritative SQLite status + not_fully_idle + transcript.jsonl step lifecycle
+        has_running_step = False
+        last_step_type = ""
+        last_step_status = ""
+        last_step_has_tools = False
+        last_event_ts = 0.0
+        last_planner_text = ""
+        last_planner_idx = -1
+        for o in objs[-40:]:
+            stype = str(o.get("type") or "").upper()
+            sstatus = str(o.get("status") or "").upper()
+            ts = _parse_iso_ts(o.get("created_at")) or 0.0
+            if ts > last_event_ts:
+                last_event_ts = ts
+            if sstatus == "RUNNING":
+                has_running_step = True
+            if stype == "CHECKPOINT":
+                continue
+            last_step_type = stype
+            last_step_status = sstatus
+            last_step_has_tools = bool(o.get("tool_calls"))
+            if stype == "PLANNER_RESPONSE":
+                txt = str(o.get("content") or "").strip()
+                if txt:
+                    last_planner_text = txt
+                    last_planner_idx = int(o.get("step_index") or 0)
+            elif stype == "USER_INPUT":
+                last_planner_text = ""
+                last_planner_idx = -1
+
+        age = max(0.0, now_ts - last_event_ts) if last_event_ts else 0.0
+        if status_str in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING"):
+            phase = "running"
+        elif is_running_meta or has_running_step:
+            phase = "waiting_bg"
+        elif last_step_type == "USER_INPUT":
+            phase = "awaiting_reply"
+        elif last_step_type == "PLANNER_RESPONSE":
+            if last_planner_text:
+                phase = "idle"
+            elif last_step_has_tools:
+                phase = "running" if age < 6.0 else "awaiting_reply"
+            else:
+                phase = "awaiting_reply"
+        elif last_step_type in ("GENERIC", "SYSTEM_MESSAGE"):
+            if last_step_status == "RUNNING" or age < 6.0:
+                phase = "running"
+            else:
+                phase = "awaiting_reply"
+        elif objs:
+            phase = "idle"
+        else:
+            phase = "unknown"
+
+        res["phase"] = phase
+        res["last_event_ts"] = last_event_ts
+        if phase in ("idle", "waiting_bg") and last_planner_text and last_planner_idx >= 0:
+            sig_hash = hashlib.sha1(last_planner_text.encode("utf-8", errors="ignore")).hexdigest()[:10]
+            res["turn_done_sig"] = f"agy:{last_planner_idx}:{sig_hash}"
+            res["last_reply_text"] = last_planner_text
+
+    with _TURN_STATE_CACHE_LOCK:
+        if len(_TURN_STATE_CACHE) > 256:
+            _TURN_STATE_CACHE.clear()
+        _TURN_STATE_CACHE[cache_key] = (mtime_ns, size, status_str, is_running_meta, dict(res))
+    return res
+
+
 def _attention_watchdog_loop(tmux_session: str) -> None:
-    """Zero-token background watchdog scanning active sessions every 6s for prompts/errors/stalls & turn completion."""
+    """Zero-token background watchdog driven by structured turn state + minimal tmux inspection."""
     time.sleep(2.5)
     initialized = False
-    last_assistant_sig: Dict[str, Tuple[str, str]] = {}
+    last_turn_sig: Dict[str, str] = {}
     while True:
         try:
             convs = _hub.load_conversations(tmux_session)
@@ -2164,39 +2449,12 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                 tracked_ids.add(c.conv_id)
                 if has_tmux:
                     live_ids.add(c.conv_id)
-                awaiting_reply = False
-                last_msg_age = 0.0
-                last_role = ""
-                last_text = ""
-                last_ts_str = ""
-                try:
-                    if c.engine == "codex":
-                        ms, _, _ = parse_codex_messages(c.conv_id, limit=3)
-                    elif c.engine == "claude":
-                        ms, _, _, _, _ = parse_claude_messages(c.conv_id, c.workspace or "", limit=3)
-                    else:
-                        ms, _, _, _, _ = parse_agy_messages(c.conv_id, limit=3)
-                    if ms:
-                        lm = ms[-1]
-                        last_role = str(lm.get("role") or "")
-                        last_text = str(lm.get("text") or "").strip()
-                        last_ts_str = str(lm.get("ts") or "")
-                        if last_role == "user" or (last_role == "assistant" and not last_text):
-                            awaiting_reply = True
-                        lts = _parse_iso_ts(last_ts_str)
-                        if lts:
-                            last_msg_age = max(0.0, now_ts - lts)
-                except Exception:
-                    pass
 
-                act: Dict[str, Any] = {"busy": False, "label": ""}
+                turn_state = _inspect_structured_turn_state(c)
+                act: Dict[str, Any] = {"busy": turn_state["phase"] == "running", "label": ""}
                 cur_att: Optional[Dict[str, Any]] = None
                 if has_tmux:
-                    pp, act = _inspect_pane_state(
-                        c.tmux_window_id,
-                        awaiting_reply=awaiting_reply,
-                        last_msg_age_secs=last_msg_age,
-                    )
+                    pp, act = _inspect_pane_state(c.tmux_window_id, turn_state=turn_state)
                     att_changed = _update_session_attention(c.conv_id, pp, act)
                     cur_att = _get_session_attention(c.conv_id)
                     if att_changed:
@@ -2212,25 +2470,19 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                                 conv_id=c.conv_id,
                             )
 
-                is_busy = (
-                    bool(act.get("busy"))
-                    or (c.status in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING"))
-                    or bool(cur_att)
-                )
-                if not is_busy and last_role == "assistant" and last_text:
-                    sig = (
-                        last_ts_str,
-                        hashlib.sha1(last_text.encode("utf-8", errors="ignore")).hexdigest()[:12],
-                    )
-                    prev_sig = last_assistant_sig.get(c.conv_id)
-                    last_assistant_sig[c.conv_id] = sig
-                    if initialized and sig != prev_sig:
-                        # For newly discovered sessions, only notify if the reply is fresh (<=120s)
-                        if prev_sig is not None or (0.0 < last_msg_age <= 120.0):
+                done_sig = str(turn_state.get("turn_done_sig") or "")
+                reply_txt = str(turn_state.get("last_reply_text") or "")
+                last_ev_ts = float(turn_state.get("last_event_ts") or 0.0)
+                last_ev_age = max(0.0, now_ts - last_ev_ts) if last_ev_ts else 0.0
+                if done_sig and not act.get("busy") and not cur_att:
+                    prev_sig = last_turn_sig.get(c.conv_id)
+                    last_turn_sig[c.conv_id] = done_sig
+                    if initialized and done_sig != prev_sig:
+                        if prev_sig is not None or (0.0 < last_ev_age <= 120.0):
                             _dispatch_push_event(
                                 kind="turn_complete",
                                 title=_truncate_ellipsis(c.title or c.conv_id[:8], 28),
-                                body=_format_turn_preview(last_text, 120),
+                                body=_format_turn_preview(reply_txt, 120),
                                 conv_id=c.conv_id,
                                 tag=f"agy-done-{c.conv_id[:8]}",
                             )
@@ -2241,9 +2493,9 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                 for cid in stale:
                     _SESSION_ATTENTION.pop(cid, None)
                     changed = True
-            for cid in list(last_assistant_sig.keys()):
+            for cid in list(last_turn_sig.keys()):
                 if cid not in tracked_ids:
-                    last_assistant_sig.pop(cid, None)
+                    last_turn_sig.pop(cid, None)
             if changed:
                 _invalidate_sessions_cache()
         except Exception:
@@ -2442,23 +2694,23 @@ def _get_pane_current_command(win_id: str) -> str:
 def _inspect_pane_state(
     win_id: str,
     *,
-    awaiting_reply: bool = False,
-    last_msg_age_secs: float = 0.0,
+    turn_state: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
-    """State-machine tmux pane inspector returning (pending_prompt, activity).
+    """Minimal tmux pane inspector paired with authoritative structured turn_state.
 
     Layers:
-      1. Process liveness: detect CLI exited back to shell (bash/zsh).
-      2. Active execution: spinner / 'esc to interrupt'.
-      3. Interactive approval / choice menus.
-      4. Known error extraction + proof-by-contradiction fallback:
-         if the last turn has no assistant reply yet and the CLI is neither busy
-         nor awaiting approval, surface the raw terminal tail so the WebApp
-         never goes silently unresponsive on unknown errors/prompts.
+      1. Process liveness: detect CLI exited back to shell (OS process level).
+      2. Active execution: authoritative turn_state == "running" or terminal spinner label.
+      3. Interactive approval / choice menus (TUI prompts not written to transcript).
+      4. Terminal error extraction (4a) + strict stall fallback (4b, only when structured
+         turn_state explicitly reports "awaiting_reply").
     """
+    ts_phase = str((turn_state or {}).get("phase") or "unknown")
+    last_ev_ts = float((turn_state or {}).get("last_event_ts") or 0.0)
+    last_ev_age = max(0.0, time.time() - last_ev_ts) if last_ev_ts else 0.0
     idle_act: Dict[str, Any] = {"busy": False, "label": ""}
     if not win_id:
-        return None, idle_act
+        return None, ({"busy": True, "label": "Working..."} if ts_phase == "running" else idle_act)
     try:
         captured = subprocess.check_output(
             ["tmux", "capture-pane", "-p", "-t", win_id, "-S", "-24"],
@@ -2514,7 +2766,7 @@ def _inspect_pane_state(
         return bool(s) and set(s) <= set("─━═-_=·•│ ")
 
     # Detect normal active input prompt bar (`>` / `›` / `❯`, or `> <draft>` sandwiched between horizontal dividers).
-    # Search up to bottom 12 non-empty lines so AGY's background-task footer rows don't push `>` out of window.
+    # Search up to bottom 12 non-empty lines so footer rows don't push `>` out of window.
     prompt_idx = -1
     has_active_input_bar = False
     for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 12), -1):
@@ -2530,15 +2782,6 @@ def _inspect_pane_state(
                 prompt_idx = i
                 has_active_input_bar = True
                 break
-
-    # Detect active AGY background tasks footer (e.g. `● [04:40:26] uv run ... running`)
-    # or in-flight tool line (`○ Running (...)`). When background tasks are running, an idle `>`
-    # waiting for async completion is normal and must NOT trigger Layer 4b stall errors.
-    tail_joined = "\n".join(non_empty[-12:])
-    has_bg_running = bool(
-        re.search(r"^\s*[●•]\s+\[\d{2}:\d{2}:\d{2}\].*(?:running|run\s*\n\s*ning)", tail_joined, re.M | re.I)
-        or re.search(r"^\s*[○●]\s+Running\s*\(", tail_joined, re.M)
-    )
 
     # Layer 3: Interactive choice / permission approval menus
     tail = non_empty[-16:]
@@ -2665,7 +2908,12 @@ def _inspect_pane_state(
                 "raw_tail": "\n".join(tail[-8:]),
             }, activity
 
-    # Layer 4: Known terminal error extraction + proof-by-contradiction fallback
+    # If structured state says the turn is actively running (and no interactive approval prompt
+    # intercepted above), trust structured state and return busy without triggering stall errors.
+    if ts_phase == "running":
+        return None, {"busy": True, "label": "Working..."}
+
+    # Layer 4: Known terminal error extraction + strict stall fallback
     anchor_idx = prompt_idx
     if anchor_idx < 0:
         anchor_idx = len(non_empty)
@@ -2713,10 +2961,10 @@ def _inspect_pane_state(
                 },
             }
 
-        # 4b. Proof-by-contradiction fallback:
-        # Last turn has no assistant reply text yet, CLI is idle (not busy, no approval prompt,
-        # no background tasks running), and either it returned to an idle `>` prompt or >4s elapsed.
-        if awaiting_reply and not has_bg_running and (prompt_idx >= 0 or last_msg_age_secs >= 4.0):
+        # 4b. Strict stall fallback:
+        # Only fires when structured turn_state explicitly reports "awaiting_reply"
+        # (never when "running", "waiting_bg", or "idle"), and CLI is back at `>` or stalled >= 6s.
+        if ts_phase == "awaiting_reply" and (prompt_idx >= 0 or last_ev_age >= 6.0):
             # Exclude lines that are purely normal tool/thought lines if nothing else abnormal appeared
             visible_tail = [
                 ln for ln in raw_block[-6:]
@@ -4640,21 +4888,10 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             pending_prompt = None
             activity: Dict[str, Any] = {"busy": False, "label": ""}
             if not conv.resident_info and conv.tmux_window_id:
-                awaiting_reply = False
-                last_msg_age = 0.0
-                if msgs:
-                    last_m = msgs[-1]
-                    last_role = last_m.get("role")
-                    last_txt = str(last_m.get("text") or "").strip()
-                    if last_role == "user" or (last_role == "assistant" and not last_txt):
-                        awaiting_reply = True
-                    last_ts = _parse_iso_ts(last_m.get("ts"))
-                    if last_ts:
-                        last_msg_age = max(0.0, time.time() - last_ts)
+                turn_state = _inspect_structured_turn_state(conv)
                 pending_prompt, activity = _inspect_pane_state(
                     conv.tmux_window_id,
-                    awaiting_reply=awaiting_reply,
-                    last_msg_age_secs=last_msg_age,
+                    turn_state=turn_state,
                 )
                 if _update_session_attention(conv.conv_id, pending_prompt, activity):
                     _invalidate_sessions_cache()

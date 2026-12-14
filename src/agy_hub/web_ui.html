@@ -5415,10 +5415,10 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       const body = draftComments.length === 1
         ? fmtBlock(draftComments[0])
         : draftComments.map((c, idx) => fmtBlock(c, `${idx + 1}. `)).join('\n\n');
-      msg = `以下是结合你前文的针对性批注：\n${body}`;
+      msg = `---- 以下是对前文的针对性批注 ----\n${body}\n---- 针对性批注结束 ----`;
     }
     if (rawMsg) {
-      msg = msg ? `${msg}\n\n${rawMsg}` : rawMsg;
+      msg = msg ? `${msg}\n${rawMsg}` : rawMsg;
     }
     if (readyAtts.length) {
       const attLines = readyAtts.map(a => `[已上传${a.is_image ? '图片' : '文件'}: ${a.path}]`).join('\n');

@@ -3553,7 +3553,13 @@ def _check_pane_is_agy(tmux_target: str) -> Tuple[bool, str]:
     return False, f"target_not_agy (pane_current_command={cmd!r})"
 
 
-def _check_pane_ready_for_input(tmux_target: str) -> Tuple[bool, str]:
+_AGY_SURVEY_PROMPT_RE = re.compile(
+    r"How's the CLI experience so far\?|\[1\]\s*Good\b.*\[0\]\s*Skip\b",
+    re.I | re.S,
+)
+
+
+def _check_pane_ready_for_input(tmux_target: str, _retry_after_dismiss: bool = True) -> Tuple[bool, str]:
     """Guardrail 2: inspect bottom lines to reject real approval/choice modals without false-triggering on prose."""
     try:
         captured = subprocess.check_output(
@@ -3572,6 +3578,22 @@ def _check_pane_ready_for_input(tmux_target: str) -> Tuple[bool, str]:
     # above the input bar (e.g. mentioning "Enter to select" or "[Y/n]") never blocks sending.
     footer_lines = non_empty[-4:]
     footer_text = "\n".join(footer_lines)
+
+    # Auto-dismiss AGY's inline feedback survey (`[1] Good [2] Fine [3] Bad [0] Skip`) which temporarily
+    # hides the `>` input prompt and would otherwise block message delivery.
+    if _retry_after_dismiss and _AGY_SURVEY_PROMPT_RE.search(footer_text):
+        try:
+            subprocess.run(
+                ["tmux", "send-keys", "-t", tmux_target, "0"],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                timeout=1.5,
+                check=False,
+            )
+            time.sleep(0.35)
+        except (subprocess.SubprocessError, FileNotFoundError):
+            pass
+        return _check_pane_ready_for_input(tmux_target, _retry_after_dismiss=False)
 
     for pat in _BLOCKED_PROMPT_PATTERNS:
         m = pat.search(footer_text)

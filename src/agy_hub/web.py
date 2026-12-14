@@ -1944,21 +1944,8 @@ def _ensure_conv_tmux_window(conv: _hub.Conversation, session: str) -> Optional[
 
 
 def _dismiss_codex_update_prompt(win_id: str) -> None:
-    """If Codex is paused on its 'Update available ... esc skip' modal, press Escape to skip it."""
-    if not win_id:
-        return
-    try:
-        cap = subprocess.check_output(
-            ["tmux", "capture-pane", "-p", "-t", win_id, "-S", "-20"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=1.5,
-        )
-        if "Update available" in cap and ("esc skip" in cap.lower() or "Skip until next version" in cap):
-            subprocess.run(["tmux", "send-keys", "-t", win_id, "Escape"], stderr=subprocess.DEVNULL, timeout=1.5)
-            time.sleep(0.8)
-    except (subprocess.SubprocessError, FileNotFoundError):
-        pass
+    """Delegate to unified harmless-prompt dismisser (AGY survey + Codex update modal)."""
+    _hub._dismiss_harmless_prompts(win_id)
 
 
 def _paste_text_to_tmux_window(win_id: str, text: str) -> Tuple[bool, Dict[str, Any]]:

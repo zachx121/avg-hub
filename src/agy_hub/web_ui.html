@@ -7171,6 +7171,33 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
       return;
     }
 
+    // Pressing Enter when no input/interactive control is focused jumps straight into the active chat composer
+    if (e.key === 'Enter' && !e.shiftKey) {
+      const hasOpenOverlay =
+        $('#newModal').classList.contains('open') ||
+        $('#quickModal')?.classList.contains('open') ||
+        $('#commentPop').classList.contains('open') ||
+        $('#imgLightbox').classList.contains('open');
+      const ae = document.activeElement;
+      const inControl = ae && (
+        ae.tagName === 'INPUT' ||
+        ae.tagName === 'TEXTAREA' ||
+        ae.tagName === 'SELECT' ||
+        ae.tagName === 'BUTTON' ||
+        ae.tagName === 'A' ||
+        ae.tagName === 'SUMMARY' ||
+        ae.isContentEditable
+      );
+      if (!hasOpenOverlay && !inControl && state.selectedId && state.mode === 'chat' && !$('#chatPane').classList.contains('hidden')) {
+        const msgTa = $('#msgInput');
+        if (msgTa && !msgTa.disabled) {
+          e.preventDefault();
+          msgTa.focus();
+        }
+      }
+      return;
+    }
+
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     const ae = document.activeElement;
     const msgTa = $('#msgInput');

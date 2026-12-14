@@ -3559,6 +3559,61 @@ _AGY_SURVEY_PROMPT_RE = re.compile(
 )
 
 
+def _dismiss_harmless_prompts(tmux_target: str, captured: Optional[str] = None) -> bool:
+    """Auto-dismiss known non-destructive CLI modals (AGY survey, Codex update prompt) that hide the input prompt.
+
+    Returns True if a dismissal key was sent.
+    """
+    if not tmux_target:
+        return False
+    cap = captured
+    if cap is None:
+        try:
+            cap = subprocess.check_output(
+                ["tmux", "capture-pane", "-p", "-t", tmux_target, "-S", "-20"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=1.5,
+            )
+        except (subprocess.SubprocessError, FileNotFoundError):
+            return False
+
+    non_empty = [ln.rstrip() for ln in cap.splitlines() if ln.strip()]
+    footer_text = "\n".join(non_empty[-5:])
+
+    # 1. AGY inline feedback survey (`[1] Good [2] Fine [3] Bad [0] Skip`) -> press `0`
+    if _AGY_SURVEY_PROMPT_RE.search(footer_text):
+        try:
+            subprocess.run(
+                ["tmux", "send-keys", "-t", tmux_target, "0"],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                timeout=1.5,
+                check=False,
+            )
+            time.sleep(0.35)
+            return True
+        except (subprocess.SubprocessError, FileNotFoundError):
+            return False
+
+    # 2. Codex 'Update available ... esc skip / Skip until next version' modal -> press `Escape`
+    if "Update available" in cap and ("esc skip" in cap.lower() or "Skip until next version" in cap):
+        try:
+            subprocess.run(
+                ["tmux", "send-keys", "-t", tmux_target, "Escape"],
+                stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                timeout=1.5,
+                check=False,
+            )
+            time.sleep(0.6)
+            return True
+        except (subprocess.SubprocessError, FileNotFoundError):
+            return False
+
+    return False
+
+
 def _check_pane_ready_for_input(tmux_target: str, _retry_after_dismiss: bool = True) -> Tuple[bool, str]:
     """Guardrail 2: inspect bottom lines to reject real approval/choice modals without false-triggering on prose."""
     try:
@@ -3571,6 +3626,9 @@ def _check_pane_ready_for_input(tmux_target: str, _retry_after_dismiss: bool = T
     except (subprocess.SubprocessError, FileNotFoundError) as e:
         return False, f"capture_pane_failed: {e}"
 
+    if _retry_after_dismiss and _dismiss_harmless_prompts(tmux_target, captured=captured):
+        return _check_pane_ready_for_input(tmux_target, _retry_after_dismiss=False)
+
     lines = [ln.rstrip() for ln in captured.splitlines()]
     non_empty = [ln for ln in lines if ln.strip()]
 
@@ -3578,22 +3636,6 @@ def _check_pane_ready_for_input(tmux_target: str, _retry_after_dismiss: bool = T
     # above the input bar (e.g. mentioning "Enter to select" or "[Y/n]") never blocks sending.
     footer_lines = non_empty[-4:]
     footer_text = "\n".join(footer_lines)
-
-    # Auto-dismiss AGY's inline feedback survey (`[1] Good [2] Fine [3] Bad [0] Skip`) which temporarily
-    # hides the `>` input prompt and would otherwise block message delivery.
-    if _retry_after_dismiss and _AGY_SURVEY_PROMPT_RE.search(footer_text):
-        try:
-            subprocess.run(
-                ["tmux", "send-keys", "-t", tmux_target, "0"],
-                stderr=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                timeout=1.5,
-                check=False,
-            )
-            time.sleep(0.35)
-        except (subprocess.SubprocessError, FileNotFoundError):
-            pass
-        return _check_pane_ready_for_input(tmux_target, _retry_after_dismiss=False)
 
     for pat in _BLOCKED_PROMPT_PATTERNS:
         m = pat.search(footer_text)

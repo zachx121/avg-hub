@@ -25,7 +25,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
-VAPID_SUBJECT = "mailto:agy-hub@localhost"
+VAPID_SUBJECT = "https://devbox.tiktok-row.net"
 VAPID_EXP_SECONDS = 12 * 3600
 PUSH_TTL_SECONDS = 86400
 PUSH_TIMEOUT_SECONDS = 10.0

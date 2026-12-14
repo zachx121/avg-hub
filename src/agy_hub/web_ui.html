@@ -1012,6 +1012,99 @@ mark.comment-hl:hover {
   font-size: 14px;
   white-space: pre-wrap;
   word-break: break-word;
+  --fade-bg: var(--user-bg);
+}
+/* Long-message collapsible fade overlay & frosted glass expand pill */
+.msg-collapsible {
+  position: relative;
+}
+.msg-collapsible.collapsed {
+  max-height: 420px;
+  overflow: hidden;
+}
+.msg.assistant .md.msg-collapsible {
+  --fade-bg: var(--bg);
+}
+.msg-agent-card.msg-collapsible {
+  --fade-bg: var(--surface);
+}
+.msg-expand-fade {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+.msg-collapsible.collapsed > .msg-expand-fade {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 88px;
+  padding-bottom: 10px;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--fade-bg, var(--bg)) 72%, transparent) 48%,
+    color-mix(in srgb, var(--fade-bg, var(--bg)) 96%, transparent) 84%,
+    var(--fade-bg, var(--bg)) 100%
+  );
+  border-radius: inherit;
+}
+.msg-collapsible.expanded > .msg-expand-fade {
+  position: static;
+  height: auto;
+  padding: 8px 0 2px;
+  background: none;
+}
+.msg-expand-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line2) 85%, transparent);
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .07);
+  color: var(--ink2);
+  font-size: 12px;
+  font-weight: 540;
+  letter-spacing: .01em;
+  cursor: pointer;
+  user-select: none;
+  transition: color .16s ease, border-color .16s ease, background .16s ease, transform .16s ease, box-shadow .16s ease;
+}
+.msg-expand-btn:hover {
+  color: var(--acc);
+  border-color: color-mix(in srgb, var(--acc) 55%, var(--line2));
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .10);
+  transform: translateY(-1px);
+}
+.msg-expand-btn:active {
+  transform: translateY(0);
+}
+.msg-expand-btn svg {
+  width: 12px; height: 12px;
+  stroke: currentColor; fill: none; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round;
+  transition: transform .18s ease;
+}
+.msg-collapsible.expanded > .msg-expand-fade .msg-expand-btn {
+  height: 24px;
+  padding: 0 11px;
+  font-size: 11.5px;
+  color: var(--ink3);
+  background: color-mix(in srgb, var(--surface2) 70%, transparent);
+  box-shadow: none;
+}
+.msg-collapsible.expanded > .msg-expand-fade .msg-expand-btn:hover {
+  color: var(--acc);
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+}
+.msg-collapsible.expanded > .msg-expand-fade .msg-expand-btn svg {
+  transform: rotate(180deg);
 }
 .msg.agent-in { align-items: flex-start; }
 .msg-agent-card {
@@ -2716,6 +2809,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     pendingSwitchAnim: false,
     switchRevealAt: 0,
     lastMsgSig: '',
+    msgFoldPrefs: new Map(), // convId -> Map<msgKey, boolean (true=expanded, false=collapsed)>
     lastPromptSig: '',
     lastStepsSig: '',
     pendingPrompt: null,
@@ -4122,6 +4216,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         return `<div class="msg assistant"${fpAttr}><div class="msg-asst-wrap">${traceHtml}${bodyHtml}${metaHtml}</div></div>`;
       }).join('') + queuedHtml;
       if (typeof applyCommentHighlights === 'function') applyCommentHighlights();
+      applyLongMsgCollapse(id);
 
       if (preserveAnchor) {
         const deltaH = sc.scrollHeight - prevScrollH;
@@ -5203,7 +5298,85 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   }
 
+  // --- Long-message collapse (> ~20 lines) with frosted-glass expand/collapse pill ---
+  function getMsgFoldPrefMap(convId) {
+    if (!convId) return null;
+    let m = state.msgFoldPrefs.get(convId);
+    if (!m) {
+      m = new Map();
+      state.msgFoldPrefs.set(convId, m);
+    }
+    return m;
+  }
+
+  function applyLongMsgCollapse(convId) {
+    const inner = $('#chatInner');
+    if (!inner || !convId) return;
+    const prefs = getMsgFoldPrefMap(convId);
+    const allMsgEls = [...inner.querySelectorAll('.msg')];
+    const lastAsstEl = [...allMsgEls].reverse().find(el => el.classList.contains('assistant')) || null;
+    const chevSvg = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
+
+    allMsgEls.forEach((msgEl, idx) => {
+      const target = msgEl.classList.contains('user')
+        ? msgEl.querySelector('.msg-user-bubble')
+        : msgEl.classList.contains('agent-in')
+          ? msgEl.querySelector('.msg-agent-card')
+          : msgEl.classList.contains('assistant')
+            ? msgEl.querySelector('.md')
+            : null;
+      if (!target) return;
+      const isAsst = msgEl.classList.contains('assistant');
+      const threshold = isAsst ? 520 : 480; // ~20+ rendered lines with 2-line buffer
+      if (target.scrollHeight <= threshold) return;
+
+      const msgKey = msgEl.dataset.msgFp || msgEl.dataset.qid || msgEl.dataset.sqId || `idx:${idx}`;
+      const isLatestAsst = isAsst && msgEl === lastAsstEl;
+      const defaultExpanded = isLatestAsst;
+      const expanded = prefs && prefs.has(msgKey) ? prefs.get(msgKey) : defaultExpanded;
+
+      target.classList.add('msg-collapsible', expanded ? 'expanded' : 'collapsed');
+      target.dataset.foldKey = msgKey;
+
+      const fade = document.createElement('div');
+      fade.className = 'msg-expand-fade';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'msg-expand-btn';
+      btn.dataset.foldToggle = msgKey;
+      btn.innerHTML = expanded ? `<span>收起</span>${chevSvg}` : `<span>展开全文</span>${chevSvg}`;
+      fade.appendChild(btn);
+      target.appendChild(fade);
+    });
+  }
+
   $('#chatInner').addEventListener('click', e => {
+    const foldBtn = e.target.closest('.msg-expand-btn[data-fold-toggle]');
+    if (foldBtn) {
+      e.stopPropagation();
+      const box = foldBtn.closest('.msg-collapsible');
+      if (!box) return;
+      const key = foldBtn.dataset.foldToggle;
+      const willExpand = box.classList.contains('collapsed');
+      box.classList.toggle('collapsed', !willExpand);
+      box.classList.toggle('expanded', willExpand);
+      const lbl = foldBtn.querySelector('span');
+      if (lbl) lbl.textContent = willExpand ? '收起' : '展开全文';
+      const prefs = getMsgFoldPrefMap(state.selectedId);
+      if (prefs && key) prefs.set(key, willExpand);
+      if (!willExpand) {
+        const sc = $('#chatScroll');
+        const msgEl = box.closest('.msg');
+        if (sc && msgEl) {
+          const r = msgEl.getBoundingClientRect();
+          const sr = sc.getBoundingClientRect();
+          if (r.top < sr.top + 8) {
+            msgEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }
+      }
+      return;
+    }
     const hl = e.target.closest('mark.comment-hl[data-hl-cid]');
     if (!hl) return;
     const sel = window.getSelection ? window.getSelection() : null;
@@ -5331,6 +5504,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       $$('#commentsBody .cm-card').forEach(el => el.classList.toggle('active', el.dataset.cmCard === cid));
       const hl = $(`#chatInner mark.comment-hl[data-hl-cid="${CSS.escape(cid)}"]`);
       if (hl) {
+        const collapsedBox = hl.closest('.msg-collapsible.collapsed');
+        if (collapsedBox) {
+          collapsedBox.classList.remove('collapsed');
+          collapsedBox.classList.add('expanded');
+          const lbl = collapsedBox.querySelector('.msg-expand-btn span');
+          if (lbl) lbl.textContent = '收起';
+          const prefs = getMsgFoldPrefMap(state.selectedId);
+          if (prefs && collapsedBox.dataset.foldKey) prefs.set(collapsedBox.dataset.foldKey, true);
+        }
         if (NARROW.matches) closeCommentsDrawer();
         hl.scrollIntoView({ behavior: 'smooth', block: 'center' });
         hl.classList.remove('flash');

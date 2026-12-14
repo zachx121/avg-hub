@@ -6090,10 +6090,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       swState.model = models[0].id;
     }
     grid.innerHTML = models.map(m => `
-      <div class="model-card ${m.id === swState.model ? 'on' : ''}" data-m="${esc(m.id)}">
-        <div class="mc-name">${esc(m.label)}</div>
-        <div class="mc-desc">${esc(m.desc || '')}</div>
-      </div>`).join('');
+      <button type="button" class="m-card ${m.id === swState.model ? 'on' : ''}" data-mid="${esc(m.id)}">
+        <span class="m-card-name">${esc(m.label)}</span>
+        <span class="m-card-desc">${esc(m.desc || '')}</span>
+      </button>`).join('');
     const efField = $('#swEffortField');
     if (efField) efField.style.display = (swState.engine === 'agy') ? 'none' : '';
     const isCross = swState.engine !== swState.origEngine;
@@ -6148,10 +6148,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     renderSwitchModels();
   });
   $('#swModelGrid')?.addEventListener('click', e => {
-    const card = e.target.closest('.model-card[data-m]');
+    const card = e.target.closest('.m-card[data-mid]');
     if (!card) return;
-    swState.model = card.dataset.m;
-    $$('#swModelGrid .model-card').forEach(c => c.classList.toggle('on', c === card));
+    swState.model = card.dataset.mid;
+    $$('#swModelGrid .m-card').forEach(c => c.classList.toggle('on', c === card));
   });
   $('#swEffortSeg')?.addEventListener('click', e => {
     const btn = e.target.closest('button[data-ef]');

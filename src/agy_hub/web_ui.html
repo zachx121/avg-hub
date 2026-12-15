@@ -1287,6 +1287,16 @@ mark.comment-hl:hover {
 .img-lb-bar span#imgLbCap { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .img-lb-bar a { color: #93c5fd; text-decoration: none; white-space: nowrap; }
 .img-lb-bar a:hover { text-decoration: underline; }
+.img-lb-dl {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 9px; border-radius: 999px;
+  border: 1px solid rgba(255,255,255,.24); background: rgba(255,255,255,.14);
+  color: #fff; font-size: 11.5px; line-height: 1.4; white-space: nowrap;
+  cursor: pointer; flex-shrink: 0; transition: background .12s;
+}
+.img-lb-dl:hover { background: rgba(255,255,255,.26); }
+.img-lb-dl:disabled { opacity: .55; cursor: wait; }
+.img-lb-dl svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 .msg-asst-wrap {
   width: 100%; min-width: 0;
@@ -2666,6 +2676,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <span class="img-lb-idx" id="imgLbIdx"></span>
     <button type="button" class="img-lb-zoom" id="imgLbZoom" title="点击还原 1×">1.0×</button>
     <span id="imgLbCap"></span>
+    <button type="button" class="img-lb-dl" id="imgLbDownload" title="下载图片">
+      <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span>下载</span>
+    </button>
     <a id="imgLbOpen" href="#" target="_blank" rel="noopener">原图</a>
   </div>
 </div>
@@ -4797,6 +4811,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     resetLightboxZoom(false);
     $('#imgLbCap').textContent = item.cap || '';
     $('#imgLbOpen').href = item.src;
+    const dlBtn = $('#imgLbDownload');
+    if (dlBtn) {
+      dlBtn.dataset.src = item.src || '';
+      dlBtn.dataset.cap = item.cap || '';
+    }
     const multi = lbState.items.length > 1;
     $('#imgLbPrev').classList.toggle('show', multi);
     $('#imgLbNext').classList.toggle('show', multi);
@@ -4849,6 +4868,49 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   $('#imgLbPrev').onclick = e => { e.stopPropagation(); stepLightbox(-1); };
   $('#imgLbNext').onclick = e => { e.stopPropagation(); stepLightbox(1); };
   $('#imgLbZoom').onclick = e => { e.stopPropagation(); resetLightboxZoom(true); };
+  $('#imgLbDownload').onclick = async e => {
+    e.stopPropagation();
+    const btn = $('#imgLbDownload');
+    const src = btn?.dataset?.src || $('#imgLbImg')?.getAttribute('src') || '';
+    if (!src) return;
+    let fname = 'image.png';
+    try {
+      const u = new URL(src, location.href);
+      const qPath = u.searchParams.get('path');
+      const cand = qPath ? qPath.split('/').pop() : u.pathname.split('/').pop();
+      if (cand && /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(cand)) {
+        fname = decodeURIComponent(cand);
+      } else if (btn?.dataset?.cap) {
+        const cleanCap = btn.dataset.cap.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60);
+        if (cleanCap) fname = /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(cleanCap) ? cleanCap : `${cleanCap}.png`;
+      }
+    } catch {}
+    if (btn) btn.disabled = true;
+    try {
+      const resp = await fetch(src, { credentials: 'include' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
+    } catch {
+      const a = document.createElement('a');
+      a.href = src;
+      a.download = fname;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
   // Lightbox gestures: pinch-to-zoom (mobile & trackpad), double-tap zoom, pan when zoomed, swipe down/side when 1x
   (() => {
     const lb = $('#imgLightbox');

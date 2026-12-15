@@ -1856,7 +1856,7 @@ mark.comment-hl:hover {
   border-radius: 14px; box-shadow: var(--shadow);
   padding: 18px 20px;
   display: flex; flex-direction: column; gap: 14px;
-  max-height: 90dvh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  max-height: 90dvh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
 }
 .sheet-handle {
   display: none; width: 36px; height: 4px; border-radius: 99px;
@@ -8607,7 +8607,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         return;
       }
       if (e.key === '[' || e.code === 'BracketLeft' || e.key === ']' || e.code === 'BracketRight') {
-        if ($('#newModal').classList.contains('open') || $('#commentPop').classList.contains('open')) return;
+        if ($('.modal-bg.open') || $('#commentPop').classList.contains('open')) return;
         const sc = $('#chatScroll');
         if (sc && !$('#chatPane').classList.contains('hidden')) {
           e.preventDefault();
@@ -8627,7 +8627,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       return;
     }
     if (
-      $('#newModal').classList.contains('open') ||
+      $('.modal-bg.open') ||
       $('#moreMenu').classList.contains('open') ||
       $('#slashMenu').classList.contains('open')
     ) return;
@@ -8683,9 +8683,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     // Pressing Enter when no input/interactive control is focused jumps straight into the active chat composer
     if (e.key === 'Enter' && !e.shiftKey) {
       const hasOpenOverlay =
-        $('#newModal').classList.contains('open') ||
-        $('#quickModal')?.classList.contains('open') ||
-        $('#switchModal')?.classList.contains('open') ||
+        Boolean($('.modal-bg.open')) ||
         $('#commentPop').classList.contains('open') ||
         $('#imgLightbox').classList.contains('open');
       const ae = document.activeElement;
@@ -8813,7 +8811,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       return;
     }
     if (
-      $('#newModal').classList.contains('open') ||
+      $('.modal-bg.open') ||
       $('#moreMenu').classList.contains('open') ||
       $('#slashMenu').classList.contains('open') ||
       $('#commentPop').classList.contains('open') ||

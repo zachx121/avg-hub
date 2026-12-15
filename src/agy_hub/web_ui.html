@@ -2902,8 +2902,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       <div class="node-add" id="nodeCmdRow" hidden>
         <div class="push-row-title">安装命令</div>
         <ol class="node-steps">
-          <li>把第一行的 <code>&lt;你的 ABOX_TOKEN&gt;</code> 换成你的 Abox API token</li>
-          <li>整段粘贴到 Mac 终端执行, 日志出现 <code>online</code> 即接入成功</li>
+          <li>确认这台机器已用 abox-cli 登录过 (第一行读取它存的 token; 没有则先运行 <code>abox-cli login</code>)</li>
+          <li>整段粘贴到终端执行, 日志出现 <code>online</code> 即接入成功</li>
         </ol>
         <div class="node-cmd-box">
           <pre id="nodeCmdText"></pre>
@@ -3788,8 +3788,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     try {
       const d = await api('api/nodes/add', { method: 'POST', body: JSON.stringify({ node_id: nodeId, label }) });
       const hub = new URL('./', location.href).href.replace(/\/$/, '');
+      // Gateway path is /<ns>_<box>/...; abox-cli files the token at ~/.abox/tokens/<env>/<box>
+      const seg = decodeURIComponent(new URL(hub).pathname.split('/')[1] || '');
+      const aboxBox = seg.includes('_') ? seg.slice(seg.indexOf('_') + 1) : seg;
       $('#nodeCmdText').textContent = [
-        `export ABOX_TOKEN='<你的 ABOX_TOKEN>'`,
+        `export ABOX_TOKEN="$(cat ~/.abox/tokens/dev/${aboxBox})"`,
         `curl -fsSL -H "Authorization: Bearer $ABOX_TOKEN" \\`,
         `  "${hub}/api/node/install.sh" \\`,
         `  | HUB_URL="${hub}" NODE_ID="${d.node_id}" \\`,

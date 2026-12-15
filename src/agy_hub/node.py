@@ -63,6 +63,9 @@ class EdgeNode:
     def run(self) -> None:
         from agy_hub import web as _web
 
+        if (_THIS_DIR / ".node-bundle").exists():
+            _ensure_cli_wrapper()
+
         port = _web.start_node_web_server(self.node_id, self.tmux_session, self.cwd)
         self.local = _relay.HubClient(f"http://127.0.0.1:{port}/")
         _log(f"[node {self.node_id}] local API on 127.0.0.1:{port}, hub {self.cfg['hub_url']}")
@@ -190,6 +193,28 @@ class EdgeNode:
                         self._snap_hash, self._snap_ts = digest, time.time()
             except Exception as e:
                 _log(f"[node] snapshot failed: {e}")
+
+
+def _ensure_cli_wrapper() -> None:
+    """Point ~/.local/bin/agy-hub at this bundle. A stale standalone copy of the old single-file agy-hub there
+    (no node routing: `list` misses other machines, `send abox:...` fails) is moved aside to *.bak-<ts>."""
+    path = pathlib.Path.home() / ".local" / "bin" / "agy-hub"
+    want = f'#!/bin/sh\n# agy-hub-node-wrapper\nexec "{sys.executable}" "{_THIS_DIR / "hub.py"}" "$@"\n'
+    try:
+        cur = path.read_text(encoding="utf-8", errors="replace") if path.exists() else None
+        if cur == want:
+            return
+        if cur is not None and "agy-hub-node-wrapper" not in cur:
+            if "agy-hub: Lightweight terminal multi-conversation manager" not in cur[:400]:
+                return  # someone else's command: leave it alone
+            bak = path.with_name(f"agy-hub.bak-{time.strftime('%Y%m%d%H%M%S')}")
+            path.rename(bak)
+            _log(f"[node] 旧版单文件 agy-hub 已移到 {bak}, 改用节点自带的 CLI")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(want, encoding="utf-8")
+        path.chmod(0o755)
+    except Exception as e:
+        _log(f"[node] 更新 {path} 失败: {e}")
 
 
 def cmd_node(argv) -> None:

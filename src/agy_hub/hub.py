@@ -3487,16 +3487,22 @@ def _deliver_claude_bg_message(bg_id: str, text: str) -> Tuple[bool, str]:
         )
         os.close(slave_fd)
         slave_fd = -1
-        end_wait = time.time() + 0.65
-        while time.time() < end_wait:
+        # Wait until the attach TUI has drawn and gone quiet: a fixed short sleep loses the paste on slower
+        # machines (e.g. a Mac node under launchd, where `claude attach` needs >1s to take over the PTY).
+        t0 = time.time()
+        last_out = 0.0
+        while time.time() - t0 < 8.0:
             if proc.poll() is not None:
                 return False, "claude attach exited early"
             r, _, _ = _select.select([master_fd], [], [], 0.1)
             if r:
                 try:
-                    os.read(master_fd, 8192)
+                    if os.read(master_fd, 65536):
+                        last_out = time.time()
                 except OSError:
                     break
+            elif last_out and time.time() - last_out >= 0.5 and time.time() - t0 >= 0.65:
+                break
         os.write(master_fd, b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~")
         time.sleep(0.22)
         os.write(master_fd, b"\r")

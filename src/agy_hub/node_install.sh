@@ -39,6 +39,11 @@ PYEOF
 
 BIN="$HOME/.local/bin"
 mkdir -p "$BIN"
+if [ -e "$BIN/agy-hub" ] && ! grep -q "agy-hub-node-wrapper" "$BIN/agy-hub" 2>/dev/null \
+   && head -c 400 "$BIN/agy-hub" | grep -q "agy-hub: Lightweight terminal multi-conversation manager"; then
+  mv "$BIN/agy-hub" "$BIN/agy-hub.bak-$(date +%Y%m%d%H%M%S)"
+  echo "==> 旧版单文件 agy-hub 已备份为 $BIN/agy-hub.bak-*"
+fi
 if [ ! -e "$BIN/agy-hub" ] || grep -q "agy-hub-node-wrapper" "$BIN/agy-hub" 2>/dev/null; then
   printf '#!/bin/sh\n# agy-hub-node-wrapper\nexec "%s" "%s/hub.py" "$@"\n' "$PY" "$PKG" > "$BIN/agy-hub"
   chmod +x "$BIN/agy-hub"

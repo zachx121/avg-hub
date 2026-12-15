@@ -9447,15 +9447,43 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (!pushState.subscriptions.length) {
         listEl.innerHTML = '<div class="push-empty-row">暂无已订阅设备</div>';
       } else {
-        listEl.innerHTML = pushState.subscriptions.map(s => `
+        listEl.innerHTML = pushState.subscriptions.map(s => {
+          const on = s.enabled !== false;
+          const host = s.endpoint_host || '';
+          const subTxt = on ? host : (host ? `已暂停 · ${host}` : '已暂停接收通知');
+          return `
           <div class="push-row" style="padding:9px 13px">
-            <div class="push-row-info">
+            <div class="push-row-info" style="${on ? '' : 'opacity:.55'}">
               <div class="push-row-title" style="font-size:13px">${esc(s.device || 'Device')}</div>
-              <div class="push-row-sub">${esc(s.endpoint_host || '')}</div>
+              <div class="push-row-sub">${esc(subTxt)}</div>
             </div>
-            <button class="btn-ghost" data-del-sub="${esc(s.id)}" style="height:26px;padding:0 9px;font-size:11.5px;flex-shrink:0">移除</button>
-          </div>
-        `).join('');
+            <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
+              <label class="push-switch" title="${on ? '点击暂停该设备通知' : '点击恢复该设备通知'}" style="cursor:pointer">
+                <input type="checkbox" data-toggle-sub="${esc(s.id)}" ${on ? 'checked' : ''}>
+                <span class="push-switch-track"></span>
+              </label>
+              <button class="btn-ghost" data-del-sub="${esc(s.id)}" style="height:26px;padding:0 9px;font-size:11.5px;flex-shrink:0">移除</button>
+            </div>
+          </div>`;
+        }).join('');
+        listEl.querySelectorAll('[data-toggle-sub]').forEach(chk => {
+          chk.onchange = async () => {
+            const want = Boolean(chk.checked);
+            chk.disabled = true;
+            try {
+              await api('api/push/subscription-toggle', {
+                method: 'POST',
+                body: JSON.stringify({ id: chk.dataset.toggleSub, enabled: want }),
+              });
+              toast(want ? '已恢复该设备推送' : '已暂停该设备推送');
+              await refreshPushStatus();
+            } catch (err) {
+              chk.checked = !want;
+              chk.disabled = false;
+              toast('切换失败: ' + (err?.message || err), true);
+            }
+          };
+        });
         listEl.querySelectorAll('[data-del-sub]').forEach(b => {
           b.onclick = async () => {
             await api('api/push/unsubscribe', { method: 'POST', body: JSON.stringify({ id: b.dataset.delSub }) });

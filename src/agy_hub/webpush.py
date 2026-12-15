@@ -498,6 +498,7 @@ class WebPushStore:
                     "id": s.get("id") or hashlib.sha256(ep.encode("utf-8")).hexdigest()[:12],
                     "device": s.get("device") or "Unknown Device",
                     "endpoint_host": urllib.parse.urlsplit(ep).hostname or "",
+                    "enabled": bool(s.get("enabled", True)),
                     "created_at": s.get("created_at", 0),
                     "last_ok_at": s.get("last_ok_at", 0),
                 })
@@ -530,12 +531,27 @@ class WebPushStore:
                     "endpoint": endpoint,
                     "keys": {"p256dh": str(keys["p256dh"]), "auth": str(keys["auth"])},
                     "device": (device or "Mobile / Browser")[:80],
+                    "enabled": True,
                     "created_at": now,
                     "updated_at": now,
                     "last_ok_at": 0,
                 })
             self._save_unlocked(data)
         return {"id": sub_id, "endpoint_host": urllib.parse.urlsplit(endpoint).hostname or ""}
+
+    def set_subscription_enabled(self, sub_id: str, enabled: bool) -> bool:
+        with _STORE_LOCK:
+            data = self._load_unlocked()
+            subs: List[Dict[str, Any]] = data["subscriptions"]
+            for s in subs:
+                ep = str(s.get("endpoint") or "")
+                sid = s.get("id") or hashlib.sha256(ep.encode("utf-8")).hexdigest()[:12]
+                if sid == sub_id:
+                    s["enabled"] = bool(enabled)
+                    s["updated_at"] = time.time()
+                    self._save_unlocked(data)
+                    return True
+            return False
 
     def remove_subscription(self, *, endpoint: str = "", sub_id: str = "") -> bool:
         with _STORE_LOCK:
@@ -595,6 +611,8 @@ class WebPushStore:
 
         if target_endpoint:
             subs = [s for s in subs if s.get("endpoint") == target_endpoint]
+        else:
+            subs = [s for s in subs if s.get("enabled", True)]
 
         if not subs:
             return {"ok": False, "sent": 0, "total": 0, "error": "no_subscriptions", "results": []}

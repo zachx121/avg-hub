@@ -6006,6 +6006,14 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "removed": removed, **_WEBPUSH_STORE.get_status()})
             return
 
+        if path == "/api/push/subscription-toggle":
+            body = self._read_json_body()
+            sid = str(body.get("id") or "").strip()
+            enabled = bool(body.get("enabled", True))
+            updated = _WEBPUSH_STORE.set_subscription_enabled(sid, enabled) if sid else False
+            self._send_json({"ok": updated, "enabled": enabled, **_WEBPUSH_STORE.get_status()}, status=200 if updated else 404)
+            return
+
         if path == "/api/push/config":
             body = self._read_json_body()
             att = body.get("attention_alerts") if isinstance(body.get("attention_alerts"), bool) else None

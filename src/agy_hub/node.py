@@ -196,7 +196,7 @@ def cmd_node(argv) -> None:
     p = argparse.ArgumentParser(prog="agy-hub node", description="Run this machine as an edge node of the Abox AGY Hub.")
     sub = p.add_subparsers(dest="action")
     c = sub.add_parser("connect", help="Connect to the Hub and serve local agents (foreground; launchd keeps it alive)")
-    c.add_argument("--cwd", default=str(pathlib.Path.home()), help="Default workspace for new conversations (default: $HOME)")
+    c.add_argument("--cwd", default="~/workspace", help="Default workspace for new conversations (default: ~/workspace; created if missing)")
     c.add_argument("--session", default="agy-hub", help="tmux base session for AGY / Codex (default: agy-hub)")
     c.add_argument("--no-update", action="store_true", help="Do not self-update from the Hub bundle")
     sub.add_parser("status", help="Show node config and the Hub's node list")
@@ -214,4 +214,6 @@ def cmd_node(argv) -> None:
     if args.action != "connect":
         p.print_help()
         return
-    EdgeNode(cfg, os.path.abspath(os.path.expanduser(args.cwd)), args.session, auto_update=not args.no_update).run()
+    cwd = os.path.abspath(os.path.expanduser(args.cwd))
+    os.makedirs(cwd, exist_ok=True)  # CC 后台会话不信任 $HOME 本身, 默认放在其子目录
+    EdgeNode(cfg, cwd, args.session, auto_update=not args.no_update).run()

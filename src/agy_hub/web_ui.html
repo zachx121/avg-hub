@@ -480,7 +480,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .badge.bot { background: var(--b-bot-bg); color: var(--b-bot-fg); }
 .badge.node { background: transparent; color: var(--ink2); box-shadow: inset 0 0 0 1px var(--line2); max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-bar { padding: 0 12px 8px; flex-shrink: 0; }
-#nodeBar[hidden], #newNodeField[hidden], #nodeCmdRow[hidden] { display: none !important; }
+#nodeBar[hidden], #newNodeField[hidden], #newPermField[hidden], #nodeCmdRow[hidden] { display: none !important; }
 .node-bar .seg { flex-wrap: wrap; }
 .node-bar .seg button .nd { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; background: var(--ink3); vertical-align: 1px; }
 .node-bar .seg button .nd.on { background: var(--ok); }
@@ -2789,6 +2789,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         <button data-ef="medium" class="on">medium</button>
         <button data-ef="high">high</button>
         <button data-ef="xhigh">xhigh</button>
+      </div>
+    </div>
+
+    <div class="field" id="newPermField" hidden>
+      <label>工具权限 (CC)</label>
+      <div class="seg" id="newPermSeg" style="width:fit-content;flex-wrap:wrap">
+        <button data-pm="bypass" title="所有工具直接执行, 不询问">跳过确认</button>
+        <button data-pm="auto" title="由 CC 的安全分类器自动放行常规操作, 只拦截高风险操作">自动判断</button>
+        <button data-pm="manual" title="每个需要权限的操作都在 App 里弹确认卡片">逐个确认</button>
       </div>
     </div>
 
@@ -8851,6 +8860,20 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       state.newEngine = b.dataset.e;
       $$('#newEngineSeg button').forEach(x => x.classList.toggle('on', x === b));
       renderModelCards();
+      renderPermSeg();
+    };
+  });
+  function renderPermSeg() {
+    if (!['bypass', 'auto', 'manual'].includes(state.newPerm)) state.newPerm = 'bypass';
+    $('#newPermField').hidden = state.newEngine !== 'claude';
+    $$('#newPermSeg button').forEach(x => x.classList.toggle('on', x.dataset.pm === state.newPerm));
+  }
+  state.newPerm = localStorage.getItem('agyhub.newPerm') || 'bypass';
+  $$('#newPermSeg button').forEach(b => {
+    b.onclick = () => {
+      state.newPerm = b.dataset.pm;
+      localStorage.setItem('agyhub.newPerm', state.newPerm);
+      renderPermSeg();
     };
   });
   $$('#newEffortSeg button').forEach(b => {
@@ -8870,6 +8893,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       $$('#newEffortSeg button').forEach(x => x.classList.toggle('on', x.dataset.ef === 'medium'));
     }
     renderModelCards();
+    renderPermSeg();
     if (state.meta?.default_cwd && !$('#newCwd').value) $('#newCwd').value = state.meta.default_cwd;
     renderNewNodeSeg(knownNodes());
     refreshNodes().then(renderNewNodeSeg);
@@ -8931,7 +8955,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     // Launch asynchronously in the background; smoothly promote tempId -> realId without interrupting typing
     api('api/sessions/new', {
       method: 'POST',
-      body: JSON.stringify({ engine, model, effort, title, cwd, prompt, node: state.newNode }),
+      body: JSON.stringify({ engine, model, effort, title, cwd, prompt, node: state.newNode,
+        ...(engine === 'claude' ? { permission_mode: state.newPerm } : {}) }),
     }).then(async res => {
       let realId = res?.session?.conv_id || '';
       if (res?.session && realId) {

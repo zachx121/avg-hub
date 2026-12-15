@@ -6044,7 +6044,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       ta.onkeydown = ev => {
         ev.stopPropagation();
         if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
-        else if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); finish(true); }
+        else if (!TOUCH.matches && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); finish(true); }
       };
       ta.focus();
       ta.setSelectionRange(ta.value.length, ta.value.length);

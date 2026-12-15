@@ -484,7 +484,18 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .node-bar .seg { flex-wrap: wrap; }
 .node-bar .seg button .nd { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; background: var(--ink3); vertical-align: 1px; }
 .node-bar .seg button .nd.on { background: var(--ok); }
-.node-cmd { width: 100%; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--surface); color: var(--ink); resize: vertical; min-height: 92px; }
+.node-add { padding: 12px 13px; background: var(--rail); display: flex; flex-direction: column; gap: 6px; }
+#nodeList:not(:empty) + .node-add, .node-add + .node-add { border-top: 1px solid var(--line); }
+.node-add code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 4px; border-radius: 4px; background: var(--surface2); white-space: nowrap; }
+.node-add-form { display: flex; gap: 8px; margin-top: 4px; }
+.node-add-form input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--surface); font-size: 13px; outline: none; }
+.node-add-form input:focus { border-color: var(--acc); }
+.node-add-form .btn-primary { height: 32px; padding: 0 14px; font-size: 12.5px; flex-shrink: 0; }
+.node-steps { margin: 2px 0 4px; padding-left: 18px; font-size: 12px; color: var(--ink2); line-height: 1.7; }
+.node-cmd-box { position: relative; }
+.node-cmd-box pre { margin: 0; padding: 10px 12px; padding-right: 64px; border-radius: 8px; border: 1px solid var(--line2); background: var(--surface); font: 11.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); white-space: pre; max-height: 200px; overflow: auto; user-select: all; }
+.node-cmd-box .btn-ghost { position: absolute; top: 6px; right: 6px; height: 26px; padding: 0 10px; font-size: 12px; background: var(--surface); }
+.node-cmd-legacy { width: 100%; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--surface); color: var(--ink); resize: vertical; min-height: 92px; }
 .si-sub {
   flex: 1 1 auto; min-width: 0;
   font-size: 11.5px; color: var(--ink3);
@@ -2848,7 +2859,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 </div>
 
 <div class="modal-bg" id="pushModal">
-  <div class="modal" style="max-width:440px">
+  <div class="modal" style="max-width:560px">
     <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
       <div class="modal-title" style="margin:0">设置</div>
       <button class="icon-btn" id="closePushModalBtn" title="关闭"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
@@ -2880,17 +2891,25 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <div class="push-sec-hd"><span>多端节点 (Mac 等本机 Agent 接入)</span></div>
     <div class="push-card">
       <div id="nodeList"></div>
-      <div class="push-row" style="padding:9px 13px;background:var(--rail);flex-wrap:wrap">
-        <div class="push-row-sub" style="margin:0;flex:1 1 160px">填节点名称 (可自定义), 生成后在那台机器的终端运行安装命令<br>命令行 ID: <b id="nodeIdPreview">mac</b> (用于 agy-hub send <span id="nodeIdPreview2">mac</span>:&lt;id&gt;)</div>
-        <div style="display:flex;gap:6px;flex-shrink:0">
-          <input id="nodeIdInput" type="text" value="Mac" placeholder="节点名称, 如 Macbook(Office)" style="width:150px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);font-size:12px">
-          <button class="btn-primary" id="nodeAddBtn" style="height:28px;padding:0 12px;font-size:12px">生成安装命令</button>
+      <div class="node-add">
+        <div class="push-row-title">添加节点</div>
+        <div class="push-row-sub">名称可自定义, 如 Macbook(Office); 命令行 ID 自动生成: <code id="nodeIdPreview">mac</code></div>
+        <div class="node-add-form">
+          <input id="nodeIdInput" type="text" value="Mac" placeholder="节点名称, 如 Macbook(Office)">
+          <button class="btn-primary" id="nodeAddBtn">生成安装命令</button>
         </div>
       </div>
-      <div class="push-row" id="nodeCmdRow" hidden style="flex-direction:column;align-items:stretch;gap:8px">
-        <div class="push-row-sub" style="margin:0">在 Mac 终端执行 (先把 ABOX_TOKEN 换成你的 Abox API token; 命令含节点密钥, 请勿外传; 重新生成会使旧密钥失效):</div>
-        <textarea class="node-cmd" id="nodeCmdText" readonly></textarea>
-        <div style="display:flex;justify-content:flex-end"><button class="btn-ghost" id="nodeCmdCopyBtn" style="height:28px;padding:0 11px;font-size:12px">复制命令</button></div>
+      <div class="node-add" id="nodeCmdRow" hidden>
+        <div class="push-row-title">安装命令</div>
+        <ol class="node-steps">
+          <li>把第一行的 <code>&lt;你的 ABOX_TOKEN&gt;</code> 换成你的 Abox API token</li>
+          <li>整段粘贴到 Mac 终端执行, 日志出现 <code>online</code> 即接入成功</li>
+        </ol>
+        <div class="node-cmd-box">
+          <pre id="nodeCmdText"></pre>
+          <button class="btn-ghost" id="nodeCmdCopyBtn">复制</button>
+        </div>
+        <div class="push-row-sub">命令含节点密钥, 请勿外传; 重新生成会使旧密钥失效</div>
       </div>
     </div>
 
@@ -3762,7 +3781,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   $('#nodeIdInput').addEventListener('input', () => {
     const id = nodeSlug($('#nodeIdInput').value.trim() || 'Mac');
     $('#nodeIdPreview').textContent = id;
-    $('#nodeIdPreview2').textContent = id;
   });
   $('#nodeAddBtn').onclick = async () => {
     const label = $('#nodeIdInput').value.trim() || 'Mac';
@@ -3770,9 +3788,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     try {
       const d = await api('api/nodes/add', { method: 'POST', body: JSON.stringify({ node_id: nodeId, label }) });
       const hub = new URL('./', location.href).href.replace(/\/$/, '');
-      $('#nodeCmdText').value = [
-        `export ABOX_TOKEN='<你的 ABOX_TOKEN>'   # 已 export 过可跳过`,
-        `curl -fsSL -H "Authorization: Bearer $ABOX_TOKEN" "${hub}/api/node/install.sh" | HUB_URL="${hub}" NODE_ID="${d.node_id}" NODE_TOKEN="${d.node_token}" bash`,
+      $('#nodeCmdText').textContent = [
+        `export ABOX_TOKEN='<你的 ABOX_TOKEN>'`,
+        `curl -fsSL -H "Authorization: Bearer $ABOX_TOKEN" \\`,
+        `  "${hub}/api/node/install.sh" \\`,
+        `  | HUB_URL="${hub}" NODE_ID="${d.node_id}" \\`,
+        `    NODE_TOKEN="${d.node_token}" bash`,
       ].join('\n');
       $('#nodeCmdRow').hidden = false;
       await refreshNodes();
@@ -3782,8 +3803,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   };
   $('#nodeCmdCopyBtn').onclick = async () => {
-    try { await navigator.clipboard.writeText($('#nodeCmdText').value); toast('已复制安装命令'); }
-    catch { $('#nodeCmdText').select(); }
+    try { await navigator.clipboard.writeText($('#nodeCmdText').textContent); toast('已复制安装命令'); }
+    catch { getSelection().selectAllChildren($('#nodeCmdText')); }
   };
 
   async function loadSessions() {

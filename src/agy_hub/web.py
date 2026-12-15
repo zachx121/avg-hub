@@ -224,6 +224,8 @@ def _dispatch_push_event(
             return
         if kind == "turn_complete" and not cfg.get("turn_complete_alerts", False):
             return
+        if kind == "turn_complete" and conv_id and _hub.get_spawned_by(conv_id):
+            return
         if _is_client_watching_conv(conv_id):
             return
         cool_key = f"{kind}:{conv_id or tag}"

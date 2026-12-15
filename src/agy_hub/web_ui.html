@@ -478,7 +478,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .badge.cdx { background: var(--b-cdx-bg); color: var(--b-cdx-fg); }
 .badge.cc { background: var(--b-cc-bg); color: var(--b-cc-fg); }
 .badge.bot { background: var(--b-bot-bg); color: var(--b-bot-fg); }
-.badge.node { background: transparent; color: var(--ink2); box-shadow: inset 0 0 0 1px var(--line2); }
+.badge.node { background: transparent; color: var(--ink2); box-shadow: inset 0 0 0 1px var(--line2); max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-bar { padding: 0 12px 8px; flex-shrink: 0; }
 #nodeBar[hidden], #newNodeField[hidden], #nodeCmdRow[hidden] { display: none !important; }
 .node-bar .seg { flex-wrap: wrap; }
@@ -2881,9 +2881,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <div class="push-card">
       <div id="nodeList"></div>
       <div class="push-row" style="padding:9px 13px;background:var(--rail);flex-wrap:wrap">
-        <div class="push-row-sub" style="margin:0;flex:1 1 160px">添加节点后, 在那台机器的终端运行生成的安装命令</div>
+        <div class="push-row-sub" style="margin:0;flex:1 1 160px">填节点名称 (可自定义), 生成后在那台机器的终端运行安装命令<br>命令行 ID: <b id="nodeIdPreview">mac</b> (用于 agy-hub send <span id="nodeIdPreview2">mac</span>:&lt;id&gt;)</div>
         <div style="display:flex;gap:6px;flex-shrink:0">
-          <input id="nodeIdInput" type="text" value="mac" placeholder="节点 ID" style="width:84px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);font-size:12px">
+          <input id="nodeIdInput" type="text" value="Mac" placeholder="节点名称, 如 Macbook(Office)" style="width:150px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);font-size:12px">
           <button class="btn-primary" id="nodeAddBtn" style="height:28px;padding:0 12px;font-size:12px">生成安装命令</button>
         </div>
       </div>
@@ -3619,7 +3619,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
           : (s.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>'))
-        + (s.node ? `<span class="badge node" title="运行在节点 ${esc(s.node_label || s.node)}">${esc(String(s.node).toUpperCase())}</span>` : '');
+        + (s.node ? `<span class="badge node" title="运行在节点 ${esc(s.node_label || s.node)}">${esc(s.node_label || String(s.node).toUpperCase())}</span>` : '');
       const ctxPct = (s.conv_id === state.selectedId && state.currentCtx && typeof state.currentCtx.used_pct === 'number')
         ? state.currentCtx.used_pct
         : (typeof s.context_pct === 'number' ? s.context_pct : null);
@@ -3753,10 +3753,22 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       renderNodeList();
     });
   }
+  // Display name is free text ("Macbook(Office)"); the CLI id is a short slug of it ("macbook-office")
+  const nodeSlug = raw => {
+    let id = String(raw || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24).replace(/-+$/, '');
+    if (!/^[a-z]/.test(id)) id = ('n-' + id).slice(0, 24).replace(/-+$/, '');
+    return id === 'abox' || id === 'n' ? 'mac' : id;
+  };
+  $('#nodeIdInput').addEventListener('input', () => {
+    const id = nodeSlug($('#nodeIdInput').value.trim() || 'Mac');
+    $('#nodeIdPreview').textContent = id;
+    $('#nodeIdPreview2').textContent = id;
+  });
   $('#nodeAddBtn').onclick = async () => {
-    const nodeId = $('#nodeIdInput').value.trim().toLowerCase();
+    const label = $('#nodeIdInput').value.trim() || 'Mac';
+    const nodeId = nodeSlug(label);
     try {
-      const d = await api('api/nodes/add', { method: 'POST', body: JSON.stringify({ node_id: nodeId, label: nodeId === 'mac' ? 'Mac' : nodeId }) });
+      const d = await api('api/nodes/add', { method: 'POST', body: JSON.stringify({ node_id: nodeId, label }) });
       const hub = new URL('./', location.href).href.replace(/\/$/, '');
       $('#nodeCmdText').value = [
         `export ABOX_TOKEN='<你的 ABOX_TOKEN>'   # 已 export 过可跳过`,

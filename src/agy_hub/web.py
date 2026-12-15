@@ -1280,6 +1280,14 @@ def _strip_claude_user_tags(text: str) -> str:
     return cleaned
 
 
+def _claude_queued_prompt_as_user(obj: Dict[str, Any]) -> Dict[str, Any]:
+    """Wrap a mid-turn `attachment.queued_command` (commandMode=prompt) as a user-row-shaped dict."""
+    att = obj.get("attachment")
+    if not isinstance(att, dict) or att.get("type") != "queued_command" or att.get("commandMode") != "prompt":
+        return {}
+    return {"isSidechain": obj.get("isSidechain"), "message": {"role": "user", "content": att.get("prompt")}}
+
+
 def _extract_claude_user_text(obj: Dict[str, Any]) -> str:
     if obj.get("isMeta") or obj.get("isSidechain"):
         return ""
@@ -1384,13 +1392,13 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
                                 snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else lp)[:120]
                     except json.JSONDecodeError:
                         pass
-                if not snippet and ('"type":"user"' in ln or '"type": "user"' in ln):
+                if not snippet and ('"type":"user"' in ln or '"type": "user"' in ln or '"queued_command"' in ln):
                     try:
                         obj = json.loads(ln)
                     except json.JSONDecodeError:
                         continue
-                    if isinstance(obj, dict) and obj.get("type") == "user":
-                        txt = _extract_claude_user_text(obj)
+                    if isinstance(obj, dict) and obj.get("type") in ("user", "attachment"):
+                        txt = _extract_claude_user_text(obj if obj.get("type") == "user" else _claude_queued_prompt_as_user(obj))
                         if txt:
                             ag_info = _classify_agent_message(txt, spawned_by)
                             if ag_info and ag_info["hidden"]:
@@ -1508,8 +1516,10 @@ def parse_claude_messages(
                     "model": "",
                     "ts": ts,
                 })
-            elif etype == "user":
-                txt = _extract_claude_user_text(obj)
+            elif etype == "user" or etype == "attachment":
+                # Messages that arrive mid-turn (user, peer session, Lark messenger) are written as
+                # attachment.queued_command instead of a user row; treat them as user messages.
+                txt = _extract_claude_user_text(obj if etype == "user" else _claude_queued_prompt_as_user(obj))
                 if txt:
                     messages.append({
                         "id": f"cc-u-{uid}",
@@ -2300,6 +2310,18 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
         last_ts_str = ""
         for o in objs:
             otype = o.get("type")
+            if otype == "attachment":
+                if _extract_claude_user_text(_claude_queued_prompt_as_user(o)):
+                    ts_s = str(o.get("timestamp") or "")
+                    ts = _parse_iso_ts(ts_s) or 0.0
+                    if ts > last_ts:
+                        last_ts = ts
+                        last_ts_str = ts_s
+                    last_role = "user"
+                    last_stop = ""
+                    last_is_tool_result = False
+                    last_assistant_text = ""
+                continue
             if otype not in ("user", "assistant"):
                 continue
             msg = o.get("message") if isinstance(o.get("message"), dict) else {}

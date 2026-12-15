@@ -424,7 +424,85 @@ _MSG_QUEUE_LOCK = threading.Lock()
 _MSG_QUEUE_COND = threading.Condition(_MSG_QUEUE_LOCK)
 
 
-def _save_msg_queue_unlocked() -> None:
+_IDEMPOTENCY_LOCK = threading.Lock()
+_IDEMPOTENCY_DONE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
+_IDEMPOTENCY_INFLIGHT: Dict[str, threading.Event] = {}
+
+
+def _idempotent_call(
+    key: str,
+    fn: Any,
+    ttl_s: float = 600.0,
+) -> Tuple[int, Dict[str, Any]]:
+    """Deduplicate mutating calls (send/new) by client_msg_id for ttl_s seconds."""
+    k = (key or "").strip()
+    if not k:
+        return fn()
+    now = time.time()
+    wait_ev: Optional[threading.Event] = None
+    with _IDEMPOTENCY_LOCK:
+        # Prune expired entries opportunistically
+        if len(_IDEMPOTENCY_DONE) > 256:
+            cutoff = now - ttl_s
+            for old_k in [ok for ok, v in _IDEMPOTENCY_DONE.items() if v[0] < cutoff]:
+                _IDEMPOTENCY_DONE.pop(old_k, None)
+        hit = _IDEMPOTENCY_DONE.get(k)
+        if hit and (now - hit[0]) < ttl_s:
+            return hit[1], dict(hit[2])
+        wait_ev = _IDEMPOTENCY_INFLIGHT.get(k)
+        if wait_ev is None:
+            my_ev = threading.Event()
+            _IDEMPOTENCY_INFLIGHT[k] = my_ev
+    if wait_ev is not None:
+        wait_ev.wait(timeout=45.0)
+        with _IDEMPOTENCY_LOCK:
+            hit = _IDEMPOTENCY_DONE.get(k)
+            if hit:
+                return hit[1], dict(hit[2])
+        return fn()
+    try:
+        status_code, payload = fn()
+        # Cache successful (2xx) outcomes so retries never double-execute
+        if 200 <= status_code < 300:
+            with _IDEMPOTENCY_LOCK:
+                _IDEMPOTENCY_DONE[k] = (time.time(), status_code, dict(payload))
+        return status_code, payload
+    finally:
+        with _IDEMPOTENCY_LOCK:
+            ev = _IDEMPOTENCY_INFLIGHT.pop(k, None)
+        if ev is not None:
+            ev.set()
+
+
+def _compute_messages_rev(total: int, msgs: List[Dict[str, Any]]) -> str:
+    """Content revision hash covering total + full payload of last 3 messages (prevents frontend sig collision)."""
+    h = hashlib.sha1()
+    h.update(f"{total}:{len(msgs)}:".encode("utf-8"))
+    for m in msgs[-3:]:
+        h.update(json.dumps({
+            "id": m.get("id", ""),
+            "role": m.get("role", ""),
+            "text": m.get("text", ""),
+            "thinking": m.get("thinking", ""),
+            "tools": m.get("tools", []),
+        }, ensure_ascii=False, sort_keys=True).encode("utf-8", errors="ignore"))
+        h.update(b"\x1e")
+    return h.hexdigest()[:12]
+
+
+def _prompt_signature(prompt: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(prompt, dict):
+        return ""
+    opts = [
+        f"{o.get('index', '')}:{o.get('label', '')}"
+        for o in (prompt.get("options") or [])
+        if isinstance(o, dict)
+    ]
+    raw = f"{prompt.get('kind', '')}|{prompt.get('title', '')}|{'|'.join(opts)}"
+    return hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()[:12]
+
+
+def _save_msg_queue_unlocked() -> bool:
     try:
         _MSG_QUEUE_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = _MSG_QUEUE_PATH.with_suffix(".tmp")
@@ -434,8 +512,9 @@ def _save_msg_queue_unlocked() -> None:
         except OSError:
             pass
         tmp.replace(_MSG_QUEUE_PATH)
+        return True
     except OSError:
-        pass
+        return False
 
 
 def _load_msg_queue_from_disk() -> None:
@@ -450,10 +529,14 @@ def _load_msg_queue_from_disk() -> None:
         for cid, items in raw.items():
             if not isinstance(cid, str) or not isinstance(items, list):
                 continue
-            kept = [
-                it for it in items
-                if isinstance(it, dict) and str(it.get("text") or "").strip() and float(it.get("ts") or 0.0) >= cutoff_ms
-            ]
+            kept: List[Dict[str, Any]] = []
+            for it in items:
+                if not isinstance(it, dict) or not str(it.get("text") or "").strip():
+                    continue
+                row = dict(it)
+                if float(row.get("ts") or 0.0) < cutoff_ms and not row.get("error"):
+                    row["error"] = "排队已超过 2 小时（服务曾重启），请确认后重试或取消"
+                kept.append(row)
             if kept:
                 loaded[cid] = kept
         with _MSG_QUEUE_LOCK:
@@ -471,17 +554,27 @@ def _get_conv_queue(conv_id: str) -> List[Dict[str, Any]]:
         return [dict(x) for x in _MSG_QUEUE.get(conv_id, [])]
 
 
-def _enqueue_message(conv_id: str, text: str, engine: str) -> Dict[str, Any]:
+def _enqueue_message(conv_id: str, text: str, engine: str, *, client_msg_id: str = "") -> Dict[str, Any]:
+    qid = (client_msg_id or "").strip() or f"sq-{int(time.time() * 1000)}-{random.randint(1000, 9999)}"
     item: Dict[str, Any] = {
-        "id": f"sq-{int(time.time() * 1000)}-{random.randint(1000, 9999)}",
+        "id": qid,
         "text": text,
         "ts": time.time() * 1000.0,
         "engine": engine,
         "error": "",
     }
     with _MSG_QUEUE_COND:
-        _MSG_QUEUE.setdefault(conv_id, []).append(item)
-        _save_msg_queue_unlocked()
+        arr = _MSG_QUEUE.setdefault(conv_id, [])
+        if client_msg_id:
+            for existing in arr:
+                if existing.get("id") == qid:
+                    return dict(existing)
+        arr.append(item)
+        if not _save_msg_queue_unlocked():
+            arr.pop()
+            if not arr:
+                _MSG_QUEUE.pop(conv_id, None)
+            raise OSError("persist_queue_failed")
         _MSG_QUEUE_COND.notify_all()
     return dict(item)
 
@@ -518,6 +611,7 @@ def _retry_queued_message(conv_id: str, qid: str) -> bool:
 
 def _queue_dispatcher_loop(tmux_session: str) -> None:
     """Background daemon that flushes server-queued messages as soon as a session becomes idle."""
+    unavail_since: Dict[str, float] = {}
     while True:
         with _MSG_QUEUE_COND:
             while not any(
@@ -532,9 +626,11 @@ def _queue_dispatcher_loop(tmux_session: str) -> None:
             with _MSG_QUEUE_LOCK:
                 arr = _MSG_QUEUE.get(cid)
                 if not arr:
+                    unavail_since.pop(cid, None)
                     continue
                 head = arr[0]
                 if head.get("error"):
+                    unavail_since.pop(cid, None)
                     continue
                 if (now - _MSG_QUEUE_LAST_DISPATCH.get(cid, 0.0)) < 3.0:
                     continue
@@ -543,22 +639,45 @@ def _queue_dispatcher_loop(tmux_session: str) -> None:
 
             try:
                 can_send = False
+                target_unavail_reason = ""
                 is_claude = (engine == "claude")
                 conv_obj = None
                 csess_obj = None
                 if is_claude:
                     csess_obj = _find_claude_session(cid)
-                    if csess_obj and csess_obj.get("has_tmux") and not csess_obj.get("is_resident"):
+                    if not csess_obj:
+                        target_unavail_reason = "目标 Claude 会话已不存在或已切换 ID"
+                    elif csess_obj.get("is_resident"):
+                        target_unavail_reason = "常驻会话不支持队列投递"
+                    elif not csess_obj.get("has_tmux"):
+                        target_unavail_reason = "目标 Claude 会话已离线，请点击重试唤醒"
+                    else:
                         live_cc = _inspect_claude_live_state(csess_obj)
                         can_send = (not live_cc["busy"]) and (not live_cc["pending_prompt"])
                 else:
                     conv_obj = _find_conv_by_id(cid, tmux_session)
-                    if conv_obj and not conv_obj.resident_info:
-                        if conv_obj.tmux_window_id:
-                            pending_prompt, activity = _inspect_pane_state(conv_obj.tmux_window_id)
-                            can_send = (not pending_prompt) and (not activity.get("busy"))
-                        else:
-                            can_send = True
+                    if not conv_obj:
+                        target_unavail_reason = "目标会话已不存在或已切换 ID"
+                    elif conv_obj.resident_info:
+                        target_unavail_reason = "常驻会话不支持队列投递"
+                    elif conv_obj.tmux_window_id:
+                        turn_state = _inspect_structured_turn_state(conv_obj)
+                        pending_prompt, activity = _inspect_pane_state(conv_obj.tmux_window_id, turn_state=turn_state)
+                        can_send = (not pending_prompt) and (not activity.get("busy"))
+                    else:
+                        can_send = True
+
+                if target_unavail_reason:
+                    first_ts = unavail_since.setdefault(cid, now)
+                    if (now - first_ts) >= 60.0:
+                        with _MSG_QUEUE_LOCK:
+                            arr = _MSG_QUEUE.get(cid)
+                            if arr and arr[0].get("id") == qid and not arr[0].get("error"):
+                                arr[0]["error"] = target_unavail_reason
+                                _save_msg_queue_unlocked()
+                        unavail_since.pop(cid, None)
+                    continue
+                unavail_since.pop(cid, None)
 
                 if not can_send:
                     continue
@@ -576,12 +695,15 @@ def _queue_dispatcher_loop(tmux_session: str) -> None:
                 if not popped:
                     continue
 
-                if is_claude and csess_obj:
-                    ok, res = _send_to_claude(csess_obj, popped["text"])
-                elif conv_obj:
-                    ok, res = _send_to_conv(conv_obj, popped["text"], tmux_session)
-                else:
-                    ok, res = False, {"error": "session_not_found"}
+                try:
+                    if is_claude and csess_obj:
+                        ok, res = _send_to_claude(csess_obj, popped["text"])
+                    elif conv_obj:
+                        ok, res = _send_to_conv(conv_obj, popped["text"], tmux_session)
+                    else:
+                        ok, res = False, {"error": "session_not_found"}
+                except Exception as send_exc:
+                    ok, res = False, {"error": "send_exception", "detail": str(send_exc)[:200]}
 
                 if not ok:
                     popped["error"] = str(res.get("detail") or res.get("error") or "send_failed")
@@ -955,6 +1077,28 @@ def _get_agy_db_max_step_idx(conv_id: str) -> Optional[int]:
     return max_idx
 
 
+_AGY_INC_CACHE: Dict[str, Dict[str, Any]] = {}
+_AGY_INC_CACHE_LOCK = threading.Lock()
+_CODEX_INC_CACHE: Dict[str, Dict[str, Any]] = {}
+_CODEX_INC_CACHE_LOCK = threading.Lock()
+
+
+def _read_complete_lines_from(path: pathlib.Path, offset: int) -> Tuple[List[str], int]:
+    """Read complete newline-terminated lines from byte offset, leaving any partial tail for next read."""
+    with open(path, "rb") as f:
+        if offset > 0:
+            f.seek(offset)
+        chunk = f.read()
+    if not chunk:
+        return [], offset
+    last_nl = chunk.rfind(b"\n")
+    if last_nl < 0:
+        return [], offset
+    complete = chunk[: last_nl + 1]
+    new_offset = offset + len(complete)
+    return complete.decode("utf-8", errors="replace").splitlines(), new_offset
+
+
 def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]:
     logs_dir = _hub.APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs"
     full_path = logs_dir / "transcript_full.jsonl"
@@ -964,51 +1108,129 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
         return [], 0, None, [], 0.0
 
     max_step_idx = _get_agy_db_max_step_idx(conv_id)
+    cache_key = str(transcript)
     try:
         st = transcript.stat()
-        cache_key = str(transcript)
-        with _AGY_MSG_CACHE_LOCK:
-            cached = _AGY_MSG_CACHE.get(cache_key)
-            if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == limit and cached[3] == max_step_idx:
-                return cached[4], cached[5], cached[6], cached[7], cached[8]
-        raw_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return [], 0, None, [], 0.0
 
-    # Pre-filter & deduplicate by step_index so /rewind truncations and subsequent
-    # rewritten branches in append-only transcript.jsonl match the live SQLite trajectory.
-    parsed_objs: List[Tuple[int, Dict[str, Any]]] = []
-    last_sidx = -1
-    for idx, line in enumerate(raw_lines):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        raw_sidx = obj.get("step_index")
-        sidx = int(raw_sidx) if isinstance(raw_sidx, int) else None
-        if sidx is not None:
-            if sidx <= last_sidx:
-                # Rewound and continued from an earlier step_index: drop superseded branch tail
-                while parsed_objs and isinstance(parsed_objs[-1][1].get("step_index"), int) and int(parsed_objs[-1][1]["step_index"]) >= sidx:
-                    parsed_objs.pop()
-            last_sidx = sidx
-        parsed_objs.append((idx, obj))
-    if max_step_idx is not None:
-        parsed_objs = [
-            (idx, obj)
-            for idx, obj in parsed_objs
-            if not (isinstance(obj.get("step_index"), int) and int(obj["step_index"]) > max_step_idx)
-        ]
+    with _AGY_INC_CACHE_LOCK:
+        st_cache = _AGY_INC_CACHE.get(cache_key)
+        can_inc = (
+            st_cache is not None
+            and st_cache["inode"] == st.st_ino
+            and st.st_size >= st_cache["offset"]
+            and (
+                max_step_idx is None
+                or st_cache["max_step_idx"] is None
+                or max_step_idx >= st_cache["max_step_idx"]
+            )
+        )
+        if can_inc and st.st_size == st_cache["offset"] and max_step_idx == st_cache["max_step_idx"]:
+            all_msgs = st_cache["messages"]
+            total = len(all_msgs)
+            out_msgs = all_msgs[-limit:] if (limit > 0 and total > limit) else list(all_msgs)
+            return out_msgs, total, st_cache["latest_ctx"], st_cache["latest_steps"], st_cache["latest_steps_ts"]
+        inc_base = {
+            "inode": st_cache["inode"],
+            "offset": st_cache["offset"],
+            "line_idx": st_cache["line_idx"],
+            "last_sidx": st_cache["last_sidx"],
+            "messages": list(st_cache["messages"]),
+            "latest_ctx": st_cache["latest_ctx"],
+            "latest_steps": list(st_cache["latest_steps"]),
+            "latest_steps_ts": st_cache["latest_steps_ts"],
+        } if can_inc else None
 
-    messages: List[Dict[str, Any]] = []
-    latest_ctx: Optional[Dict[str, Any]] = None
-    latest_steps: List[Dict[str, str]] = []
-    latest_steps_ts: float = 0.0
+    need_full = inc_base is None
+    parsed_objs: List[Tuple[int, Dict[str, Any]]] = []
+    if not need_full and inc_base is not None:
+        try:
+            new_lines, new_offset = _read_complete_lines_from(transcript, inc_base["offset"])
+        except OSError:
+            return [], 0, None, [], 0.0
+        cur_idx = inc_base["line_idx"]
+        last_sidx = inc_base["last_sidx"]
+        for line in new_lines:
+            s = line.strip()
+            idx_here = cur_idx
+            cur_idx += 1
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            raw_sidx = obj.get("step_index")
+            sidx = int(raw_sidx) if isinstance(raw_sidx, int) else None
+            if sidx is not None:
+                if sidx <= last_sidx:
+                    # Rewind detected in appended lines -> fall back to full rebuild
+                    need_full = True
+                    break
+                last_sidx = sidx
+            if max_step_idx is not None and sidx is not None and sidx > max_step_idx:
+                continue
+            parsed_objs.append((idx_here, obj))
+        if not need_full:
+            messages = inc_base["messages"]
+            latest_ctx = inc_base["latest_ctx"]
+            latest_steps = inc_base["latest_steps"]
+            latest_steps_ts = inc_base["latest_steps_ts"]
+            final_offset = new_offset
+            final_line_idx = cur_idx
+            final_last_sidx = last_sidx
+
+    if need_full:
+        try:
+            raw_lines, final_offset = _read_complete_lines_from(transcript, 0)
+            # Also include a trailing line without newline if file doesn't end with \n
+            if final_offset < st.st_size:
+                raw_lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
+                final_offset = st.st_size
+        except OSError:
+            return [], 0, None, [], 0.0
+        parsed_objs = []
+        last_sidx = -1
+        for idx, line in enumerate(raw_lines):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            raw_sidx = obj.get("step_index")
+            sidx = int(raw_sidx) if isinstance(raw_sidx, int) else None
+            if sidx is not None:
+                if sidx <= last_sidx:
+                    while parsed_objs and isinstance(parsed_objs[-1][1].get("step_index"), int) and int(parsed_objs[-1][1]["step_index"]) >= sidx:
+                        parsed_objs.pop()
+                last_sidx = sidx
+            parsed_objs.append((idx, obj))
+        if max_step_idx is not None:
+            parsed_objs = [
+                (idx, obj)
+                for idx, obj in parsed_objs
+                if not (isinstance(obj.get("step_index"), int) and int(obj["step_index"]) > max_step_idx)
+            ]
+        messages = []
+        latest_ctx = None
+        latest_steps = []
+        latest_steps_ts = 0.0
+        final_line_idx = len(raw_lines)
+        final_last_sidx = last_sidx
+
+    # Clone tail message before mutating in incremental mode so cached snapshots stay isolated
+    if not need_full and messages:
+        tail_m = dict(messages[-1])
+        tail_m["tools"] = list(tail_m.get("tools") or [])
+        messages[-1] = tail_m
+
     # Merge consecutive assistant thinking/tool steps before final response or keep distinct turns cleanly
     for idx, obj in parsed_objs:
 
@@ -1117,14 +1339,23 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
                         "ts": ts,
                     })
 
+    with _AGY_INC_CACHE_LOCK:
+        if len(_AGY_INC_CACHE) > 24:
+            _AGY_INC_CACHE.clear()
+        _AGY_INC_CACHE[cache_key] = {
+            "inode": st.st_ino,
+            "offset": final_offset,
+            "line_idx": final_line_idx,
+            "last_sidx": final_last_sidx,
+            "max_step_idx": max_step_idx,
+            "messages": messages,
+            "latest_ctx": latest_ctx,
+            "latest_steps": latest_steps,
+            "latest_steps_ts": latest_steps_ts,
+        }
     total = len(messages)
-    if limit > 0 and total > limit:
-        messages = messages[-limit:]
-    with _AGY_MSG_CACHE_LOCK:
-        if len(_AGY_MSG_CACHE) > 32:
-            _AGY_MSG_CACHE.clear()
-        _AGY_MSG_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, limit, max_step_idx, messages, total, latest_ctx, latest_steps, latest_steps_ts)
-    return messages, total, latest_ctx, latest_steps, latest_steps_ts
+    out_msgs = messages[-limit:] if (limit > 0 and total > limit) else list(messages)
+    return out_msgs, total, latest_ctx, latest_steps, latest_steps_ts
 
 
 _CODEX_UUID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I)
@@ -1167,16 +1398,58 @@ def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, 
     if not rollout:
         return [], 0, None
 
+    cache_key = str(rollout)
     try:
-        raw_lines = rollout.read_text(encoding="utf-8", errors="replace").splitlines()
+        st = rollout.stat()
     except OSError:
         return [], 0, None
 
-    messages: List[Dict[str, Any]] = []
-    cur_model = ""
-    latest_ctx: Optional[Dict[str, Any]] = None
+    with _CODEX_INC_CACHE_LOCK:
+        st_cache = _CODEX_INC_CACHE.get(cache_key)
+        can_inc = (
+            st_cache is not None
+            and st_cache["inode"] == st.st_ino
+            and st.st_size >= st_cache["offset"]
+        )
+        if can_inc and st.st_size == st_cache["offset"]:
+            all_msgs = st_cache["messages"]
+            total = len(all_msgs)
+            out_msgs = all_msgs[-limit:] if (limit > 0 and total > limit) else list(all_msgs)
+            return out_msgs, total, st_cache["latest_ctx"]
+        inc_base = {
+            "offset": st_cache["offset"],
+            "line_idx": st_cache["line_idx"],
+            "messages": list(st_cache["messages"]),
+            "cur_model": st_cache["cur_model"],
+            "latest_ctx": st_cache["latest_ctx"],
+        } if can_inc else None
 
-    for idx, line in enumerate(raw_lines):
+    try:
+        start_offset = inc_base["offset"] if inc_base is not None else 0
+        raw_lines, final_offset = _read_complete_lines_from(rollout, start_offset)
+        if inc_base is None and final_offset < st.st_size:
+            raw_lines = rollout.read_text(encoding="utf-8", errors="replace").splitlines()
+            final_offset = st.st_size
+    except OSError:
+        return [], 0, None
+
+    if inc_base is not None:
+        messages = inc_base["messages"]
+        if messages:
+            tail_m = dict(messages[-1])
+            tail_m["tools"] = list(tail_m.get("tools") or [])
+            messages[-1] = tail_m
+        cur_model = inc_base["cur_model"]
+        latest_ctx = inc_base["latest_ctx"]
+        base_idx = inc_base["line_idx"]
+    else:
+        messages = []
+        cur_model = ""
+        latest_ctx = None
+        base_idx = 0
+
+    for rel_idx, line in enumerate(raw_lines):
+        idx = base_idx + rel_idx
         line = line.strip()
         if not line:
             continue
@@ -1294,28 +1567,45 @@ def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, 
                     "ts": ts,
                 })
 
+    with _CODEX_INC_CACHE_LOCK:
+        if len(_CODEX_INC_CACHE) > 24:
+            _CODEX_INC_CACHE.clear()
+        _CODEX_INC_CACHE[cache_key] = {
+            "inode": st.st_ino,
+            "offset": final_offset,
+            "line_idx": base_idx + len(raw_lines),
+            "messages": messages,
+            "cur_model": cur_model,
+            "latest_ctx": latest_ctx,
+        }
     total = len(messages)
-    if limit > 0 and total > limit:
-        messages = messages[-limit:]
-    return messages, total, latest_ctx
+    out_msgs = messages[-limit:] if (limit > 0 and total > limit) else list(messages)
+    return out_msgs, total, latest_ctx
 
 
 # ---------------------------------------------------------------------------
 # Claude Code (`claude agents`) adapter & tail-seek transcript parser
 # ---------------------------------------------------------------------------
 
+_SESSIONS_RESP_BUILDING: set = set()
+_SESSIONS_RESP_GEN = 0
+
+
 def _invalidate_claude_cache() -> None:
-    global _CLAUDE_SESS_CACHE
+    global _CLAUDE_SESS_CACHE, _SESSIONS_RESP_GEN
     with _CLAUDE_SESS_CACHE_LOCK:
         _CLAUDE_SESS_CACHE = (0.0, [])
     with _CLAUDE_FG_BUSY_LOCK:
         _CLAUDE_FG_BUSY_CACHE.clear()
     with _SESSIONS_RESP_LOCK:
+        _SESSIONS_RESP_GEN += 1
         _SESSIONS_RESP_CACHE.clear()
 
 
 def _invalidate_sessions_cache() -> None:
+    global _SESSIONS_RESP_GEN
     with _SESSIONS_RESP_LOCK:
+        _SESSIONS_RESP_GEN += 1
         _SESSIONS_RESP_CACHE.clear()
 
 
@@ -2172,7 +2462,7 @@ def _inspect_claude_live_state(
         raw_busy = bool(raw_busy_override)
     else:
         cstate = str(csess.get("claude_state") or "")
-        raw_busy = bool(csess.get("claude_busy")) or (cstate == "working")
+        raw_busy = bool(csess.get("claude_raw_busy")) or (cstate == "working")
 
     fg_busy, fg_explicit_idle, cc_prompt = _inspect_claude_fg_tail(bg_id, force=force_fg)
     if cc_prompt:
@@ -2214,7 +2504,7 @@ def _inspect_claude_live_state(
 
     is_busy = False
     label = ""
-    if phase == "running":
+    if phase == "running" and not (fg_explicit_idle and not raw_busy):
         is_busy = True
         if active_tool:
             label = _CLAUDE_TOOL_LABELS.get(active_tool, f"执行 {active_tool}…")
@@ -2222,7 +2512,7 @@ def _inspect_claude_live_state(
             label = "运行中…"
     elif phase == "awaiting_reply":
         # User prompt written to JSONL; CC is thinking / calling model before first assistant chunk
-        if raw_busy or fg_busy or (not fg_explicit_idle and last_ts > 0 and (now - last_ts) < 180.0):
+        if raw_busy or fg_busy or (not fg_explicit_idle and last_ts > 0 and (now - last_ts) < 30.0):
             is_busy = True
             label = "思考中…"
     elif raw_busy and not (phase == "idle" and fg_explicit_idle):
@@ -2333,6 +2623,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "summary": snip or (fallback_label if not is_resident else (status_str or "interactive")),
                 "status": "working" if is_alive else (state_str or status_str or "done"),
                 "claude_busy": is_busy,
+                "claude_raw_busy": raw_busy,
                 "claude_state": state_str,
                 "pinned": pinned,
                 "archived": archived,
@@ -2649,6 +2940,21 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
     }
 
     if eng == "codex":
+        # Escalate tail window when long tool outputs push task_started out of the initial 64KB tail
+        def _has_codex_lifecycle(items: List[Dict[str, Any]]) -> bool:
+            for item in items:
+                if item.get("type") == "event_msg":
+                    pl_i = item.get("payload")
+                    if isinstance(pl_i, dict) and pl_i.get("type") in ("task_started", "task_complete", "turn_aborted"):
+                        return True
+            return False
+
+        if path and size > 65536 and not _has_codex_lifecycle(objs):
+            for win_bytes in (524288, 2097152, size + 4096):
+                objs = _read_tail_jsonl(path, max_bytes=win_bytes)
+                if _has_codex_lifecycle(objs) or win_bytes >= size:
+                    break
+
         in_task = False
         turn_aborted = False
         last_complete_ts = 0.0
@@ -3512,40 +3818,46 @@ def _reply_interactive_prompt(win_id: str, option_index: Optional[int], custom_t
     """Submit a selection or custom text answer to an active TUI choice/approval prompt."""
     if not win_id:
         return False, {"ok": False, "error": "no_active_terminal"}
+
+    def _send_key(*args: str) -> None:
+        r = subprocess.run(["tmux", "send-keys", "-t", win_id, *args], stderr=subprocess.PIPE, text=True, timeout=2.0)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or f"tmux send-keys exit {r.returncode}").strip())
+
     try:
         if raw_key in ("y", "n", "Escape", "Enter"):
-            subprocess.run(["tmux", "send-keys", "-t", win_id, raw_key], stderr=subprocess.DEVNULL, timeout=2.0)
+            _send_key(raw_key)
             if raw_key in ("y", "n"):
                 time.sleep(0.08)
-                subprocess.run(["tmux", "send-keys", "-t", win_id, "Enter"], stderr=subprocess.DEVNULL, timeout=2.0)
+                _send_key("Enter")
             return True, {"ok": True}
 
         if raw_key.startswith("arrow:") and raw_key[6:].isdigit():
             steps = min(10, int(raw_key[6:]))
             for _ in range(steps):
-                subprocess.run(["tmux", "send-keys", "-t", win_id, "Down"], stderr=subprocess.DEVNULL, timeout=2.0)
+                _send_key("Down")
                 time.sleep(0.06)
-            subprocess.run(["tmux", "send-keys", "-t", win_id, "Enter"], stderr=subprocess.DEVNULL, timeout=2.0)
+            _send_key("Enter")
             return True, {"ok": True}
 
         if option_index is not None and option_index >= 1:
             # Type the option number directly (supported by agy/codex numbered menus)
-            subprocess.run(["tmux", "send-keys", "-t", win_id, "-l", str(option_index)], stderr=subprocess.DEVNULL, timeout=2.0)
+            _send_key("-l", str(option_index))
             time.sleep(0.12)
             if custom_text:
-                subprocess.run(["tmux", "send-keys", "-t", win_id, "-l", custom_text], stderr=subprocess.DEVNULL, timeout=2.0)
+                _send_key("-l", custom_text)
                 time.sleep(0.1)
-            subprocess.run(["tmux", "send-keys", "-t", win_id, "Enter"], stderr=subprocess.DEVNULL, timeout=2.0)
+            _send_key("Enter")
             return True, {"ok": True}
 
         if custom_text:
-            subprocess.run(["tmux", "send-keys", "-t", win_id, "-l", custom_text], stderr=subprocess.DEVNULL, timeout=2.0)
+            _send_key("-l", custom_text)
             time.sleep(0.1)
-            subprocess.run(["tmux", "send-keys", "-t", win_id, "Enter"], stderr=subprocess.DEVNULL, timeout=2.0)
+            _send_key("Enter")
             return True, {"ok": True}
 
         return False, {"ok": False, "error": "empty_reply"}
-    except (subprocess.SubprocessError, FileNotFoundError) as e:
+    except (subprocess.SubprocessError, FileNotFoundError, RuntimeError) as e:
         return False, {"ok": False, "error": "prompt_reply_failed", "detail": str(e)}
 
 
@@ -4911,7 +5223,9 @@ def _bridge_ws_pty(sock: socket.socket, conv_id: str, session: str, cols: int, r
         if win_id:
             _hub._nudge_window_redraw(win_id)
 
-        sock.setblocking(True)
+        sock.settimeout(10.0)
+        last_rx = time.time()
+        last_ping = last_rx
         while True:
             if proc.poll() is not None:
                 break
@@ -4919,6 +5233,18 @@ def _bridge_ws_pty(sock: socket.socket, conv_id: str, session: str, cols: int, r
                 rlist, _, _ = select.select([sock, master_fd], [], [], 1.0)
             except (OSError, ValueError):
                 break
+
+            now_ws = time.time()
+            if not rlist:
+                if (now_ws - last_rx) >= 50.0:
+                    break
+                if (now_ws - last_ping) >= 20.0:
+                    try:
+                        _ws_send_frame(sock, b"hb", opcode=0x9)
+                        last_ping = now_ws
+                    except OSError:
+                        break
+                continue
 
             if master_fd in rlist:
                 try:
@@ -4939,6 +5265,7 @@ def _bridge_ws_pty(sock: socket.socket, conv_id: str, session: str, cols: int, r
                     break
                 if frame is None:
                     break
+                last_rx = time.time()
                 opcode, payload = frame
                 if opcode == 0x8:  # Close
                     try:
@@ -4951,6 +5278,8 @@ def _bridge_ws_pty(sock: socket.socket, conv_id: str, session: str, cols: int, r
                         _ws_send_frame(sock, payload, opcode=0xA)
                     except OSError:
                         pass
+                elif opcode == 0xA:  # Pong
+                    continue
                 elif opcode in (0x1, 0x2):
                     if opcode == 0x1 and payload.startswith(b'{"type":"resize"'):
                         try:
@@ -4995,6 +5324,37 @@ def _bridge_ws_pty(sock: socket.socket, conv_id: str, session: str, cols: int, r
 # HTTP Server
 # ---------------------------------------------------------------------------
 
+def _cleanup_orphan_web_tmux_sessions() -> None:
+    """Kill stale `*-web-<pid>-*` grouped tmux sessions whose owner PID no longer exists."""
+    try:
+        out = subprocess.check_output(
+            ["tmux", "list-sessions", "-F", "#{session_name}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.0,
+        )
+    except Exception:
+        return
+    pat = re.compile(r"-web-(\d+)-\d+$")
+    for name in out.splitlines():
+        name = name.strip()
+        m = pat.search(name)
+        if not m:
+            continue
+        pid = int(m.group(1))
+        if pid == os.getpid():
+            continue
+        alive = True
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            alive = False
+        except PermissionError:
+            alive = True
+        if not alive:
+            subprocess.run(["tmux", "kill-session", "-t", name], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=2.0)
+
+
 class AgyHubWebServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -5002,6 +5362,7 @@ class AgyHubWebServer(ThreadingHTTPServer):
     def __init__(self, server_address: Tuple[str, int], tmux_session: str, default_cwd: str):
         super().__init__(server_address, AgyHubWebHandler)
         self.tmux_session = tmux_session
+        threading.Thread(target=_cleanup_orphan_web_tmux_sessions, daemon=True).start()
         self.default_cwd = default_cwd
         threading.Thread(
             target=_attention_watchdog_loop,
@@ -5444,14 +5805,25 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             all_ws = (qs.get("all_workspaces") or ["1"])[0] in ("1", "true", "yes")
             show_arch = (qs.get("show_archived") or ["0"])[0] in ("1", "true", "yes")
             cache_k = (all_ws, show_arch)
+            need_build = False
+            build_gen = 0
+            items: List[Dict[str, Any]] = []
             with _SESSIONS_RESP_LOCK:
                 now_s = time.time()
                 cached_resp = _SESSIONS_RESP_CACHE.get(cache_k)
-                if cached_resp and (now_s - cached_resp[0]) < 2.0:
+                if cached_resp and (now_s - cached_resp[0]) < 3.5:
+                    items = cached_resp[1]
+                elif cache_k in _SESSIONS_RESP_BUILDING and cached_resp:
+                    # Single-flight: return stale snapshot immediately instead of blocking behind another builder
                     items = cached_resp[1]
                 else:
+                    need_build = True
+                    build_gen = _SESSIONS_RESP_GEN
+                    _SESSIONS_RESP_BUILDING.add(cache_k)
+            if need_build:
+                try:
                     convs = _hub.load_conversations(server.tmux_session)
-                    items = []
+                    built: List[Dict[str, Any]] = []
                     cwd_norm = os.path.normpath(server.default_cwd)
                     for c in convs:
                         if not show_arch and c.archived and not c.resident_info:
@@ -5468,15 +5840,21 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         if not all_ws and not c.resident_info and c.workspace:
                             if os.path.normpath(c.workspace) != cwd_norm:
                                 continue
-                        items.append(_serialize_conv(c))
+                        built.append(_serialize_conv(c))
                     for cs in _load_claude_sessions():
                         if not show_arch and cs.get("archived") and not cs.get("is_resident"):
                             continue
                         if not all_ws and not cs.get("is_resident") and cs.get("workspace"):
                             if os.path.normpath(cs["workspace"]) != cwd_norm:
                                 continue
-                        items.append(cs)
-                    _SESSIONS_RESP_CACHE[cache_k] = (time.time(), items)
+                        built.append(cs)
+                    items = built
+                    with _SESSIONS_RESP_LOCK:
+                        if _SESSIONS_RESP_GEN == build_gen:
+                            _SESSIONS_RESP_CACHE[cache_k] = (time.time(), built)
+                finally:
+                    with _SESSIONS_RESP_LOCK:
+                        _SESSIONS_RESP_BUILDING.discard(cache_k)
             items = items + _RELAY.merged_sessions()
             self._send_json({"ok": True, "sessions": items, "pin_order": _load_pin_order(), "count": len(items), "now": time.time()})
             return
@@ -5524,6 +5902,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 )
                 live_cc = _inspect_claude_live_state(csess)
                 cc_prompt = live_cc["pending_prompt"]
+                if isinstance(cc_prompt, dict):
+                    cc_prompt = {**cc_prompt, "sig": _prompt_signature(cc_prompt)}
                 activity = {
                     "busy": bool(live_cc["busy"]),
                     "label": str(live_cc["label"] or ""),
@@ -5537,6 +5917,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     "session": csess_out,
                     "messages": msgs,
                     "total": total,
+                    "rev": _compute_messages_rev(total, msgs),
                     "hidden_agent_count": hidden_agent_count,
                     "context": ctx_info,
                     "steps": steps_list,
@@ -5566,11 +5947,25 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 )
                 if _update_session_attention(conv.conv_id, pending_prompt, activity):
                     _invalidate_sessions_cache()
+            if isinstance(pending_prompt, dict):
+                pending_prompt = {**pending_prompt, "sig": _prompt_signature(pending_prompt)}
+            sess_out = _serialize_conv(conv)
+            if not conv.resident_info:
+                if pending_prompt:
+                    sess_out["ui_state"] = "prompt"
+                    sess_out["ui_summary"] = str(pending_prompt.get("title") or "等待输入")
+                elif activity.get("busy"):
+                    sess_out["ui_state"] = "running"
+                    sess_out["ui_summary"] = str(activity.get("label") or "运行中")
+                elif isinstance(activity.get("error"), dict) and activity["error"].get("message"):
+                    sess_out["ui_state"] = "error"
+                    sess_out["ui_summary"] = str(activity["error"].get("message") or "异常/报错")
             self._send_json({
                 "ok": True,
-                "session": _serialize_conv(conv),
+                "session": sess_out,
                 "messages": msgs,
                 "total": total,
+                "rev": _compute_messages_rev(total, msgs),
                 "hidden_agent_count": hidden_agent_count,
                 "context": ctx_info,
                 "steps": steps_list,
@@ -6104,15 +6499,28 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     return
                 uid = f"claude:{csess['conv_id']}"
                 if action == "send":
-                    ok, res = _send_to_claude(csess, str(body.get("message") or ""))
-                    self._send_json(res, status=200 if ok else 400)
+                    cmsg_id = str(body.get("client_msg_id") or "").strip()
+                    st_code, res = _idempotent_call(
+                        f"send:{csess['conv_id']}:{cmsg_id}" if cmsg_id else "",
+                        lambda: (lambda r: (200 if r[0] else 400, r[1]))(_send_to_claude(csess, str(body.get("message") or ""))),
+                    )
+                    self._send_json(res, status=st_code)
                     return
                 if action == "queue":
                     msg_txt = str(body.get("message") or "").strip()
                     if not msg_txt:
                         self._send_json({"ok": False, "error": "empty_message"}, status=400)
                         return
-                    item = _enqueue_message(csess["conv_id"], msg_txt, "claude")
+                    try:
+                        item = _enqueue_message(
+                            csess["conv_id"],
+                            msg_txt,
+                            "claude",
+                            client_msg_id=str(body.get("client_msg_id") or ""),
+                        )
+                    except OSError:
+                        self._send_json({"ok": False, "error": "queue_persist_failed"}, status=500)
+                        return
                     self._send_json({"ok": True, "item": item, "queued": _get_conv_queue(csess["conv_id"])})
                     return
                 if action == "queue-cancel":
@@ -6188,6 +6596,12 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         self._send_json({"ok": False, "error": "no_active_terminal"}, status=400)
                         return
                     bid = str(csess["claude_bg_id"])
+                    expected_sig = str(body.get("prompt_sig") or "").strip()
+                    if expected_sig:
+                        _, cur_pp = _inspect_claude_fg_state(bid, force=True)
+                        if _prompt_signature(cur_pp) != expected_sig:
+                            self._send_json({"ok": False, "error": "prompt_stale", "detail": "该确认弹窗已变化或已关闭，请刷新后重试"}, status=409)
+                            return
                     key_raw = str(body.get("key") or "").strip().lower()
                     custom_txt = str(body.get("custom_text") or "").strip()
                     opt_idx = body.get("option_index")
@@ -6233,8 +6647,12 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 return
 
             if action == "send":
-                ok, res = _send_to_conv(conv, str(body.get("message") or ""), server.tmux_session)
-                self._send_json(res, status=200 if ok else 400)
+                cmsg_id = str(body.get("client_msg_id") or "").strip()
+                st_code, res = _idempotent_call(
+                    f"send:{conv.conv_id}:{cmsg_id}" if cmsg_id else "",
+                    lambda: (lambda r: (200 if r[0] else 400, r[1]))(_send_to_conv(conv, str(body.get("message") or ""), server.tmux_session)),
+                )
+                self._send_json(res, status=st_code)
                 return
 
             if action == "queue":
@@ -6242,7 +6660,16 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 if not msg_txt:
                     self._send_json({"ok": False, "error": "empty_message"}, status=400)
                     return
-                item = _enqueue_message(conv.conv_id, msg_txt, conv.engine)
+                try:
+                    item = _enqueue_message(
+                        conv.conv_id,
+                        msg_txt,
+                        conv.engine,
+                        client_msg_id=str(body.get("client_msg_id") or ""),
+                    )
+                except OSError:
+                    self._send_json({"ok": False, "error": "queue_persist_failed"}, status=500)
+                    return
                 self._send_json({"ok": True, "item": item, "queued": _get_conv_queue(conv.conv_id)})
                 return
 
@@ -6333,6 +6760,12 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 if conv.resident_info or not conv.tmux_window_id:
                     self._send_json({"ok": False, "error": "no_active_terminal"}, status=400)
                     return
+                expected_sig = str(body.get("prompt_sig") or "").strip()
+                if expected_sig:
+                    cur_pp, _ = _inspect_pane_state(conv.tmux_window_id)
+                    if _prompt_signature(cur_pp) != expected_sig:
+                        self._send_json({"ok": False, "error": "prompt_stale", "detail": "该确认弹窗已变化或已关闭，请刷新后重试"}, status=409)
+                        return
                 opt_idx = body.get("option_index")
                 opt_int = int(opt_idx) if opt_idx is not None and str(opt_idx).isdigit() else None
                 ok, res = _reply_interactive_prompt(

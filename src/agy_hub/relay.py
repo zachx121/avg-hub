@@ -40,7 +40,7 @@ CALL_TIMEOUT_S = 45.0       # max wait for a node to answer one forwarded reques
 LOCAL_NODE_ID = "abox"      # reserved id of the Hub itself
 NODE_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
 NS_ID_RE = re.compile(r"^([a-z][a-z0-9-]{0,23}):(.+)$")
-_ID_KEYS = ("conv_id", "spawned_by")
+_ID_KEYS = ("conv_id", "spawned_by", "new_conv_id", "old_conv_id", "forked_from")
 
 _PKG_DIR = pathlib.Path(__file__).resolve().parent
 _BUNDLE_FILES = ("__init__.py", "hub.py", "web.py", "relay.py", "node.py", "statusline.py", "webpush.py", "web_ui.html")

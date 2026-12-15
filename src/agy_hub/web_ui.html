@@ -3248,10 +3248,22 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
       const res = await fetch(path, {
+        redirect: 'manual',
         headers: fetchOpts.body ? { 'Content-Type': 'application/json' } : undefined,
         ...(ctrl ? { signal: ctrl.signal } : {}),
         ...fetchOpts,
       });
+      if (res.type === 'opaqueredirect' || res.status === 401) {
+        const ae = new Error('登录状态已过期，请刷新页面重新登录');
+        ae.authExpired = true;
+        throw ae;
+      }
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('application/json')) {
+        const ae = new Error(res.ok ? '登录可能已过期（返回非 JSON）' : `HTTP ${res.status}`);
+        if (ct.includes('text/html')) ae.authExpired = true;
+        throw ae;
+      }
       const data = await res.json().catch(() => ({ ok: false, error: 'invalid_json' }));
       if (!res.ok || data.ok === false) {
         throw new Error(data.detail || data.error || `HTTP ${res.status}`);
@@ -3259,7 +3271,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       return data;
     } catch (err) {
       if (err && err.name === 'AbortError') {
-        throw new Error('网络超时，请检查连接后重试');
+        const te = new Error('网络超时，请检查连接后重试');
+        te.isTimeout = true;
+        throw te;
       }
       throw err;
     } finally {
@@ -4351,6 +4365,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         renderSteps([]);
         renderWorkingPill({ busy: false, label: '' });
       }
+      // Always clear previous session's interactive prompt card immediately to prevent cross-session mis-submission
+      renderPromptCard(null);
       closeCommentPop();
       hideSelCommentBtn();
       if (typeof closeQuickMenu === 'function') closeQuickMenu();
@@ -4487,6 +4503,38 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
   let _msgLoadSeq = 0;
   let _msgConsecFail = 0;
+  let _syncIssueKind = ''; // '' | 'auth' | 'offline' | 'render'
+
+  function updateSyncStaleBanner(kind, detail = '') {
+    _syncIssueKind = kind || '';
+    let el = $('#syncStaleBadge');
+    const hdrR = document.querySelector('.stage-hdr-r');
+    if (!_syncIssueKind) {
+      if (el) el.remove();
+      const pill = $('#workingPill');
+      if (pill) pill.style.opacity = '';
+      return;
+    }
+    if (!el && hdrR) {
+      el = document.createElement('button');
+      el.id = 'syncStaleBadge';
+      el.type = 'button';
+      el.style.cssText = 'border:1px solid rgba(239,68,68,.45);background:rgba(239,68,68,.12);color:#ef4444;border-radius:999px;padding:2px 9px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;margin-right:4px';
+      el.onclick = () => {
+        if (_syncIssueKind === 'auth') location.reload();
+        else { loadSessions(); loadMessages(false); }
+      };
+      hdrR.insertBefore(el, hdrR.firstChild);
+    }
+    if (el) {
+      el.textContent = _syncIssueKind === 'auth'
+        ? '登录已过期 · 点击刷新'
+        : (_syncIssueKind === 'render' ? '渲染异常 · 点击重试' : '同步中断 · 重连中');
+      el.title = detail || el.textContent;
+    }
+    const pill = $('#workingPill');
+    if (pill && pill.classList.contains('show')) pill.style.opacity = '0.45';
+  }
 
   async function loadMessages(forceScroll = false, preserveAnchor = false) {
     const id = state.selectedId;
@@ -4499,17 +4547,31 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         `api/sessions/${encodeURIComponent(id)}/messages?limit=${reqLimit}&include_agent=${reqIncludeAgent ? 1 : 0}`,
         { timeoutMs: 12000 },
       );
-      _msgConsecFail = 0;
+      // Ignore stale responses before touching cache or UI
+      if (state.selectedId !== id || seq < _msgLoadSeq) return;
       if (reqLimit === MSG_PAGE_SIZE) {
         setCachedMessages(id, data, reqIncludeAgent);
       }
-      // Ignore stale responses if user switched session or a newer fetch already completed
-      if (state.selectedId !== id || seq < _msgLoadSeq) return;
-      applyMessagesData(id, data, forceScroll, preserveAnchor, false);
+      _msgConsecFail = 0;
+      if (_syncIssueKind) updateSyncStaleBanner('');
+      try {
+        applyMessagesData(id, data, forceScroll, preserveAnchor, false);
+      } catch (renderErr) {
+        console.error('[AGY Hub] applyMessagesData failed:', renderErr);
+        updateSyncStaleBanner('render', renderErr?.message || String(renderErr));
+      }
     } catch (err) {
-      _msgConsecFail += 1;
-      if (_msgConsecFail === 3) {
-        toast('消息同步暂时中断，正在自动重连…', true);
+      if (state.selectedId !== id || seq < _msgLoadSeq) return;
+      if (err && err.authExpired) {
+        updateSyncStaleBanner('auth', err.message);
+      } else {
+        _msgConsecFail += 1;
+        if (_msgConsecFail >= 2) {
+          updateSyncStaleBanner('offline', err?.message || '');
+        }
+        if (_msgConsecFail === 3) {
+          toast('消息同步暂时中断，正在自动重连…', true);
+        }
       }
       clearChatSkelTimer();
       state.chatShowingSkel = false;
@@ -4522,7 +4584,19 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
   function applyMessagesData(id, data, forceScroll = false, preserveAnchor = false, isFromCache = false) {
       state.hiddenAgentCount = Number(data.hidden_agent_count || 0);
-      renderWorkingPill(data.activity || { busy: false, label: '' });
+      // Skip painting potentially stale Working pill when restoring from local cache
+      if (!isFromCache) {
+        renderWorkingPill(data.activity || { busy: false, label: '' });
+        if (data.session && data.session.conv_id === id) {
+          const sIdx = state.sessions.findIndex(x => x.conv_id === id);
+          if (sIdx >= 0) {
+            const curS = state.sessions[sIdx];
+            const uiChanged = curS.ui_state !== data.session.ui_state || curS.ui_summary !== data.session.ui_summary || curS.claude_busy !== data.session.claude_busy;
+            state.sessions[sIdx] = { ...curS, ui_state: data.session.ui_state, ui_summary: data.session.ui_summary, claude_busy: data.session.claude_busy };
+            if (uiChanged) renderSessions();
+          }
+        }
+      }
       renderSteps(data.steps || [], Number(data.steps_updated_at || 0), Number(data.now || 0));
       const newCtx = data.context || null;
       if (JSON.stringify(newCtx) !== JSON.stringify(state.currentCtx)) {
@@ -4572,8 +4646,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       // Reconcile optimistic pending/queued sends against server-persisted user messages
       const qList = state.pendingSends[id] || [];
       if (qList.length) {
-        const recentMsgs = msgs.slice(-12);
-        const recentUserTexts = recentMsgs.filter(m => m.role === 'user').map(m => normForMatch(m.text));
+        const recentMsgs = msgs.slice(-16);
+        const recentUsers = recentMsgs
+          .filter(m => m.role === 'user')
+          .map(m => ({ text: normForMatch(m.text || ''), tsMs: m.ts ? Date.parse(m.ts) : NaN, used: false }));
         const recentSysTs = recentMsgs
           .filter(m => m.role === 'system' && m.ts)
           .map(m => Date.parse(m.ts))
@@ -4581,36 +4657,54 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const nowMs = Date.now();
         const isBusy = !!state.activity.busy;
         let droppedSlash = false;
+        let newlyTimedOut = false;
         state.pendingSends[id] = qList.filter(p => {
           if (p.failed) return true;
           if (isBusy) p.sawBusy = true;
-          if (nowMs - p.ts > 120000) return false;
-          const trimmed = normForMatch(p.text);
+          const trimmed = normForMatch(p.text || '');
           const isCompact = /^\/compact(\s|$)/i.test(trimmed);
           const isSlash = /^\/[a-z0-9_-]+(\s|$)/i.test(trimmed);
           if (isCompact) {
             if (recentSysTs.some(t => t >= p.ts - 5000)) return false;
             if (p.sawBusy && !isBusy && nowMs - p.ts > 2000) return false;
           } else if (isSlash && !isBusy) {
-            // Non-transcript slash commands (/rename, /clear, /cost, etc.) never write a user message;
-            // clear them once the agent finishes (sawBusy) or stays idle for >3s.
             if (p.sawBusy || nowMs - p.ts > 3000) {
               droppedSlash = true;
               return false;
             }
           }
           const needle = trimmed.slice(0, 60);
-          return !recentUserTexts.some(t => t === trimmed || (needle.length >= 4 && t.includes(needle)));
+          // Require time-anchored match (when transcript has timestamps) and consume each transcript message at most once
+          const matchObj = recentUsers.find(u => {
+            if (u.used) return false;
+            if (!Number.isNaN(u.tsMs) && u.tsMs < (p.ts - 30000)) return false;
+            return u.text === trimmed || (needle.length >= 4 && u.text.includes(needle));
+          });
+          if (matchObj) {
+            matchObj.used = true;
+            return false;
+          }
+          // Never silently drop unconfirmed sends after 120s: convert to failed state with Retry / Edit / Cancel
+          if (nowMs - p.ts > 120000) {
+            p.failed = true;
+            p.error = '超过 2 分钟未确认送达（可能被终端吞掉），请核对或重试';
+            newlyTimedOut = true;
+            return true;
+          }
+          return true;
         });
+        if (newlyTimedOut) persistFailedSends();
         if (droppedSlash) setTimeout(loadSessions, 400);
       }
       }
       const activeQueued = state.pendingSends[id] || [];
       const firstId = msgs.length ? msgs[0].id : 'empty';
-      const lastPart = msgs.length ? `${msgs[msgs.length - 1].id}:${msgs[msgs.length - 1].text.length}:${msgs[msgs.length - 1].tools.length}` : 'empty';
+      const lastM = msgs.length ? msgs[msgs.length - 1] : null;
+      const lastPart = lastM ? `${lastM.id}:${(lastM.text || '').length}:${(lastM.tools || []).length}` : 'empty';
       const sqSig = serverQueued.map(x => `${x.id}:${x.error || ''}`).join(',');
       const lqSig = activeQueued.map(x => `${x.id}:${x.failed ? 1 : 0}:${x.error || ''}`).join(',');
-      const sig = `${state.msgTotal}:${msgs.length}:${lqSig}:${sqSig}:${firstId}:${lastPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}`;
+      const revPart = data.rev || lastPart;
+      const sig = `${state.msgTotal}:${msgs.length}:${lqSig}:${sqSig}:${firstId}:${revPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}`;
       if (sig === state.lastMsgSig && !forceScroll && !preserveAnchor) {
         renderPromptCard(data.pending_prompt || null);
         return;
@@ -5412,20 +5506,30 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const s = currentSession();
     if (!s) return;
     if (e.target.closest('#pcGoTerm')) { setMode('term'); return; }
+    const promptSig = state.pendingPrompt?.sig || '';
     const optBtn = e.target.closest('.pc-opt');
     if (optBtn) {
       optBtn.disabled = true;
       try {
         await api(`api/sessions/${encodeURIComponent(s.conv_id)}/prompt-reply`, {
           method: 'POST',
-          body: JSON.stringify({ option_index: Number(optBtn.dataset.pidx), key: optBtn.dataset.pkey || '' }),
+          body: JSON.stringify({
+            option_index: Number(optBtn.dataset.pidx),
+            key: optBtn.dataset.pkey || '',
+            prompt_sig: promptSig,
+          }),
         });
         toast('已提交选择');
         renderPromptCard(null);
         setTimeout(() => loadMessages(true), 600);
       } catch (err) {
         toast('提交失败: ' + err.message, true);
-        optBtn.disabled = false;
+        if ((err.message || '').includes('已变化') || (err.message || '').includes('prompt_stale')) {
+          renderPromptCard(null);
+          loadMessages(false);
+        } else {
+          optBtn.disabled = false;
+        }
       }
       return;
     }
@@ -5437,14 +5541,23 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       try {
         await api(`api/sessions/${encodeURIComponent(s.conv_id)}/prompt-reply`, {
           method: 'POST',
-          body: JSON.stringify({ option_index: Number(custBtn.dataset.pidx), custom_text: txt }),
+          body: JSON.stringify({
+            option_index: Number(custBtn.dataset.pidx),
+            custom_text: txt,
+            prompt_sig: promptSig,
+          }),
         });
         toast('已提交自定义回复');
         renderPromptCard(null);
         setTimeout(() => loadMessages(true), 600);
       } catch (err) {
         toast('提交失败: ' + err.message, true);
-        custBtn.disabled = false;
+        if ((err.message || '').includes('已变化') || (err.message || '').includes('prompt_stale')) {
+          renderPromptCard(null);
+          loadMessages(false);
+        } else {
+          custBtn.disabled = false;
+        }
       }
     }
   });
@@ -6002,11 +6115,19 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (!$('#rail').classList.contains('open') && !state.tasksOpen) $('#scrim').classList.remove('open');
   }
 
+  function getSessionAttachments(cid = state.selectedId) {
+    const k = cid || '__default__';
+    if (!state.attachmentsByConv) state.attachmentsByConv = {};
+    if (!state.attachmentsByConv[k]) state.attachmentsByConv[k] = [];
+    return state.attachmentsByConv[k];
+  }
+
   function renderAttachments() {
     const bar = $('#attachBar');
+    const atts = getSessionAttachments();
     const comments = getDraftComments();
     updateCommentsUI();
-    if (!state.attachments.length && !comments.length) {
+    if (!atts.length && !comments.length) {
       bar.classList.remove('has');
       bar.innerHTML = '';
       applyCommentHighlights();
@@ -6015,7 +6136,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const commentHtml = comments.length
       ? `<div class="att-item comment-summary-chip" id="commentSummaryChip" title="点击展开右侧评论区查看/编辑"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg><span class="cs-lbl">评论</span><span class="cs-cnt">${comments.length}</span><button type="button" class="att-rm" data-clear-comments="1" title="清空全部评论">×</button></div>`
       : '';
-    const fileHtml = state.attachments.map((a, idx) => {
+    const fileHtml = atts.map((a, idx) => {
       const upCls = a.uploading ? ' uploading' : '';
       const pct = Math.max(0, Math.min(100, Number(a.progress || 0)));
       const uidAttr = a.uid ? ` data-att-uid="${esc(a.uid)}"` : '';
@@ -6132,7 +6253,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const rm = e.target.closest('[data-rm]');
     if (rm) {
       const idx = Number(rm.dataset.rm);
-      const removed = state.attachments.splice(idx, 1)[0];
+      const removed = getSessionAttachments().splice(idx, 1)[0];
       if (removed && removed.blobUrl) {
         try { URL.revokeObjectURL(removed.blobUrl); } catch {}
       }
@@ -6158,19 +6279,21 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', 'api/upload');
+      xhr.timeout = 45000;
       xhr.setRequestHeader('Content-Type', 'application/json');
       xhr.upload.onprogress = e => {
         if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total);
       };
       xhr.onload = () => {
-        let data = {};
-        try { data = JSON.parse(xhr.responseText || '{}'); } catch {}
-        if (xhr.status >= 200 && xhr.status < 300 && data.ok !== false) {
+        let data = null;
+        try { data = JSON.parse(xhr.responseText || ''); } catch {}
+        if (xhr.status >= 200 && xhr.status < 300 && data && data.ok === true && data.path) {
           resolve(data);
         } else {
-          reject(new Error(data.detail || data.error || `HTTP ${xhr.status}`));
+          reject(new Error((data && (data.detail || data.error)) || (xhr.status === 200 ? '登录可能已过期（响应非 JSON）' : `HTTP ${xhr.status}`)));
         }
       };
+      xhr.ontimeout = () => reject(new Error('上传超时，请重试'));
       xhr.onerror = () => reject(new Error('网络错误'));
       xhr.send(JSON.stringify(payload));
     });
@@ -6179,6 +6302,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   async function uploadFiles(fileList) {
     const files = [...(fileList || [])];
     if (!files.length) return;
+    const ownerConvId = state.selectedId || '__default__';
+    const ownerAtts = getSessionAttachments(ownerConvId);
     // 1. Immediately enqueue all thumbnails with progress rings before starting uploads
     const jobs = [];
     for (const file of files) {
@@ -6190,6 +6315,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const blobUrl = isImg ? URL.createObjectURL(file) : '';
       const rec = {
         uid: 'att-' + (++attUidSeq),
+        convId: ownerConvId,
         name: file.name || 'image.png',
         is_image: isImg,
         previewUrl: blobUrl,
@@ -6198,7 +6324,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         progress: 6,
         path: '',
       };
-      state.attachments.push(rec);
+      ownerAtts.push(rec);
       jobs.push({ file, rec });
     }
     if (!jobs.length) return;
@@ -6226,11 +6352,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         rec.path = res.path;
         rec.is_image = res.is_image;
         if (!rec.previewUrl && res.is_image && res.url) rec.previewUrl = res.url;
-        renderAttachments();
+        if ((state.selectedId || '__default__') === ownerConvId) renderAttachments();
       } catch (err) {
-        const i = state.attachments.indexOf(rec);
-        if (i >= 0) state.attachments.splice(i, 1);
-        renderAttachments();
+        const list = getSessionAttachments(ownerConvId);
+        const i = list.indexOf(rec);
+        if (i >= 0) list.splice(i, 1);
+        if ((state.selectedId || '__default__') === ownerConvId) renderAttachments();
         toast('上传失败: ' + err.message, true);
       }
     }));
@@ -6301,8 +6428,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch {}
     }
     saveDraftText(convId, text || '');
-    if (savedAtts && savedAtts.length && !state.attachments.length) {
-      state.attachments = savedAtts.slice();
+    const curAtts = getSessionAttachments(convId);
+    if (savedAtts && savedAtts.length && !curAtts.length) {
+      state.attachmentsByConv[convId || '__default__'] = savedAtts.slice();
     }
     if (savedComments && savedComments.length && !(state.draftComments[convId] && state.draftComments[convId].length)) {
       state.draftComments[convId] = savedComments.slice();
@@ -6368,8 +6496,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (shouldQueue) {
         const qRes = await api(`api/sessions/${encodeURIComponent(convId)}/queue`, {
           method: 'POST',
-          timeoutMs: 15000,
-          body: JSON.stringify({ message: msg }),
+          timeoutMs: 45000,
+          body: JSON.stringify({ message: msg, client_msg_id: item.id }),
         });
         (item.savedAtts || []).forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
         if (qRes && qRes.item && qRes.item.id) item.id = qRes.item.id;
@@ -6391,8 +6519,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
         method: 'POST',
-        timeoutMs: 15000,
-        body: JSON.stringify({ message: msg }),
+        timeoutMs: 45000,
+        body: JSON.stringify({ message: msg, client_msg_id: item.id }),
       });
       (item.savedAtts || []).forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
       setTimeout(() => { loadMessages(false); loadSessions(); }, 600);
@@ -6483,18 +6611,23 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   });
 
   // --- Send message (zero-latency optimistic render before network round-trip) ---
-  let sendingLock = false;
+  const sendingLocks = {};
   async function sendMessage() {
     const s = currentSession();
     const ta = $('#msgInput');
     const rawMsg = ta.value.trim();
-    if (!s || sendingLock) return;
-    if (state.attachments.some(a => a.uploading)) {
+    if (!s) return;
+    const convId = s.conv_id;
+    if (sendingLocks[convId]) {
+      toast('当前会话上一条消息正在发送，请稍候…');
+      return;
+    }
+    const curAtts = getSessionAttachments(convId);
+    if (curAtts.some(a => a.uploading)) {
       toast('附件仍在上传中，请稍候…');
       return;
     }
-    const convId = s.conv_id;
-    const readyAtts = state.attachments.filter(a => a.path);
+    const readyAtts = curAtts.filter(a => a.path);
     const draftComments = (state.draftComments[convId] || []).slice();
     if (!rawMsg && !readyAtts.length && !draftComments.length) return;
 
@@ -6520,7 +6653,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
 
     // 1. Snapshot for rollback on error, then update UI immediately in the same frame (0ms)
-    const savedAtts = state.attachments.slice();
+    const savedAtts = curAtts.slice();
     const savedComments = draftComments;
     const engKey = (s.engine || 'agy').toLowerCase();
     const engCmds = SLASH_COMMANDS_BY_ENGINE[engKey] || SLASH_COMMANDS_BY_ENGINE.agy;
@@ -6564,7 +6697,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     ta.value = '';
     ta.style.height = 'auto';
     saveDraftText(convId, '');
-    state.attachments = [];
+    state.attachmentsByConv[convId || '__default__'] = [];
     delete state.draftComments[convId];
     renderAttachments();
 
@@ -6594,7 +6727,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       ta.blur();
     }
 
-    sendingLock = true;
+    sendingLocks[convId] = true;
     let targetConvId = convId;
     try {
       // Edge case: user typed and hit Enter before api/sessions/new finished returning
@@ -6621,8 +6754,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (shouldServerQueue) {
         const qRes = await api(`api/sessions/${encodeURIComponent(targetConvId)}/queue`, {
           method: 'POST',
-          timeoutMs: 15000,
-          body: JSON.stringify({ message: msg }),
+          timeoutMs: 45000,
+          body: JSON.stringify({ message: msg, client_msg_id: pendingItem ? pendingItem.id : '' }),
         });
         savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
         // Seamlessly promote optimistic draft to the confirmed server-queued item (zero flicker, no duplicate)
@@ -6649,11 +6782,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         }
         return;
       }
-      const isFreshTarget = targetConvId.startsWith('pending-') || s._preparing;
       const sendRes = await api(`api/sessions/${encodeURIComponent(targetConvId)}/send`, {
         method: 'POST',
-        timeoutMs: isFreshTarget ? 25000 : 15000,
-        body: JSON.stringify({ message: msg }),
+        timeoutMs: 45000,
+        body: JSON.stringify({ message: msg, client_msg_id: pendingItem ? pendingItem.id : '' }),
       });
       savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
       if (sendRes && sendRes.new_conv_id && (state.selectedId === targetConvId || state.selectedId === convId)) {
@@ -6687,7 +6819,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         toast('发送失败: ' + e.message, true);
       }
     } finally {
-      sendingLock = false;
+      delete sendingLocks[convId];
     }
   }
   // On iOS Safari, blur happens on touchstart (before pointerdown/click).
@@ -7038,7 +7170,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
   async function sendQuickMessage(msg) {
     const s = currentSession();
-    if (!s || sendingLock || !msg) return;
+    if (!s || sendingLocks[s.conv_id] || !msg) return;
     const convId = s.conv_id;
     const shouldServerQueue = Boolean(state.activity.busy && !s.is_resident && !msg.startsWith('/') && !convId.startsWith('pending-'));
     const pendingItem = {
@@ -7071,7 +7203,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     state.lastMsgSig = '';
     scrollChatToBottom();
 
-    sendingLock = true;
+    sendingLocks[convId] = true;
     try {
       if (shouldServerQueue) {
         const qRes = await api(`api/sessions/${encodeURIComponent(convId)}/queue`, {
@@ -7100,8 +7232,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
         method: 'POST',
-        timeoutMs: 15000,
-        body: JSON.stringify({ message: msg }),
+        timeoutMs: 45000,
+        body: JSON.stringify({ message: msg, client_msg_id: item.id }),
       });
       setTimeout(() => { loadMessages(false); loadSessions(); }, 600);
     } catch (e) {
@@ -7110,7 +7242,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       refreshPendingView(convId);
       toast('发送失败，可点击消息下方「重发」或「编辑」', true);
     } finally {
-      sendingLock = false;
+      delete sendingLocks[convId];
     }
   }
 
@@ -7333,19 +7465,35 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     state.resizeObs = ro;
   }
 
+  let _termConnGen = 0;
+  let _termReconnectTimer = null;
+  let _termReconnectAttempt = 0;
+
+  function _clearTermReconnect() {
+    if (_termReconnectTimer) {
+      clearTimeout(_termReconnectTimer);
+      _termReconnectTimer = null;
+    }
+  }
+
   function disconnectTerminal() {
+    _termConnGen += 1;
+    _clearTermReconnect();
+    _termReconnectAttempt = 0;
     if (state.ws) {
-      try { state.ws.close(); } catch {}
+      const oldWs = state.ws;
       state.ws = null;
       state.wsConvId = null;
+      try { oldWs.close(); } catch {}
     }
     $('#termDot').className = 'st-dot';
     $('#termStatusText').textContent = '未连接';
     setTermVeil(false);
   }
 
-  async function connectTerminal(convId) {
+  async function connectTerminal(convId, isAutoReconnect = false) {
     if (isRemoteId(convId)) {
+      disconnectTerminal();
       setTermVeil(true, '远程节点会话暂不支持实时终端, 请在聊天视图中查看与发送');
       return;
     }
@@ -7370,23 +7518,29 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (!TOUCH.matches) state.term.focus();
       return;
     }
+    const prevAttempt = isAutoReconnect ? _termReconnectAttempt : 0;
     disconnectTerminal();
-    setTermVeil(true, '正在连接终端…');
-    state.term.reset();
+    _termReconnectAttempt = prevAttempt;
+    const gen = ++_termConnGen;
+    setTermVeil(true, isAutoReconnect ? '终端重连中…' : '正在连接终端…');
+    if (!isAutoReconnect) state.term.reset();
     requestAnimationFrame(() => {
+      if (gen !== _termConnGen || state.mode !== 'term' || state.selectedId !== convId) return;
       try { state.fitAddon.fit(); } catch {}
       const cols = state.term.cols || (MOBILE.matches ? 56 : 120);
       const rows = state.term.rows || 32;
       const wsUrl = new URL(`ws/term?id=${encodeURIComponent(convId)}&cols=${cols}&rows=${rows}`, location.href);
       wsUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 
-      $('#termStatusText').textContent = '连接中…';
+      $('#termStatusText').textContent = isAutoReconnect ? '重连中…' : '连接中…';
       const ws = new WebSocket(wsUrl.toString());
       ws.binaryType = 'arraybuffer';
       state.ws = ws;
       state.wsConvId = convId;
 
       ws.onopen = () => {
+        if (gen !== _termConnGen || state.ws !== ws) return;
+        _termReconnectAttempt = 0;
         setTermVeil(false);
         $('#termDot').className = 'st-dot working';
         $('#termStatusText').textContent = '已连接';
@@ -7394,6 +7548,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         ws.send(JSON.stringify({ type: 'resize', cols: state.term.cols, rows: state.term.rows }));
       };
       ws.onmessage = ev => {
+        if (gen !== _termConnGen || state.ws !== ws) return;
         if (ev.data instanceof ArrayBuffer) {
           state.term.write(new Uint8Array(ev.data));
         } else {
@@ -7401,13 +7556,26 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         }
       };
       ws.onclose = () => {
-        if (state.ws === ws) {
-          setTermVeil(false);
-          $('#termDot').className = 'st-dot';
+        if (gen !== _termConnGen || state.ws !== ws) return;
+        state.ws = null;
+        setTermVeil(false);
+        $('#termDot').className = 'st-dot';
+        if (state.mode === 'term' && state.selectedId === convId && !document.hidden && _termReconnectAttempt < 6) {
+          _termReconnectAttempt += 1;
+          const waitMs = Math.min(12000, 1500 * Math.pow(2, _termReconnectAttempt - 1));
+          $('#termStatusText').textContent = `已断开 · ${Math.round(waitMs / 1000)}s 后重连`;
+          _clearTermReconnect();
+          _termReconnectTimer = setTimeout(() => {
+            if (state.mode === 'term' && state.selectedId === convId && !document.hidden) {
+              connectTerminal(convId, true);
+            }
+          }, waitMs);
+        } else {
           $('#termStatusText').textContent = '已断开';
         }
       };
       ws.onerror = () => {
+        if (gen !== _termConnGen || state.ws !== ws) return;
         setTermVeil(false);
         $('#termStatusText').textContent = '连接失败';
       };
@@ -8968,6 +9136,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     // Launch asynchronously in the background; smoothly promote tempId -> realId without interrupting typing
     api('api/sessions/new', {
       method: 'POST',
+      timeoutMs: 45000,
       body: JSON.stringify({ engine, model, effort, title, cwd, prompt, node: state.newNode,
         ...(engine === 'claude' ? { permission_mode: state.newPerm } : {}) }),
     }).then(async res => {
@@ -9138,16 +9307,21 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }, delay);
     })();
     // Immediately refresh when returning from background/sleep or network reconnect
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
-        loadSessions();
-        if (state.mode === 'chat' && state.selectedId) loadMessages(false);
-      }
-    });
-    window.addEventListener('online', () => {
+    function _recoverOnWake() {
       loadSessions();
-      if (state.mode === 'chat' && state.selectedId) loadMessages(false);
+      if (state.mode === 'chat' && state.selectedId) {
+        loadMessages(false);
+      } else if (state.mode === 'term' && state.selectedId && !isRemoteId(state.selectedId)) {
+        if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+          _termReconnectAttempt = 0;
+          connectTerminal(state.selectedId, true);
+        }
+      }
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) _recoverOnWake();
     });
+    window.addEventListener('online', _recoverOnWake);
   }
 
   // --- PWA Web Push Notification Manager ---

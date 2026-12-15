@@ -2299,7 +2299,10 @@ _CLAUDE_SPINNER_RE = re.compile(
     r"(?:esc\s+to\s+interrupt|\(running\b|[↓↑]\s*\d+\s*tokens?|[·✢✶✻✽✳∗*]\s*[A-Za-z][A-Za-z0-9_-]{2,24}(?:…|\.\.\.))",
     re.I,
 )
-_CLAUDE_DONE_RE = re.compile(r"·\s*done\s+\d{1,2}:\d{2}\s*(?:AM|PM)?", re.I)
+_CLAUDE_DONE_RE = re.compile(
+    r"(?:·\s*done\s+\d{1,2}:\d{2}\s*(?:AM|PM)?|Interrupted\s*·\s*What should Claude do instead)",
+    re.I,
+)
 
 
 def _parse_claude_tail_state(raw_out: str) -> Tuple[bool, bool, Optional[Dict[str, Any]]]:
@@ -2378,7 +2381,7 @@ def _parse_claude_tail_state(raw_out: str) -> Tuple[bool, bool, Optional[Dict[st
     last_busy_idx = -1
     last_idle_idx = -1
     for idx, ln in enumerate(scan):
-        if _CLAUDE_DONE_RE.search(ln) or ln in ("❯", "›"):
+        if _CLAUDE_DONE_RE.search(ln) or ln in ("❯", "›", ">"):
             last_idle_idx = idx
         elif _CLAUDE_SPINNER_RE.search(ln):
             last_busy_idx = idx
@@ -3084,14 +3087,28 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
                     last_assistant_text = "\n".join(texts)
                 last_tool_name = tool_name_here if last_stop == "tool_use" else ""
             elif role == "user":
-                last_role = "user"
                 last_stop = ""
                 last_tool_name = ""
                 if isinstance(content, list) and content and all(
                     isinstance(blk, dict) and blk.get("type") == "tool_result" for blk in content
                 ):
+                    last_role = "user"
                     last_is_tool_result = True
                 else:
+                    # User interruption markers (`[Request interrupted by user...]`) end the turn, not start a new one
+                    u_txt = ""
+                    if isinstance(content, str):
+                        u_txt = content.strip()
+                    elif isinstance(content, list):
+                        u_txt = " ".join(
+                            str(blk.get("text") or "").strip()
+                            for blk in content
+                            if isinstance(blk, dict) and blk.get("type") == "text"
+                        ).strip()
+                    if u_txt.startswith("[Request interrupted by user"):
+                        last_role = "interrupted"
+                    else:
+                        last_role = "user"
                     last_is_tool_result = False
                     last_assistant_text = ""
 
@@ -3103,7 +3120,7 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
             phase = "running" if (last_ts and (now_ts - last_ts) < 8.0) else "awaiting_reply"
         elif last_role == "user":
             phase = "awaiting_reply"
-        elif last_role in ("assistant", "compact"):
+        elif last_role in ("assistant", "compact", "interrupted"):
             phase = "idle"
         else:
             phase = "unknown"

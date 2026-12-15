@@ -6613,6 +6613,47 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   // --- Switch Agent / Model Modal ---
   let swState = { convId: '', origEngine: 'agy', engine: 'agy', model: 'neon', effort: 'medium' };
 
+  function detectSessionModelId(s, eng) {
+    const models = (state.meta?.models?.[eng]) || [];
+    const hasId = id => models.some(m => m.id === id);
+    let raw = '';
+    const cached = state.msgCache.get(s.conv_id);
+    const msgs = cached?.data?.messages || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m && m.role === 'assistant' && m.model) {
+        raw = String(m.model).trim();
+        break;
+      }
+    }
+    if (!raw && s.model_label) raw = String(s.model_label).trim();
+    if (!raw) return models[0]?.id || '';
+    const low = raw.toLowerCase();
+    const exact = models.find(m => m.id.toLowerCase() === low || (m.label || '').toLowerCase() === low);
+    if (exact) return exact.id;
+    if (eng === 'claude') {
+      if ((/opus[-_. ]?5[-_. ]?5/.test(low)) && hasId('opus')) return 'opus';
+      if ((/opus[-_. ]?5\b/.test(low) || low === 'claude-opus-5') && hasId('claude-opus-5')) return 'claude-opus-5';
+      if ((/sonnet[-_. ]?5\b/.test(low) || low === 'claude-sonnet-5') && hasId('claude-sonnet-5')) return 'claude-sonnet-5';
+      if (/sonnet[-_. ]?4[-_. ]?6/.test(low) && hasId('sonnet')) return 'sonnet';
+      if (/fable/.test(low) && hasId('fable')) return 'fable';
+      if (/opus/.test(low) && hasId('claude-opus-5')) return 'claude-opus-5';
+      if (/sonnet/.test(low) && hasId('claude-sonnet-5')) return 'claude-sonnet-5';
+    } else if (eng === 'agy') {
+      if (/neon/.test(low) && /high/.test(low) && hasId('neon-high')) return 'neon-high';
+      if (/neon/.test(low) && hasId('neon')) return 'neon';
+      if (/carbon/.test(low) && hasId('carbon')) return 'carbon';
+      if (/opus/.test(low) && hasId('opus')) return 'opus';
+    } else if (eng === 'codex') {
+      if (/6\.2/.test(low) && hasId('6.2-sol')) return '6.2-sol';
+      if (/6\.1/.test(low) && hasId('6.1-sol')) return '6.1-sol';
+      if (/terra|5\.6/.test(low) && hasId('terra')) return 'terra';
+      if (/hydrogen/.test(low) && hasId('llmbox-hydrogen')) return 'llmbox-hydrogen';
+      if (/neon|gemini/.test(low) && hasId('gemini')) return 'gemini';
+    }
+    return models[0]?.id || '';
+  }
+
   function renderSwitchModels() {
     const models = (state.meta?.models?.[swState.engine]) || [];
     const grid = $('#swModelGrid');
@@ -6620,11 +6661,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (!models.some(m => m.id === swState.model) && models.length) {
       swState.model = models[0].id;
     }
-    grid.innerHTML = models.map(m => `
+    const isSameEng = swState.engine === swState.origEngine;
+    grid.innerHTML = models.map(m => {
+      const isCur = isSameEng && swState.origModel && m.id === swState.origModel;
+      const curTag = isCur ? '<span style="margin-left:6px;padding:0 5px;border-radius:4px;font-size:10px;font-weight:600;background:var(--acc-bg);color:var(--acc)">当前</span>' : '';
+      return `
       <button type="button" class="m-card ${m.id === swState.model ? 'on' : ''}" data-mid="${esc(m.id)}">
-        <span class="m-card-name">${esc(m.label)}</span>
+        <span class="m-card-name">${esc(m.label)}${curTag}</span>
         <span class="m-card-desc">${esc(m.desc || '')}</span>
-      </button>`).join('');
+      </button>`;
+    }).join('');
     const efField = $('#swEffortField');
     if (efField) efField.style.display = (swState.engine === 'agy') ? 'none' : '';
     const isCross = swState.engine !== swState.origEngine;
@@ -6643,11 +6689,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (!s || s.is_resident || s._preparing) return;
     closeQuickMenu();
     const eng = (s.engine === 'codex' || s.engine === 'claude') ? s.engine : 'agy';
+    const curModelId = detectSessionModelId(s, eng);
     swState = {
       convId: s.conv_id,
       origEngine: eng,
+      origModel: curModelId,
       engine: eng,
-      model: ((state.meta?.models?.[eng]) || [])[0]?.id || '',
+      model: curModelId,
       effort: 'medium',
     };
     const titleEl = $('#switchModalTitle');
@@ -6675,7 +6723,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     swState.engine = btn.dataset.e;
     $$('#swEngineSeg button').forEach(b => b.classList.toggle('on', b === btn));
     const models = (state.meta?.models?.[swState.engine]) || [];
-    swState.model = models[0]?.id || '';
+    swState.model = (swState.engine === swState.origEngine && swState.origModel)
+      ? swState.origModel
+      : (models[0]?.id || '');
     renderSwitchModels();
   });
   $('#swModelGrid')?.addEventListener('click', e => {

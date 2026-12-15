@@ -4850,8 +4850,10 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         {"id": "terra", "label": "GPT 5.6 Terra (LLMBox)", "desc": "公司企业额度"},
                     ],
                     "claude": [
-                        {"id": "opus", "label": "Claude Opus 5.5", "desc": "claude agents 原生后台 · 旗舰"},
-                        {"id": "sonnet", "label": "Claude Sonnet 4.6", "desc": "claude agents 原生后台 · 均衡"},
+                        {"id": "claude-opus-5", "label": "Claude Opus 5", "desc": "claude agents 原生后台 · 旗舰"},
+                        {"id": "claude-sonnet-5", "label": "Claude Sonnet 5", "desc": "claude agents 原生后台 · 均衡"},
+                        {"id": "opus", "label": "Claude Opus 5.5", "desc": "claude agents 原生后台 · alias"},
+                        {"id": "sonnet", "label": "Claude Sonnet 4.6", "desc": "claude agents 原生后台 · alias"},
                         {"id": "fable", "label": "Claude Fable", "desc": "claude agents 原生后台 · 轻量"},
                     ],
                 },
@@ -4949,9 +4951,22 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     msgs, total, limit, csess["conv_id"], include_agent
                 )
                 fg_busy = _inspect_claude_fg_busy(csess.get("claude_bg_id", "")) if csess.get("has_tmux") else False
+                cc_conv_stub = _hub.Conversation(
+                    conv_id=csess["conv_id"],
+                    title=str(csess.get("title") or ""),
+                    summary="",
+                    workspace=str(csess.get("workspace") or ""),
+                    workspace_short="",
+                    status="working" if csess.get("claude_busy") else "idle",
+                    step_count=1,
+                    last_modified=None,
+                    engine="claude",
+                )
+                cc_turn_state = _inspect_structured_turn_state(cc_conv_stub)
+                is_cc_busy = bool(fg_busy or csess.get("claude_busy") or (cc_turn_state.get("phase") == "running"))
                 activity = {
-                    "busy": fg_busy,
-                    "label": "Working…" if fg_busy else "",
+                    "busy": is_cc_busy,
+                    "label": "Working…" if is_cc_busy else "",
                 }
                 self._send_json({
                     "ok": True,

@@ -75,7 +75,7 @@ class EdgeNode:
                     self._register()
                     registered = True
                     self._force_snapshot.set()
-                    _log(f"[node {self.node_id}] online")
+                    _log(f"[node {self.node_id}] ✅ 本机 ({socket.gethostname()}) 已在 AGY Hub 上线, 可在 App 中查看和新建本机对话")
                 status, res = self.hub.request("GET", f"api/node/poll?wait={_relay.POLL_WAIT_S:g}", timeout=_relay.POLL_WAIT_S + 20)
                 if status != 200:
                     raise RuntimeError(self._explain(status, res))

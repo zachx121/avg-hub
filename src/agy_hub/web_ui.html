@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#3b5bdb">
+<meta name="theme-color" content="#ffffff">
 <title>AGY Hub</title>
 <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" type="image/svg+xml" href="vendor/favicon.svg" sizes="any">
@@ -1875,9 +1875,7 @@ mark.comment-hl:hover {
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.err { border-color: var(--err); color: var(--err); }
-#pushBtn { position: relative; }
-#pushBtn .push-dot { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: none; box-shadow: 0 0 0 1.5px var(--rail); }
-#pushBtn.subscribed .push-dot { display: block; }
+#pushModal .modal > * { flex-shrink: 0; }
 .push-sec-hd { font-size: 11.5px; font-weight: 600; color: var(--ink3); letter-spacing: .02em; margin: 14px 0 6px 2px; display: flex; align-items: center; justify-content: space-between; }
 .push-sec-hd:first-of-type { margin-top: 2px; }
 .push-card { border-radius: 11px; border: 1px solid var(--line2); background: var(--rail); overflow: hidden; }
@@ -2430,12 +2428,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         <button class="icon-btn" id="searchToggleBtn" title="搜索对话">
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         </button>
-        <button class="icon-btn" id="pushBtn" title="手机/桌面推送通知">
-          <svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-          <span class="push-dot"></span>
-        </button>
-        <button class="icon-btn" id="themeBtn" title="切换浅色/深色主题">
-          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <button class="icon-btn" id="settingsBtn" title="设置 (主题 / 桌面 App / 推送通知)">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
         <button class="btn-primary" id="newBtn" title="New (Ctrl+N)">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
@@ -2828,11 +2822,41 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 <div class="modal-bg" id="pushModal">
   <div class="modal" style="max-width:440px">
     <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
-      <div class="modal-title" style="margin:0">推送通知</div>
+      <div class="modal-title" style="margin:0">设置</div>
       <button class="icon-btn" id="closePushModalBtn" title="关闭"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
 
-    <div class="push-sec-hd"><span>本机设备</span><span id="pushDeviceBadge" style="font-weight:500"></span></div>
+    <div class="push-sec-hd"><span>外观主题</span></div>
+    <div class="push-card">
+      <div class="push-row">
+        <div class="push-row-info"><div class="push-row-title">主题</div></div>
+        <div class="seg" id="themeSeg">
+          <button data-theme-opt="light">浅色</button>
+          <button data-theme-opt="dark">深色</button>
+          <button data-theme-opt="system">跟随系统</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="push-sec-hd"><span>桌面 App (Chrome PWA)</span><span id="pwaBadge" style="font-weight:500"></span></div>
+    <div class="push-card">
+      <div class="push-row">
+        <div class="push-row-info">
+          <div class="push-row-title">安装为独立 App</div>
+          <div class="push-row-sub" id="pwaStatusSub">正在检测…</div>
+        </div>
+        <button class="btn-primary" id="pwaInstallBtn" style="height:28px;padding:0 12px;font-size:12px;flex-shrink:0">安装</button>
+      </div>
+      <div class="push-row" style="padding:9px 13px;background:var(--rail)">
+        <div class="push-row-sub" style="margin:0">手动安装 / 免安装启动</div>
+        <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">
+          <button class="btn-ghost" id="pwaCopyStepsBtn" style="height:28px;padding:0 11px;font-size:12px">复制安装步骤</button>
+          <button class="btn-ghost" id="pwaCopyCmdBtn" style="height:28px;padding:0 11px;font-size:12px" title="不安装, 用 Chrome 独立窗口模式直接打开">复制启动命令</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="push-sec-hd"><span>推送通知 · 本机设备</span><span id="pushDeviceBadge" style="font-weight:500"></span></div>
     <div class="push-card">
       <label class="push-row clickable" id="pushToggleWrap">
         <div class="push-row-info">
@@ -3043,7 +3067,18 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   });
   const savedTheme = localStorage.getItem('agyhub.theme');
   if (savedTheme) applyTheme(savedTheme);
-  $('#themeBtn').onclick = () => applyTheme(isDark() ? 'light' : 'dark');
+  // Keep the standalone (PWA) window title bar in step with the page background
+  function syncThemeChrome() {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || (isDark() ? '#0f1115' : '#ffffff');
+    const cur = localStorage.getItem('agyhub.theme') || 'system';
+    $$('#themeSeg [data-theme-opt]').forEach(b => b.classList.toggle('on', b.dataset.themeOpt === cur));
+  }
+  $$('#themeSeg [data-theme-opt]').forEach(b => {
+    b.onclick = () => { applyTheme(b.dataset.themeOpt); syncThemeChrome(); };
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncThemeChrome);
+  syncThemeChrome();
 
   function resolveSessionUiState(s) {
     if (!s || s.is_resident) return { state: 'idle', summary: '' };
@@ -8836,8 +8871,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         pushState.sub = null;
       }
     }
-    const btn = $('#pushBtn');
-    if (btn) btn.classList.toggle('subscribed', !!pushState.sub);
     renderPushModal();
   }
 
@@ -9016,13 +9049,91 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }).catch(() => {});
   }
 
+  // --- Chrome PWA install (desktop App) ---
+  // beforeinstallprompt only fires on the top-level direct URL (not inside the wsh iframe shell) and
+  // only while the App is not installed; stash it so the settings button can trigger the native dialog.
+  const PWA_URL = new URL('./', location.href).href;
+  const pwaState = { prompt: null, justInstalled: false };
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); pwaState.prompt = e; renderPwaInstall(); });
+  window.addEventListener('appinstalled', () => { pwaState.prompt = null; pwaState.justInstalled = true; renderPwaInstall(); });
+  // manifest launch_handler=focus-existing: links opened into an already-running App window arrive here
+  if ('launchQueue' in window) {
+    window.launchQueue.setConsumer(params => {
+      if (!params || !params.targetURL) return;
+      const m = new URL(params.targetURL).hash.match(/^#([0-9a-f-]{8,})(?:\/(chat|term))?/i);
+      if (m) selectSession(m[1], m[2] || 'chat');
+    });
+  }
+
+  function renderPwaInstall() {
+    const sub = $('#pwaStatusSub'), btn = $('#pwaInstallBtn'), badge = $('#pwaBadge');
+    if (!sub || !btn) return;
+    const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    const isChrome = /Chrome\//.test(navigator.userAgent) && !/Edg\//.test(navigator.userAgent);
+    const isMac = /Macintosh|Mac OS X/.test(navigator.userAgent) && !TOUCH.matches;
+    if (badge) badge.textContent = standalone ? '当前为 App 窗口' : (isMac ? 'macOS' : '');
+    sub.className = 'push-row-sub';
+    btn.style.display = '';
+    btn.disabled = false;
+    btn.textContent = '安装';
+    if (standalone || pwaState.justInstalled) {
+      sub.className = 'push-row-sub ok';
+      sub.textContent = standalone
+        ? '已在独立 App 窗口中运行; Dock / Cmd+Tab 中显示为 AGY Hub'
+        : '已安装; 可在 Launchpad 或「应用程序 / Chrome 应用」里打开, 并拖到 Dock';
+      btn.style.display = 'none';
+    } else if (pwaState.prompt) {
+      sub.textContent = '一键安装为 macOS 独立窗口 App (共享 Chrome 的 SSO 登录态)';
+    } else if (IN_IFRAME) {
+      sub.className = 'push-row-sub warn';
+      sub.textContent = '当前在 wsh 外壳页内, 无法直接安装; 请先在新标签页打开直连地址再安装';
+      btn.textContent = '打开直连地址';
+    } else if (!isChrome) {
+      sub.className = 'push-row-sub warn';
+      sub.textContent = '请用 Chrome 打开本页再安装 (Safari 可用「文件 -> 添加到程序坞」)';
+      btn.style.display = 'none';
+    } else {
+      sub.textContent = '可能已安装过; 未安装时点地址栏右侧的安装图标, 或复制步骤手动安装';
+      btn.style.display = 'none';
+    }
+  }
+
+  async function copyPlain(text, okMsg) {
+    try { await navigator.clipboard.writeText(text); toast(okMsg); }
+    catch (_) { window.prompt('复制以下内容', text); }
+  }
+
+  $('#pwaInstallBtn').onclick = async () => {
+    if (pwaState.prompt) {
+      const p = pwaState.prompt;
+      pwaState.prompt = null;
+      p.prompt();
+      const choice = await p.userChoice.catch(() => null);
+      if (choice && choice.outcome === 'accepted') pwaState.justInstalled = true;
+      renderPwaInstall();
+    } else if (IN_IFRAME) {
+      window.open(PWA_URL, '_blank', 'noopener');
+    }
+  };
+  $('#pwaCopyStepsBtn').onclick = () => copyPlain([
+    '把 AGY Hub 安装为 macOS 独立 App:',
+    `1. 用 Chrome 打开 ${PWA_URL} (需已登录办公网 SSO)`,
+    '2. 点地址栏右侧的「安装」图标; 或 Chrome 菜单 (右上角 ⋮) -> 投放、保存和分享 -> 将网页作为应用安装',
+    '3. 安装后从 Launchpad 或「应用程序 / Chrome 应用」打开 AGY Hub, 右键 Dock 图标 -> 选项 -> 在程序坞中保留',
+  ].join('\n'), '已复制安装步骤');
+  $('#pwaCopyCmdBtn').onclick = () => copyPlain(
+    `open -na "Google Chrome" --args --app="${PWA_URL}"`,
+    '已复制启动命令, 粘贴到 macOS 终端执行'
+  );
+
   async function initWebPush() {
-    const pushBtn = $('#pushBtn');
+    const settingsBtn = $('#settingsBtn');
     const modal = $('#pushModal');
     const closeFn = () => modal && modal.classList.remove('open');
-    if (pushBtn) {
-      pushBtn.onclick = async () => {
+    if (settingsBtn) {
+      settingsBtn.onclick = async () => {
         if (modal) modal.classList.add('open');
+        renderPwaInstall();
         await refreshPushStatus();
       };
     }

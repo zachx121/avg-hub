@@ -55,14 +55,17 @@ _PUSH_COOLDOWN_LOCK = threading.Lock()
 _PUSH_LAST_SENT: Dict[str, float] = {}
 
 _PWA_MANIFEST = {
+    "id": "./",
     "name": "AGY Hub",
     "short_name": "AGY Hub",
     "description": "Multi-engine AI Agent Workspace",
     "start_url": "./",
     "scope": "./",
     "display": "standalone",
+    # Reuse the open App window for deep links instead of spawning new ones (front end consumes launchQueue)
+    "launch_handler": {"client_mode": "focus-existing"},
     "background_color": "#ffffff",
-    "theme_color": "#3b5bdb",
+    "theme_color": "#ffffff",
     "icons": [
         {"src": "vendor/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
         {"src": "vendor/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},

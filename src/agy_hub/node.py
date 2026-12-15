@@ -65,6 +65,7 @@ class EdgeNode:
 
         if (_THIS_DIR / ".node-bundle").exists():
             _ensure_cli_wrapper()
+            _ensure_skill_links()
 
         port = _web.start_node_web_server(self.node_id, self.tmux_session, self.cwd)
         self.local = _relay.HubClient(f"http://127.0.0.1:{port}/")
@@ -215,6 +216,35 @@ def _ensure_cli_wrapper() -> None:
         path.chmod(0o755)
     except Exception as e:
         _log(f"[node] 更新 {path} 失败: {e}")
+
+
+def _ensure_skill_links() -> None:
+    """Install/sync the bundled agy-hub SKILL.md into ~/.agents/skills/agy-hub and ~/.claude/skills/agy-hub."""
+    src_skill = _THIS_DIR / "SKILL.md"
+    if not src_skill.is_file():
+        return
+    skill_dir = pathlib.Path.home() / ".agy-hub" / "skill"
+    try:
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        link_md = skill_dir / "SKILL.md"
+        if link_md.is_symlink() or link_md.exists():
+            if not (link_md.is_symlink() and link_md.resolve() == src_skill.resolve()):
+                link_md.unlink()
+                link_md.symlink_to(src_skill)
+        else:
+            link_md.symlink_to(src_skill)
+        for base in (pathlib.Path.home() / ".agents" / "skills", pathlib.Path.home() / ".claude" / "skills"):
+            base.mkdir(parents=True, exist_ok=True)
+            dst = base / "agy-hub"
+            if dst.is_symlink():
+                if dst.resolve() != skill_dir.resolve():
+                    dst.unlink()
+                    dst.symlink_to(skill_dir)
+            elif not dst.exists():
+                dst.symlink_to(skill_dir)
+                _log(f"[node] 已安装 agy-hub skill: {dst} -> {skill_dir}")
+    except Exception as e:
+        _log(f"[node] 同步 agy-hub skill 失败: {e}")
 
 
 def cmd_node(argv) -> None:

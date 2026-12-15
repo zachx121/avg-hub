@@ -52,6 +52,21 @@ else
   echo "==> 已存在非本脚本生成的 $BIN/agy-hub, 未覆盖; 可用: $PY $PKG/hub.py"
 fi
 
+if [ -f "$PKG/SKILL.md" ]; then
+  SKILL_STAGE="$DATA_DIR/skill"
+  mkdir -p "$SKILL_STAGE"
+  ln -sfn "$PKG/SKILL.md" "$SKILL_STAGE/SKILL.md"
+  for SBASE in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
+    mkdir -p "$SBASE"
+    if [ -L "$SBASE/agy-hub" ] || [ ! -e "$SBASE/agy-hub" ]; then
+      ln -sfn "$SKILL_STAGE" "$SBASE/agy-hub"
+      echo "==> Skill: $SBASE/agy-hub -> $SKILL_STAGE"
+    else
+      echo "==> 已存在自定义目录 $SBASE/agy-hub, 跳过覆盖"
+    fi
+  done
+fi
+
 command -v tmux >/dev/null || echo "!! 未找到 tmux: AGY / Codex 对话需要它 (brew install tmux); CC 对话不受影响"
 
 if [ "$(uname -s)" = "Darwin" ]; then

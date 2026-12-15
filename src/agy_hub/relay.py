@@ -70,6 +70,14 @@ def prefix_ids(obj: Any, node_id: str) -> Any:
     return obj
 
 
+def _bundled_skill_path() -> Optional[pathlib.Path]:
+    """Locate bundled agy-hub SKILL.md (either inside node bundle dir or repo skills/agy-hub/)."""
+    for cand in (_PKG_DIR / "SKILL.md", _PKG_DIR.parent.parent / "skills" / "agy-hub" / "SKILL.md"):
+        if cand.is_file():
+            return cand
+    return None
+
+
 def bundle_version() -> str:
     h = hashlib.sha1()
     for name in _BUNDLE_FILES:
@@ -77,17 +85,24 @@ def bundle_version() -> str:
         if p.is_file():
             h.update(name.encode())
             h.update(p.read_bytes())
+    sp = _bundled_skill_path()
+    if sp is not None:
+        h.update(b"SKILL.md")
+        h.update(sp.read_bytes())
     return h.hexdigest()[:12]
 
 
 def build_bundle() -> bytes:
-    """tar.gz of the python package (no vendor assets: a node never serves the UI to a browser)."""
+    """tar.gz of the python package + bundled SKILL.md (no vendor assets)."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for name in _BUNDLE_FILES:
             p = _PKG_DIR / name
             if p.is_file():
                 tar.add(str(p), arcname=f"agy_hub/{name}")
+        sp = _bundled_skill_path()
+        if sp is not None:
+            tar.add(str(sp), arcname="agy_hub/SKILL.md")
     return buf.getvalue()
 
 

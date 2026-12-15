@@ -17,13 +17,16 @@ echo "  ${BIN_DIR}/agy-hub        -> ${REPO_DIR}/src/agy_hub/hub.py"
 echo "  ${BIN_DIR}/agyhub         -> ${REPO_DIR}/src/agy_hub/hub.py"
 echo "  ${BIN_DIR}/agy-statusline -> ${REPO_DIR}/src/agy_hub/statusline.py"
 
-# Install bundled agy-hub skill into ~/.agents/skills/agy-hub (shared by agy & Claude Code)
-SKILLS_DIR="${HOME}/.agents/skills"
+# Install bundled agy-hub skill into ~/.agents/skills/agy-hub & ~/.claude/skills/agy-hub
 if [ -d "${REPO_DIR}/skills/agy-hub" ]; then
-  mkdir -p "${SKILLS_DIR}"
-  ln -sfn "${REPO_DIR}/skills/agy-hub" "${SKILLS_DIR}/agy-hub"
   echo "[2/5] Installed skill:"
-  echo "  ${SKILLS_DIR}/agy-hub     -> ${REPO_DIR}/skills/agy-hub"
+  for SKILLS_DIR in "${HOME}/.agents/skills" "${HOME}/.claude/skills"; do
+    mkdir -p "${SKILLS_DIR}"
+    if [ -L "${SKILLS_DIR}/agy-hub" ] || [ ! -e "${SKILLS_DIR}/agy-hub" ]; then
+      ln -sfn "${REPO_DIR}/skills/agy-hub" "${SKILLS_DIR}/agy-hub"
+      echo "  ${SKILLS_DIR}/agy-hub -> ${REPO_DIR}/skills/agy-hub"
+    fi
+  done
 else
   echo "[2/5] Bundled skill directory not found, skipped."
 fi

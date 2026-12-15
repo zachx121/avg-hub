@@ -15,6 +15,8 @@ new ...) works on a node exactly as on the Hub, with zero per-endpoint glue. Ses
 """
 from __future__ import annotations
 
+import collections
+import gzip
 import hashlib
 import http.client
 import io
@@ -99,6 +101,7 @@ class _Node:
         self.queue: List[Dict[str, Any]] = []
         self.cond = threading.Condition()
         self.need_resync = True
+        self.stats: "collections.deque[Dict[str, Any]]" = collections.deque(maxlen=30)  # recent call timings
 
 
 class NodeRelay:
@@ -182,14 +185,19 @@ class NodeRelay:
                 n.cond.wait(timeout=max(0.05, deadline - time.time()))
             items, n.queue = n.queue, []
         n.last_seen = time.time()
+        with self._lock:
+            for it in items:
+                slot = self._pending.get(it.get("rid", ""))
+                if slot is not None:
+                    slot["t_pick"] = n.last_seen
         return items, (n.need_resync or not n.info)
 
-    def reply(self, node_id: str, rid: str, status: int, body: Any) -> None:
+    def reply(self, node_id: str, rid: str, status: int, body: Any, exec_ms: float = 0.0) -> None:
         self._node(node_id).last_seen = time.time()
         with self._lock:
             slot = self._pending.get(rid)
         if slot and slot.get("node") == node_id:
-            slot["status"], slot["body"] = int(status or 502), body
+            slot["status"], slot["body"], slot["exec_ms"] = int(status or 502), body, float(exec_ms or 0)
             slot["event"].set()
 
     # ---- hub-facing ----
@@ -202,7 +210,8 @@ class NodeRelay:
         if not self.is_online(node_id):
             return 503, {"ok": False, "error": "node_offline", "detail": f"节点 {node_id} 当前不在线"}
         rid = uuid.uuid4().hex
-        slot = {"event": threading.Event(), "node": node_id, "status": 504, "body": None}
+        t0 = time.time()
+        slot = {"event": threading.Event(), "node": node_id, "status": 504, "body": None, "t_pick": 0.0, "exec_ms": 0.0}
         with self._lock:
             self._pending[rid] = slot
         n = self._node(node_id)
@@ -212,6 +221,13 @@ class NodeRelay:
         try:
             if not slot["event"].wait(timeout):
                 return 504, {"ok": False, "error": "node_timeout", "detail": f"节点 {node_id} 未在 {int(timeout)}s 内响应"}
+            t1 = time.time()
+            pick_ms = (slot["t_pick"] - t0) * 1000 if slot["t_pick"] else -1.0
+            n.stats.append({
+                "path": path.split("?")[0][-60:], "total_ms": round((t1 - t0) * 1000),
+                "to_node_ms": round(pick_ms), "exec_ms": round(slot["exec_ms"]),
+                "back_ms": round((t1 - t0) * 1000 - max(pick_ms, 0) - slot["exec_ms"]), "at": round(t1),
+            })
             return slot["status"], slot["body"]
         finally:
             with self._lock:
@@ -228,6 +244,7 @@ class NodeRelay:
                 "online": self.is_online(node_id),
                 "last_seen": n.last_seen if n else 0.0,
                 "session_count": len(n.sessions) if n else 0,
+                "recent_calls": list(n.stats)[-10:] if n else [],
                 **{k: info.get(k) for k in ("hostname", "os", "version", "engines", "default_cwd", "tmux") if k in info},
             })
         return out
@@ -291,10 +308,14 @@ class HubClient:
     """Tiny JSON-over-HTTP(S) client. As an edge node it talks to the remote Hub through the Abox gateway;
     on the Hub machine itself it talks to the local web server."""
 
-    def __init__(self, base_url: str, headers: Optional[Dict[str, str]] = None):
+    GZIP_MIN_BYTES = 2048  # compress request bodies above this size
+
+    def __init__(self, base_url: str, headers: Optional[Dict[str, str]] = None, gzip_body: bool = False):
         self.base = urllib.parse.urlsplit(base_url.rstrip("/") + "/")
         self.headers = headers or {}
+        self.gzip_body = gzip_body
         self._ctx = ssl.create_default_context() if self.base.scheme == "https" else None
+        self._tls = threading.local()  # one keep-alive connection per thread (poll loop, each worker)
 
     @classmethod
     def for_this_machine(cls) -> Optional["HubClient"]:
@@ -309,26 +330,60 @@ class HubClient:
         headers = {"X-Hub-Node-Id": cfg["node_id"], "X-Hub-Node-Token": cfg.get("node_token", "")}
         if cfg.get("abox_token"):
             headers["Authorization"] = "Bearer " + cfg["abox_token"]
-        return cls(cfg["hub_url"], headers)
+        return cls(cfg["hub_url"], headers, gzip_body=True)
+
+    def _conn(self, timeout: float) -> http.client.HTTPConnection:
+        conn = getattr(self._tls, "conn", None)
+        if conn is None:
+            if self.base.scheme == "https":
+                conn = http.client.HTTPSConnection(self.base.netloc, timeout=timeout, context=self._ctx)
+            else:
+                conn = http.client.HTTPConnection(self.base.netloc, timeout=timeout)
+            self._tls.conn = conn
+        conn.timeout = timeout
+        if conn.sock is not None:
+            conn.sock.settimeout(timeout)
+        return conn
+
+    def _drop(self) -> None:
+        conn = getattr(self._tls, "conn", None)
+        self._tls.conn = None
+        if conn is not None:
+            conn.close()
 
     def request(self, method: str, path: str, body: Any = None, timeout: float = 30.0) -> Tuple[int, Any]:
-        conn_cls = http.client.HTTPSConnection if self.base.scheme == "https" else http.client.HTTPConnection
-        kwargs: Dict[str, Any] = {"timeout": timeout}
-        if self._ctx is not None:
-            kwargs["context"] = self._ctx
-        conn = conn_cls(self.base.netloc, **kwargs)
-        try:
-            data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
-            hdrs = dict(self.headers)
-            if data is not None:
-                hdrs["Content-Type"] = "application/json"
-            conn.request(method, self.base.path + path.lstrip("/"), body=data, headers=hdrs)
-            resp = conn.getresponse()
-            raw = resp.read()
+        """JSON request over a reused keep-alive connection; one transparent retry if the idle connection died."""
+        data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        hdrs = dict(self.headers)
+        hdrs["Accept-Encoding"] = "gzip"
+        if data is not None:
+            hdrs["Content-Type"] = "application/json"
+            if self.gzip_body and len(data) >= self.GZIP_MIN_BYTES:
+                data = gzip.compress(data, compresslevel=5)
+                hdrs["Content-Encoding"] = "gzip"
+        for attempt in (0, 1):
+            fresh = getattr(self._tls, "conn", None) is None
+            conn = self._conn(timeout)
+            try:
+                conn.request(method, self.base.path + path.lstrip("/"), body=data, headers=hdrs)
+                resp = conn.getresponse()
+                raw = resp.read()
+            except (http.client.RemoteDisconnected, http.client.CannotSendRequest, http.client.BadStatusLine,
+                    ConnectionResetError, BrokenPipeError):
+                self._drop()
+                if attempt == 0 and not fresh:
+                    continue  # server closed the idle keep-alive connection: retry once on a new one
+                raise
+            except Exception:
+                self._drop()
+                raise
+            if resp.getheader("Connection", "").lower() == "close":
+                self._drop()
+            if resp.getheader("Content-Encoding", "").lower() == "gzip":
+                raw = gzip.decompress(raw)
             try:
                 parsed = json.loads(raw.decode("utf-8")) if raw else {}
             except Exception:
                 parsed = {"ok": False, "error": f"http_{resp.status}", "detail": raw[:300].decode("utf-8", "replace")}
             return resp.status, parsed
-        finally:
-            conn.close()
+        raise RuntimeError("unreachable")

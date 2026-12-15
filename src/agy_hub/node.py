@@ -159,12 +159,14 @@ class EdgeNode:
         rid = str(req.get("rid") or "")
         method = str(req.get("method") or "GET").upper()
         path = str(req.get("path") or "/")
+        t0 = time.time()
         try:
             status, body = self.local.request(method, path, req.get("body") if method == "POST" else None, timeout=40)  # type: ignore[union-attr]
         except Exception as e:
             status, body = 502, {"ok": False, "error": "node_local_error", "detail": str(e)}
+        exec_ms = (time.time() - t0) * 1000
         try:
-            self.hub.request("POST", "api/node/reply", {"rid": rid, "status": status, "body": body}, timeout=30)
+            self.hub.request("POST", "api/node/reply", {"rid": rid, "status": status, "body": body, "exec_ms": exec_ms}, timeout=30)
         except Exception as e:
             _log(f"[node] reply {rid[:8]} failed: {e}")
         if method == "POST":

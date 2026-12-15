@@ -5083,6 +5083,11 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         if length <= 0 or length > max_bytes:
             return {}
         raw = self.rfile.read(length)
+        if (self.headers.get("Content-Encoding") or "").lower() == "gzip":
+            try:
+                raw = gzip.decompress(raw)
+            except Exception:
+                return {}
         try:
             parsed = json.loads(raw.decode("utf-8"))
             return parsed if isinstance(parsed, dict) else {}
@@ -5117,7 +5122,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 _RELAY.snapshot(node_id, sessions)
                 self._send_json({"ok": True})
             else:
-                _RELAY.reply(node_id, str(body.get("rid") or ""), int(body.get("status") or 502), body.get("body"))
+                _RELAY.reply(node_id, str(body.get("rid") or ""), int(body.get("status") or 502), body.get("body"),
+                             exec_ms=float(body.get("exec_ms") or 0))
                 self._send_json({"ok": True})
             return True
 

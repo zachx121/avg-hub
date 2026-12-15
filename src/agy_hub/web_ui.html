@@ -3243,8 +3243,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     return sameDay ? hm : `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${hm}`;
   }
   async function api(path, opts = {}) {
-    const { timeoutMs, ...fetchOpts } = opts;
-    const ctrl = timeoutMs ? new AbortController() : null;
+    const { timeoutMs = 15000, ...fetchOpts } = opts;
+    const ctrl = timeoutMs > 0 ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
       const res = await fetch(path, {
@@ -3826,7 +3826,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
   async function loadSessions() {
     try {
-      const data = await api(`api/sessions?all_workspaces=${state.allWorkspaces ? 1 : 0}`);
+      const data = await api(`api/sessions?all_workspaces=${state.allWorkspaces ? 1 : 0}`, { timeoutMs: 12000 });
       state.sessions = data.sessions || [];
       renderNodeBar();
       if (Array.isArray(data.pin_order) && !pinDragActive) {
@@ -4485,19 +4485,32 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   }
 
+  let _msgLoadSeq = 0;
+  let _msgConsecFail = 0;
+
   async function loadMessages(forceScroll = false, preserveAnchor = false) {
     const id = state.selectedId;
     if (!id || id.startsWith('launching-') || state.mode !== 'chat') return;
     const reqIncludeAgent = state.showAgentMsgs;
     const reqLimit = state.msgLimit;
+    const seq = ++_msgLoadSeq;
     try {
-      const data = await api(`api/sessions/${encodeURIComponent(id)}/messages?limit=${reqLimit}&include_agent=${reqIncludeAgent ? 1 : 0}`);
+      const data = await api(
+        `api/sessions/${encodeURIComponent(id)}/messages?limit=${reqLimit}&include_agent=${reqIncludeAgent ? 1 : 0}`,
+        { timeoutMs: 12000 },
+      );
+      _msgConsecFail = 0;
       if (reqLimit === MSG_PAGE_SIZE) {
         setCachedMessages(id, data, reqIncludeAgent);
       }
-      if (state.selectedId !== id) return;
+      // Ignore stale responses if user switched session or a newer fetch already completed
+      if (state.selectedId !== id || seq < _msgLoadSeq) return;
       applyMessagesData(id, data, forceScroll, preserveAnchor, false);
-    } catch {
+    } catch (err) {
+      _msgConsecFail += 1;
+      if (_msgConsecFail === 3) {
+        toast('消息同步暂时中断，正在自动重连…', true);
+      }
       clearChatSkelTimer();
       state.chatShowingSkel = false;
       if (state.pendingSwitchAnim) {
@@ -9099,23 +9112,42 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
     }
 
-    // Non-overlapping session polling so slow responses never pile up concurrent requests
+    // Non-overlapping session polling with guaranteed reschedule (never dies on error/timeout)
     (function sessPollLoop() {
       setTimeout(async () => {
-        await loadSessions();
-        sessPollLoop();
+        try {
+          await loadSessions();
+        } catch {}
+        finally {
+          sessPollLoop();
+        }
       }, 4000);
     })();
     setInterval(loadQuota, 30000);
     initWebPush();
-    // Adaptive message polling: 1.2s when busy, 2.5s when idle
+    // Adaptive message polling: 1.2s when busy, 2.5s when idle; guaranteed reschedule
     (function pollLoop() {
       const delay = state.activity.busy ? 1200 : 2500;
       setTimeout(async () => {
-        if (state.mode === 'chat' && state.selectedId) await loadMessages(false);
-        pollLoop();
+        try {
+          if (state.mode === 'chat' && state.selectedId) await loadMessages(false);
+        } catch {}
+        finally {
+          pollLoop();
+        }
       }, delay);
     })();
+    // Immediately refresh when returning from background/sleep or network reconnect
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        loadSessions();
+        if (state.mode === 'chat' && state.selectedId) loadMessages(false);
+      }
+    });
+    window.addEventListener('online', () => {
+      loadSessions();
+      if (state.mode === 'chat' && state.selectedId) loadMessages(false);
+    });
   }
 
   // --- PWA Web Push Notification Manager ---

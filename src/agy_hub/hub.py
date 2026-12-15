@@ -3491,22 +3491,44 @@ def _deliver_claude_bg_message(bg_id: str, text: str) -> Tuple[bool, str]:
         # machines (e.g. a Mac node under launchd, where `claude attach` needs >1s to take over the PTY).
         t0 = time.time()
         last_out = 0.0
+        seen = bytearray()  # raw PTY output, kept for ~/.agy-hub/attach-last.log when delivery misbehaves
+
+        def _drain(until: float) -> None:
+            while time.time() < until:
+                r, _, _ = _select.select([master_fd], [], [], 0.1)
+                if r:
+                    try:
+                        seen.extend(os.read(master_fd, 65536))
+                    except OSError:
+                        return
+
         while time.time() - t0 < 8.0:
             if proc.poll() is not None:
                 return False, "claude attach exited early"
             r, _, _ = _select.select([master_fd], [], [], 0.1)
             if r:
                 try:
-                    if os.read(master_fd, 65536):
-                        last_out = time.time()
+                    chunk = os.read(master_fd, 65536)
                 except OSError:
                     break
+                if chunk:
+                    seen.extend(chunk)
+                    last_out = time.time()
             elif last_out and time.time() - last_out >= 0.5 and time.time() - t0 >= 0.65:
                 break
+        t_ready = time.time() - t0
         os.write(master_fd, b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~")
-        time.sleep(0.22)
+        _drain(time.time() + 0.3)
         os.write(master_fd, b"\r")
-        time.sleep(0.45)
+        _drain(time.time() + 1.0)
+        try:
+            plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][0-9A-B]|[\x00-\x08\x0b-\x1f]", "",
+                           seen.decode("utf-8", "replace"))
+            (HUB_DATA_DIR / "attach-last.log").write_text(
+                f"{time.strftime('%F %T')} bg={bg_id} ready_after={t_ready:.2f}s bytes={len(seen)}\n{plain[-4000:]}\n",
+                encoding="utf-8")
+        except Exception:
+            pass
         return True, ""
     except Exception as e:
         return False, str(e)

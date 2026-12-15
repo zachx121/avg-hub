@@ -3792,11 +3792,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const seg = decodeURIComponent(new URL(hub).pathname.split('/')[1] || '');
       const aboxBox = seg.includes('_') ? seg.slice(seg.indexOf('_') + 1) : seg;
       $('#nodeCmdText').textContent = [
-        `export ABOX_TOKEN="$(cat ~/.abox/tokens/dev/${aboxBox})"`,
-        `curl -fsSL -H "Authorization: Bearer $ABOX_TOKEN" \\`,
-        `  "${hub}/api/node/install.sh" \\`,
-        `  | HUB_URL="${hub}" NODE_ID="${d.node_id}" \\`,
-        `    NODE_TOKEN="${d.node_token}" bash`,
+        // if/else instead of exit: the user pastes this into an interactive shell, exit would close it
+        `if [ -s ~/.abox/tokens/dev/${aboxBox} ]; then`,
+        `  export ABOX_TOKEN="$(cat ~/.abox/tokens/dev/${aboxBox})"`,
+        `  curl -fsSL -H "Authorization: Bearer $ABOX_TOKEN" \\`,
+        `    "${hub}/api/node/install.sh" \\`,
+        `    | HUB_URL="${hub}" NODE_ID="${d.node_id}" \\`,
+        `      NODE_TOKEN="${d.node_token}" bash`,
+        `else`,
+        `  echo "本机没有做 abox-cli 登录 (未找到 ~/.abox/tokens/dev/${aboxBox}), 请先运行: abox-cli login"`,
+        `fi`,
       ].join('\n');
       $('#nodeCmdRow').hidden = false;
       await refreshNodes();

@@ -7208,8 +7208,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (shouldServerQueue) {
         const qRes = await api(`api/sessions/${encodeURIComponent(convId)}/queue`, {
           method: 'POST',
-          timeoutMs: 15000,
-          body: JSON.stringify({ message: msg }),
+          timeoutMs: 45000,
+          body: JSON.stringify({ message: msg, client_msg_id: pendingItem.id }),
         });
         if (qRes && qRes.item && qRes.item.id) pendingItem.id = qRes.item.id;
         if (qRes && Array.isArray(qRes.queued)) {
@@ -7233,7 +7233,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       await api(`api/sessions/${encodeURIComponent(convId)}/send`, {
         method: 'POST',
         timeoutMs: 45000,
-        body: JSON.stringify({ message: msg, client_msg_id: item.id }),
+        body: JSON.stringify({ message: msg, client_msg_id: pendingItem.id }),
       });
       setTimeout(() => { loadMessages(false); loadSessions(); }, 600);
     } catch (e) {

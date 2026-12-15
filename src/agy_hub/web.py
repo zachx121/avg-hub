@@ -2502,6 +2502,17 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
         last_ts_str = ""
         for o in _filter_claude_active_branch(objs):
             otype = o.get("type")
+            if otype == "system" and o.get("subtype") == "compact_boundary":
+                ts_s = str(o.get("timestamp") or "")
+                ts = _parse_iso_ts(ts_s) or 0.0
+                if ts > last_ts:
+                    last_ts = ts
+                    last_ts_str = ts_s
+                last_role = "compact"
+                last_stop = ""
+                last_is_tool_result = False
+                last_assistant_text = ""
+                continue
             if otype == "attachment":
                 if _extract_claude_user_text(_claude_queued_prompt_as_user(o)):
                     ts_s = str(o.get("timestamp") or "")
@@ -2558,7 +2569,7 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
             phase = "running" if (last_ts and (now_ts - last_ts) < 8.0) else "awaiting_reply"
         elif last_role == "user":
             phase = "awaiting_reply"
-        elif last_role == "assistant":
+        elif last_role in ("assistant", "compact"):
             phase = "idle"
         else:
             phase = "unknown"
@@ -2612,12 +2623,13 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
                     tid = m_done.group(1) or m_done.group(2)
                     if tid:
                         active_bg_tasks.discard(tid)
-            if stype == "CHECKPOINT":
-                continue
             last_step_type = stype
             last_step_status = sstatus
             last_step_has_tools = bool(o.get("tool_calls"))
-            if stype == "PLANNER_RESPONSE":
+            if stype == "CHECKPOINT":
+                last_planner_text = ""
+                last_planner_idx = -1
+            elif stype == "PLANNER_RESPONSE":
                 txt = content_s.strip()
                 if txt:
                     last_planner_text = txt
@@ -2633,6 +2645,8 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
             phase = "running"
         elif is_running_meta or has_running_step:
             phase = "waiting_bg"
+        elif last_step_type == "CHECKPOINT":
+            phase = "running" if last_step_status == "RUNNING" else "idle"
         elif last_step_type == "USER_INPUT":
             phase = "awaiting_reply"
         elif last_step_type == "PLANNER_RESPONSE":

@@ -5747,7 +5747,13 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 if not claude_bin:
                     self._send_json({"ok": False, "error": "claude_not_found", "detail": "claude CLI not installed"}, status=500)
                     return
-                cmd = [claude_bin, "--bg", "--dangerously-skip-permissions"]
+                # permission_mode: "bypass" (default, skip all approvals) or a Claude mode such as "manual" /
+                # "acceptEdits" / "plan", where tool approvals surface as prompt cards in the App
+                perm = str(body.get("permission_mode") or "bypass").strip()
+                if perm not in ("bypass", "manual", "acceptEdits", "auto", "dontAsk", "plan"):
+                    self._send_json({"ok": False, "error": "invalid_permission_mode"}, status=400)
+                    return
+                cmd = [claude_bin, "--bg"] + (["--dangerously-skip-permissions"] if perm == "bypass" else ["--permission-mode", perm])
                 if model:
                     cmd += ["--model", model]
                 if effort:

@@ -4615,13 +4615,16 @@ def cmd_new(argv: List[str]) -> None:
     p.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux base session (default: {TMUX_SESSION_DEFAULT})")
     p.add_argument("--wait", type=float, default=10.0, help="Seconds to wait for conversation_id binding (0 to return immediately)")
     p.add_argument("--node", default="", help="Launch on another machine of the Hub network (e.g. mac, abox)")
+    p.add_argument("--permission-mode", default="bypass", choices=["bypass", "manual", "acceptEdits", "auto", "dontAsk", "plan"],
+                   help="claude engine only: bypass (default, skip approvals) or a normal Claude permission mode")
     args = p.parse_args(argv)
 
     prompt = sys.stdin.read() if args.use_stdin else (args.prompt or "")
     prompt = prompt.strip()
     if args.node and args.node != _my_node_id():
         payload = {"node": args.node, "engine": args.engine, "model": args.model, "effort": args.effort,
-                   "title": args.title, "cwd": args.cwd, "prompt": prompt}  # cwd None -> that node's default
+                   "title": args.title, "cwd": args.cwd, "prompt": prompt,  # cwd None -> that node's default
+                   "permission_mode": args.permission_mode}
         status, res = _hub_call("POST", "api/sessions/new", payload)
         sess = res.get("session") if isinstance(res.get("session"), dict) else {}
         out = {"ok": bool(res.get("ok")), "node": args.node, "conversation_id": sess.get("conv_id") or "",
@@ -4640,7 +4643,8 @@ def cmd_new(argv: List[str]) -> None:
         if not claude_bin:
             sys.stderr.write(json.dumps({"ok": False, "error": "claude_not_found", "detail": "claude CLI not installed"}, ensure_ascii=False) + "\n")
             sys.exit(1)
-        cmd = [claude_bin, "--bg", "--dangerously-skip-permissions"]
+        cmd = [claude_bin, "--bg"] + (["--dangerously-skip-permissions"] if args.permission_mode == "bypass"
+                                      else ["--permission-mode", args.permission_mode])
         if args.model:
             cmd += ["--model", args.model]
         if args.effort:

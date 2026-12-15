@@ -1513,9 +1513,48 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
     return snippet, effective_mtime, ctx_pct
 
 
+_CLAUDE_SETTINGS_CTX_CACHE: Tuple[int, Dict[str, int], int] = (0, {}, 0)
+
+
+def _load_claude_auto_compact_windows() -> Tuple[Dict[str, int], int]:
+    """Read per-model and default `autoCompactWindow` from ~/.claude/settings.json (mtime-cached)."""
+    global _CLAUDE_SETTINGS_CTX_CACHE
+    p = pathlib.Path.home() / ".claude" / "settings.json"
+    try:
+        mtime_ns = p.stat().st_mtime_ns
+    except OSError:
+        return {}, 0
+    if _CLAUDE_SETTINGS_CTX_CACHE[0] == mtime_ns:
+        return _CLAUDE_SETTINGS_CTX_CACHE[1], _CLAUDE_SETTINGS_CTX_CACHE[2]
+    per_model: Dict[str, int] = {}
+    default_win = 0
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            dw = int(data.get("autoCompactWindow") or 0)
+            if dw > 0:
+                default_win = dw
+            ms = data.get("modelSettings")
+            if isinstance(ms, dict):
+                for mk, mv in ms.items():
+                    if isinstance(mv, dict):
+                        w = int(mv.get("autoCompactWindow") or 0)
+                        if w > 0:
+                            per_model[str(mk).strip().lower()] = w
+    except Exception:
+        pass
+    _CLAUDE_SETTINGS_CTX_CACHE = (mtime_ns, per_model, default_win)
+    return per_model, default_win
+
+
 def _infer_claude_context_window(model: str) -> int:
-    low = (model or "").lower()
-    if "opus-5" in low or "opus-4-6" in low or "1m" in low or "sonnet-4-6" in low:
+    low = (model or "").strip().lower()
+    per_model, default_win = _load_claude_auto_compact_windows()
+    if low and low in per_model:
+        return per_model[low]
+    if default_win > 0:
+        return default_win
+    if any(k in low for k in ("opus-5", "sonnet-5", "fable-5", "opus-4-6", "sonnet-4-6", "1m")):
         return 1_000_000
     return 200_000
 

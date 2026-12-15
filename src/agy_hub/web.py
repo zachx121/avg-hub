@@ -370,7 +370,7 @@ _CLAUDE_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CLAUDE_FILE_CACHE_LOCK = threading.Lock()
 _CLAUDE_SESS_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
 _CLAUDE_SESS_CACHE_LOCK = threading.Lock()
-_CLAUDE_FG_BUSY_CACHE: Dict[str, Tuple[float, bool]] = {}
+_CLAUDE_FG_BUSY_CACHE: Dict[str, Tuple[float, bool, Optional[Dict[str, Any]]]] = {}
 _CLAUDE_FG_BUSY_LOCK = threading.Lock()
 _AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, Optional[int], List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _AGY_MSG_CACHE_LOCK = threading.Lock()
@@ -381,11 +381,54 @@ _CLAUDE_MSG_CACHE_LOCK = threading.Lock()
 _SNIPPET_CACHE: Dict[str, Tuple[int, int, str, Optional[float], float]] = {}
 _SNIPPET_CACHE_LOCK = threading.Lock()
 
-# Server-managed outgoing queue for busy sessions (enables true cancel / edit / retry)
+# Server-managed outgoing queue for busy sessions (persisted to disk so restarts never drop queued messages)
+_MSG_QUEUE_PATH = _hub.HUB_DATA_DIR / "msg-queue.json"
 _MSG_QUEUE: Dict[str, List[Dict[str, Any]]] = {}
 _MSG_QUEUE_LAST_DISPATCH: Dict[str, float] = {}
 _MSG_QUEUE_LOCK = threading.Lock()
 _MSG_QUEUE_COND = threading.Condition(_MSG_QUEUE_LOCK)
+
+
+def _save_msg_queue_unlocked() -> None:
+    try:
+        _MSG_QUEUE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _MSG_QUEUE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_MSG_QUEUE, ensure_ascii=False), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        tmp.replace(_MSG_QUEUE_PATH)
+    except OSError:
+        pass
+
+
+def _load_msg_queue_from_disk() -> None:
+    if not _MSG_QUEUE_PATH.is_file():
+        return
+    try:
+        raw = json.loads(_MSG_QUEUE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return
+        cutoff_ms = (time.time() - 7200.0) * 1000.0
+        loaded: Dict[str, List[Dict[str, Any]]] = {}
+        for cid, items in raw.items():
+            if not isinstance(cid, str) or not isinstance(items, list):
+                continue
+            kept = [
+                it for it in items
+                if isinstance(it, dict) and str(it.get("text") or "").strip() and float(it.get("ts") or 0.0) >= cutoff_ms
+            ]
+            if kept:
+                loaded[cid] = kept
+        with _MSG_QUEUE_LOCK:
+            _MSG_QUEUE.clear()
+            _MSG_QUEUE.update(loaded)
+    except Exception:
+        pass
+
+
+_load_msg_queue_from_disk()
 
 
 def _get_conv_queue(conv_id: str) -> List[Dict[str, Any]]:
@@ -403,6 +446,7 @@ def _enqueue_message(conv_id: str, text: str, engine: str) -> Dict[str, Any]:
     }
     with _MSG_QUEUE_COND:
         _MSG_QUEUE.setdefault(conv_id, []).append(item)
+        _save_msg_queue_unlocked()
         _MSG_QUEUE_COND.notify_all()
     return dict(item)
 
@@ -417,6 +461,7 @@ def _cancel_queued_message(conv_id: str, qid: str) -> Optional[Dict[str, Any]]:
                 removed = arr.pop(i)
                 if not arr:
                     _MSG_QUEUE.pop(conv_id, None)
+                _save_msg_queue_unlocked()
                 return dict(removed)
     return None
 
@@ -430,6 +475,7 @@ def _retry_queued_message(conv_id: str, qid: str) -> bool:
             if item.get("id") == qid:
                 item["error"] = ""
                 _MSG_QUEUE_LAST_DISPATCH.pop(conv_id, None)
+                _save_msg_queue_unlocked()
                 _MSG_QUEUE_COND.notify_all()
                 return True
     return False
@@ -490,6 +536,7 @@ def _queue_dispatcher_loop(tmux_session: str) -> None:
                         if not arr:
                             _MSG_QUEUE.pop(cid, None)
                         _MSG_QUEUE_LAST_DISPATCH[cid] = time.time()
+                        _save_msg_queue_unlocked()
                 if not popped:
                     continue
 
@@ -504,6 +551,7 @@ def _queue_dispatcher_loop(tmux_session: str) -> None:
                     popped["error"] = str(res.get("detail") or res.get("error") or "send_failed")
                     with _MSG_QUEUE_LOCK:
                         _MSG_QUEUE.setdefault(cid, []).insert(0, popped)
+                        _save_msg_queue_unlocked()
             except Exception:
                 pass
 
@@ -1829,17 +1877,94 @@ def _sync_codex_native_rename(conv: _hub.Conversation, new_title: str, tmux_sess
     return False, "codex_sync_failed"
 
 
-def _inspect_claude_fg_busy(bg_id: str) -> bool:
-    """Distinguish true foreground generation ('esc to interrupt' in recent log tail) from idle-with-bg-shells."""
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+
+
+def _parse_claude_prompt_from_tail(raw_out: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """Extract (fg_busy, pending_prompt) from `claude logs <bg_id>` tail."""
+    chunk = raw_out[-12000:] if len(raw_out) > 12000 else raw_out
+    clean = _ANSI_ESCAPE_RE.sub("", chunk)
+    lines: List[str] = []
+    for seg in clean.splitlines():
+        # Keep the last carriage-return overwrite on each line
+        if "\r" in seg:
+            parts = [p for p in seg.split("\r") if p.strip()]
+            seg = parts[-1] if parts else ""
+        s = seg.strip()
+        if s:
+            lines.append(s)
+    if not lines:
+        return False, None
+
+    tail = lines[-18:]
+    tail_small = "\n".join(tail[-6:])
+    has_confirm_footer = bool(re.search(r"enter\s+to\s+(?:confirm|select|submit)", tail_small, re.I))
+    # If an idle prompt `❯` appears AFTER the confirm footer, the modal is already dismissed.
+    confirm_idx = -1
+    if has_confirm_footer:
+        for i in range(len(tail) - 1, max(-1, len(tail) - 6), -1):
+            if re.search(r"enter\s+to\s+(?:confirm|select|submit)", tail[i], re.I):
+                confirm_idx = i
+                break
+        if confirm_idx >= 0:
+            for j in range(confirm_idx + 1, len(tail)):
+                if tail[j] in ("❯", ">", "›") or re.match(r"^\[(?:Opus|Sonnet|Fable|Haiku)\b", tail[j], re.I):
+                    confirm_idx = -1
+                    break
+
+    pending_prompt: Optional[Dict[str, Any]] = None
+    if confirm_idx > 0:
+        opt_re = re.compile(r"^([❯›>●○▸*])?\s*(\d+)\.\s+(.+)$")
+        options: List[Dict[str, Any]] = []
+        first_opt_idx = -1
+        expected = 1
+        for i in range(max(0, confirm_idx - 10), confirm_idx):
+            m = opt_re.match(tail[i])
+            if m:
+                num = int(m.group(2))
+                lbl = m.group(3).strip()
+                if lbl and num == expected and num <= 8:
+                    if first_opt_idx < 0:
+                        first_opt_idx = i
+                    options.append({
+                        "index": num,
+                        "label": lbl,
+                        "is_other": lbl.lower().startswith("other") or "自定义" in lbl,
+                    })
+                    expected += 1
+        if len(options) >= 2:
+            title_lines: List[str] = []
+            for i in range(first_opt_idx - 1, max(-1, first_opt_idx - 5), -1):
+                if set(tail[i]) <= set("─━═-_=·•│ "):
+                    break
+                title_lines.append(tail[i])
+                if tail[i].endswith("?") or tail[i].endswith("？"):
+                    break
+            title = " ".join(reversed(title_lines)).strip() or "Claude Code 需要你的确认"
+            pending_prompt = {
+                "kind": "choice",
+                "title": title[:240],
+                "options": options,
+                "raw_tail": "\n".join(tail[max(0, first_opt_idx - 4) : confirm_idx + 1]),
+            }
+
+    busy = (not pending_prompt) and bool(re.search(r"esc\s+to\s+interrupt", tail_small, re.I))
+    return busy, pending_prompt
+
+
+def _inspect_claude_fg_state(bg_id: str, *, force: bool = False) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """Inspect Claude background session log tail for (fg_busy, pending_prompt)."""
     if not bg_id:
-        return False
+        return False, None
     now = time.time()
-    with _CLAUDE_FG_BUSY_LOCK:
-        cached = _CLAUDE_FG_BUSY_CACHE.get(bg_id)
-        if cached and (now - cached[0]) < 2.5:
-            return cached[1]
+    if not force:
+        with _CLAUDE_FG_BUSY_LOCK:
+            cached = _CLAUDE_FG_BUSY_CACHE.get(bg_id)
+            if cached and (now - cached[0]) < 2.5:
+                return cached[1], cached[2]
     claude_bin = shutil.which("claude")
     busy = False
+    prompt: Optional[Dict[str, Any]] = None
     if claude_bin:
         try:
             out = subprocess.check_output(
@@ -1848,15 +1973,18 @@ def _inspect_claude_fg_busy(bg_id: str) -> bool:
                 text=True,
                 timeout=2.5,
             )
-            tail = "\n".join([ln for ln in out.splitlines() if ln.strip()][-6:])
-            busy = bool(re.search(r"esc\s+to\s+interrupt", tail, re.I))
+            busy, prompt = _parse_claude_prompt_from_tail(out)
         except Exception:
-            busy = False
+            busy, prompt = False, None
     with _CLAUDE_FG_BUSY_LOCK:
         if len(_CLAUDE_FG_BUSY_CACHE) > 64:
             _CLAUDE_FG_BUSY_CACHE.clear()
-        _CLAUDE_FG_BUSY_CACHE[bg_id] = (time.time(), busy)
-    return busy
+        _CLAUDE_FG_BUSY_CACHE[bg_id] = (time.time(), busy, prompt)
+    return busy, prompt
+
+
+def _inspect_claude_fg_busy(bg_id: str) -> bool:
+    return _inspect_claude_fg_state(bg_id)[0]
 
 
 def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
@@ -4950,7 +5078,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 msgs, total, hidden_agent_count = _apply_agent_message_filter(
                     msgs, total, limit, csess["conv_id"], include_agent
                 )
-                fg_busy = _inspect_claude_fg_busy(csess.get("claude_bg_id", "")) if csess.get("has_tmux") else False
+                fg_busy, cc_prompt = (
+                    _inspect_claude_fg_state(csess.get("claude_bg_id", "")) if csess.get("has_tmux") else (False, None)
+                )
                 cc_conv_stub = _hub.Conversation(
                     conv_id=csess["conv_id"],
                     title=str(csess.get("title") or ""),
@@ -4963,7 +5093,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     engine="claude",
                 )
                 cc_turn_state = _inspect_structured_turn_state(cc_conv_stub)
-                is_cc_busy = bool(fg_busy or csess.get("claude_busy") or (cc_turn_state.get("phase") == "running"))
+                is_cc_busy = (not cc_prompt) and bool(fg_busy or csess.get("claude_busy") or (cc_turn_state.get("phase") == "running"))
                 activity = {
                     "busy": is_cc_busy,
                     "label": "Working…" if is_cc_busy else "",
@@ -4979,7 +5109,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     "steps_updated_at": steps_ts,
                     "queued": _get_conv_queue(csess["conv_id"]),
                     "now": time.time(),
-                    "pending_prompt": None,
+                    "pending_prompt": cc_prompt,
                     "activity": activity,
                 })
                 return
@@ -5346,6 +5476,21 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 cmd_txt = f"/model {resolved_model}".strip() if resolved_model else "/model"
                 if cur_engine == "claude":
                     ok, res = _send_to_claude(csess, cmd_txt)
+                    # When switching models mid-conversation, Claude Code pops a `Switch model?`
+                    # confirmation (`1. Yes, switch to ...`). Auto-confirm it since the user already
+                    # explicitly clicked "切换模型" in the WebApp modal.
+                    if ok and resolved_model and csess and csess.get("has_tmux") and csess.get("claude_bg_id"):
+                        bg_id_sw = str(csess["claude_bg_id"])
+                        def _auto_confirm_cc_model_switch(bid: str = bg_id_sw) -> None:
+                            for wait_s in (0.9, 1.0):
+                                time.sleep(wait_s)
+                                _, pp = _inspect_claude_fg_state(bid, force=True)
+                                if pp and "switch model" in str(pp.get("title") or "").lower():
+                                    _claude_attach_send_bytes(bid, b"\r", wait_before=0.35, wait_after=0.3)
+                                    _inspect_claude_fg_state(bid, force=True)
+                                    _invalidate_claude_cache()
+                                    break
+                        threading.Thread(target=_auto_confirm_cc_model_switch, daemon=True).start()
                 else:
                     ok, res = _send_to_conv(conv, cmd_txt, server.tmux_session)
                 self._send_json(
@@ -5594,6 +5739,28 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                             )
                     _invalidate_claude_cache()
                     self._send_json({"ok": ok, "archived": archived})
+                    return
+                if action == "prompt-reply":
+                    if csess.get("is_resident") or not csess.get("has_tmux") or not csess.get("claude_bg_id"):
+                        self._send_json({"ok": False, "error": "no_active_terminal"}, status=400)
+                        return
+                    bid = str(csess["claude_bg_id"])
+                    key_raw = str(body.get("key") or "").strip().lower()
+                    custom_txt = str(body.get("custom_text") or "").strip()
+                    opt_idx = body.get("option_index")
+                    if key_raw == "esc":
+                        payload_b = b"\x1b"
+                    elif custom_txt:
+                        payload_b = (custom_txt + "\r").encode("utf-8")
+                    elif opt_idx is not None and str(opt_idx).isdigit():
+                        idx_i = max(1, int(opt_idx))
+                        payload_b = (b"\x1b[B" * (idx_i - 1)) + b"\r"
+                    else:
+                        payload_b = b"\r"
+                    ok, err = _claude_attach_send_bytes(bid, payload_b, wait_before=0.4, wait_after=0.3)
+                    _inspect_claude_fg_state(bid, force=True)
+                    _invalidate_claude_cache()
+                    self._send_json({"ok": ok, "detail": err}, status=200 if ok else 400)
                     return
                 if action == "keys":
                     if csess.get("is_resident") or not csess.get("has_tmux"):

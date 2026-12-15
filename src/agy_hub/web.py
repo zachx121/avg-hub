@@ -401,8 +401,10 @@ _CLAUDE_FILE_CACHE: Dict[str, Tuple[float, pathlib.Path]] = {}
 _CLAUDE_FILE_CACHE_LOCK = threading.Lock()
 _CLAUDE_SESS_CACHE: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
 _CLAUDE_SESS_CACHE_LOCK = threading.Lock()
-_CLAUDE_FG_BUSY_CACHE: Dict[str, Tuple[float, bool, Optional[Dict[str, Any]]]] = {}
+_CLAUDE_FG_BUSY_CACHE: Dict[str, Tuple[float, bool, bool, Optional[Dict[str, Any]]]] = {}
 _CLAUDE_FG_BUSY_LOCK = threading.Lock()
+_CLAUDE_RECENT_SEND: Dict[str, float] = {}
+_CLAUDE_RECENT_SEND_LOCK = threading.Lock()
 _AGY_MSG_CACHE: Dict[str, Tuple[int, int, int, Optional[int], List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _AGY_MSG_CACHE_LOCK = threading.Lock()
 _AGY_DB_MAXSTEP_CACHE: Dict[str, Tuple[Tuple[int, int, int, int], Optional[int]]] = {}
@@ -545,7 +547,8 @@ def _queue_dispatcher_loop(tmux_session: str) -> None:
                 if is_claude:
                     csess_obj = _find_claude_session(cid)
                     if csess_obj and csess_obj.get("has_tmux") and not csess_obj.get("is_resident"):
-                        can_send = not _inspect_claude_fg_busy(csess_obj.get("claude_bg_id", ""))
+                        live_cc = _inspect_claude_live_state(csess_obj)
+                        can_send = (not live_cc["busy"]) and (not live_cc["pending_prompt"])
                 else:
                     conv_obj = _find_conv_by_id(cid, tmux_session)
                     if conv_obj and not conv_obj.resident_info:
@@ -1303,6 +1306,8 @@ def _invalidate_claude_cache() -> None:
     global _CLAUDE_SESS_CACHE
     with _CLAUDE_SESS_CACHE_LOCK:
         _CLAUDE_SESS_CACHE = (0.0, [])
+    with _CLAUDE_FG_BUSY_LOCK:
+        _CLAUDE_FG_BUSY_CACHE.clear()
     with _SESSIONS_RESP_LOCK:
         _SESSIONS_RESP_CACHE.clear()
 
@@ -1863,7 +1868,8 @@ def _sync_claude_native_rename(csess: Dict[str, Any], new_title: str) -> Tuple[b
     conv_id = str(csess.get("conv_id") or "")
     tp = _find_claude_transcript(conv_id, csess.get("workspace", ""))
     if csess.get("has_tmux") and not csess.get("is_resident") and csess.get("claude_bg_id"):
-        if not _inspect_claude_fg_busy(csess["claude_bg_id"]):
+        live_cc = _inspect_claude_live_state(csess)
+        if (not live_cc["busy"]) and (not live_cc["pending_prompt"]):
             ok_send, _ = _send_to_claude(csess, f"/rename {new_title}")
             if ok_send:
                 deadline = time.time() + 3.2
@@ -1941,8 +1947,32 @@ def _sync_codex_native_rename(conv: _hub.Conversation, new_title: str, tmux_sess
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 
 
-def _parse_claude_prompt_from_tail(raw_out: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
-    """Extract (fg_busy, pending_prompt) from `claude logs <bg_id>` tail."""
+_CLAUDE_TOOL_LABELS: Dict[str, str] = {
+    "Bash": "执行命令…",
+    "Read": "读取文件…",
+    "Edit": "编辑文件…",
+    "Write": "写入文件…",
+    "MultiEdit": "编辑文件…",
+    "NotebookEdit": "编辑 Notebook…",
+    "Grep": "搜索代码…",
+    "Glob": "查找文件…",
+    "LS": "查看目录…",
+    "WebFetch": "抓取网页…",
+    "WebSearch": "搜索网页…",
+    "Agent": "运行子代理…",
+    "Task": "运行子代理…",
+    "TodoWrite": "更新任务清单…",
+}
+
+_CLAUDE_SPINNER_RE = re.compile(
+    r"(?:esc\s+to\s+interrupt|\(running\b|[↓↑]\s*\d+\s*tokens?|[·✢✶✻✽✳∗*]\s*[A-Za-z][A-Za-z0-9_-]{2,24}(?:…|\.\.\.))",
+    re.I,
+)
+_CLAUDE_DONE_RE = re.compile(r"·\s*done\s+\d{1,2}:\d{2}\s*(?:AM|PM)?", re.I)
+
+
+def _parse_claude_tail_state(raw_out: str) -> Tuple[bool, bool, Optional[Dict[str, Any]]]:
+    """Extract (fg_busy, fg_explicit_idle, pending_prompt) from `claude logs <bg_id>` tail."""
     chunk = raw_out[-12000:] if len(raw_out) > 12000 else raw_out
     clean = _ANSI_ESCAPE_RE.sub("", chunk)
     lines: List[str] = []
@@ -1955,7 +1985,7 @@ def _parse_claude_prompt_from_tail(raw_out: str) -> Tuple[bool, Optional[Dict[st
         if s:
             lines.append(s)
     if not lines:
-        return False, None
+        return False, False, None
 
     tail = lines[-18:]
     tail_small = "\n".join(tail[-6:])
@@ -2009,22 +2039,41 @@ def _parse_claude_prompt_from_tail(raw_out: str) -> Tuple[bool, Optional[Dict[st
                 "raw_tail": "\n".join(tail[max(0, first_opt_idx - 4) : confirm_idx + 1]),
             }
 
-    busy = (not pending_prompt) and bool(re.search(r"esc\s+to\s+interrupt", tail_small, re.I))
-    return busy, pending_prompt
+    if pending_prompt:
+        return False, False, pending_prompt
+
+    # Compare the latest busy marker vs latest explicit done/idle marker in tail[-8:]
+    scan = tail[-8:]
+    last_busy_idx = -1
+    last_idle_idx = -1
+    for idx, ln in enumerate(scan):
+        if _CLAUDE_DONE_RE.search(ln) or ln in ("❯", "›"):
+            last_idle_idx = idx
+        elif _CLAUDE_SPINNER_RE.search(ln):
+            last_busy_idx = idx
+    fg_busy = last_busy_idx > last_idle_idx
+    fg_explicit_idle = (last_idle_idx >= 0) and (last_idle_idx > last_busy_idx)
+    return fg_busy, fg_explicit_idle, None
 
 
-def _inspect_claude_fg_state(bg_id: str, *, force: bool = False) -> Tuple[bool, Optional[Dict[str, Any]]]:
-    """Inspect Claude background session log tail for (fg_busy, pending_prompt)."""
+def _parse_claude_prompt_from_tail(raw_out: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    fg_busy, _, pending_prompt = _parse_claude_tail_state(raw_out)
+    return fg_busy, pending_prompt
+
+
+def _inspect_claude_fg_tail(bg_id: str, *, force: bool = False) -> Tuple[bool, bool, Optional[Dict[str, Any]]]:
+    """Inspect Claude background session log tail for (fg_busy, fg_explicit_idle, pending_prompt)."""
     if not bg_id:
-        return False, None
+        return False, False, None
     now = time.time()
     if not force:
         with _CLAUDE_FG_BUSY_LOCK:
             cached = _CLAUDE_FG_BUSY_CACHE.get(bg_id)
             if cached and (now - cached[0]) < 2.5:
-                return cached[1], cached[2]
+                return cached[1], cached[2], cached[3]
     claude_bin = shutil.which("claude")
     busy = False
+    explicit_idle = False
     prompt: Optional[Dict[str, Any]] = None
     if claude_bin:
         try:
@@ -2034,18 +2083,124 @@ def _inspect_claude_fg_state(bg_id: str, *, force: bool = False) -> Tuple[bool, 
                 text=True,
                 timeout=2.5,
             )
-            busy, prompt = _parse_claude_prompt_from_tail(out)
+            busy, explicit_idle, prompt = _parse_claude_tail_state(out)
         except Exception:
-            busy, prompt = False, None
+            busy, explicit_idle, prompt = False, False, None
     with _CLAUDE_FG_BUSY_LOCK:
         if len(_CLAUDE_FG_BUSY_CACHE) > 64:
             _CLAUDE_FG_BUSY_CACHE.clear()
-        _CLAUDE_FG_BUSY_CACHE[bg_id] = (time.time(), busy, prompt)
+        _CLAUDE_FG_BUSY_CACHE[bg_id] = (time.time(), busy, explicit_idle, prompt)
+    return busy, explicit_idle, prompt
+
+
+def _inspect_claude_fg_state(bg_id: str, *, force: bool = False) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """Inspect Claude background session log tail for (fg_busy, pending_prompt)."""
+    busy, _, prompt = _inspect_claude_fg_tail(bg_id, force=force)
     return busy, prompt
 
 
 def _inspect_claude_fg_busy(bg_id: str) -> bool:
-    return _inspect_claude_fg_state(bg_id)[0]
+    return _inspect_claude_fg_tail(bg_id)[0]
+
+
+def _inspect_claude_live_state(
+    csess: Dict[str, Any],
+    *,
+    raw_busy_override: Optional[bool] = None,
+    force_fg: bool = False,
+) -> Dict[str, Any]:
+    """Single source of truth for Claude Code live running/prompt/idle state.
+
+    Combines `claude agents --json` status, JSONL structured turn lifecycle, recent send
+    grace window, and `claude logs` tail (interactive choice prompts + spinner/done state).
+    """
+    is_resident = bool(csess.get("is_resident"))
+    is_alive = bool(csess.get("has_tmux")) and not is_resident
+    if not is_alive:
+        return {
+            "busy": False,
+            "label": "",
+            "pending_prompt": None,
+            "ui_state": "idle",
+            "ui_summary": "",
+        }
+
+    conv_id = str(csess.get("conv_id") or "")
+    bg_id = str(csess.get("claude_bg_id") or "")
+    if raw_busy_override is not None:
+        raw_busy = bool(raw_busy_override)
+    else:
+        cstate = str(csess.get("claude_state") or "")
+        raw_busy = bool(csess.get("claude_busy")) or (cstate == "working")
+
+    fg_busy, fg_explicit_idle, cc_prompt = _inspect_claude_fg_tail(bg_id, force=force_fg)
+    if cc_prompt:
+        return {
+            "busy": False,
+            "label": "",
+            "pending_prompt": cc_prompt,
+            "ui_state": "prompt",
+            "ui_summary": str(cc_prompt.get("title") or "等待确认"),
+        }
+
+    cc_conv_stub = _hub.Conversation(
+        conv_id=conv_id,
+        title=str(csess.get("title") or ""),
+        summary="",
+        workspace=str(csess.get("workspace") or ""),
+        workspace_short="",
+        status="idle",
+        step_count=1,
+        last_modified=None,
+        engine="claude",
+    )
+    turn_state = _inspect_structured_turn_state(cc_conv_stub)
+    phase = str(turn_state.get("phase") or "unknown")
+    last_ts = float(turn_state.get("last_event_ts") or 0.0)
+    active_tool = str(turn_state.get("active_tool") or "")
+    now = time.time()
+
+    with _CLAUDE_RECENT_SEND_LOCK:
+        recent_send_ts = _CLAUDE_RECENT_SEND.get(conv_id, 0.0)
+        if recent_send_ts and (now - recent_send_ts) > 12.0:
+            _CLAUDE_RECENT_SEND.pop(conv_id, None)
+            recent_send_ts = 0.0
+    # Clear grace flag once a reply finished after the send
+    if recent_send_ts and phase == "idle" and last_ts > (recent_send_ts + 0.2):
+        with _CLAUDE_RECENT_SEND_LOCK:
+            _CLAUDE_RECENT_SEND.pop(conv_id, None)
+        recent_send_ts = 0.0
+
+    is_busy = False
+    label = ""
+    if phase == "running":
+        is_busy = True
+        if active_tool:
+            label = _CLAUDE_TOOL_LABELS.get(active_tool, f"执行 {active_tool}…")
+        else:
+            label = "运行中…"
+    elif phase == "awaiting_reply":
+        # User prompt written to JSONL; CC is thinking / calling model before first assistant chunk
+        if raw_busy or fg_busy or (not fg_explicit_idle and last_ts > 0 and (now - last_ts) < 180.0):
+            is_busy = True
+            label = "思考中…"
+    elif raw_busy and not (phase == "idle" and fg_explicit_idle):
+        is_busy = True
+        label = "运行中…"
+    elif fg_busy:
+        is_busy = True
+        label = "运行中…"
+    elif recent_send_ts and (now - recent_send_ts) < 8.0 and not fg_explicit_idle:
+        is_busy = True
+        label = "思考中…"
+
+    return {
+        "busy": is_busy,
+        "label": label if is_busy else "",
+        "pending_prompt": None,
+        "ui_state": "running" if is_busy else "idle",
+        "ui_summary": (label.rstrip("…") or "运行中") if is_busy else "",
+    }
 
 
 def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
@@ -2089,7 +2244,24 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
             status_str = str(it.get("status") or "")
             is_alive = (not is_resident) and (bool(it.get("pid")) or state_str in ("working", "blocked"))
             raw_busy = (status_str == "busy") or (state_str == "working")
-            is_busy = _inspect_claude_fg_busy(bg_id) if (is_alive and raw_busy) else False
+            live_state = _inspect_claude_live_state(
+                {
+                    "conv_id": conv_id,
+                    "claude_bg_id": bg_id,
+                    "workspace": cwd,
+                    "has_tmux": is_alive,
+                    "is_resident": is_resident,
+                    "claude_state": state_str,
+                },
+                raw_busy_override=raw_busy,
+            ) if is_alive else {
+                "busy": False,
+                "label": "",
+                "pending_prompt": None,
+                "ui_state": "idle",
+                "ui_summary": "",
+            }
+            is_busy = bool(live_state["busy"])
 
             uid = f"claude:{conv_id}"
             ov = ext_meta.get(uid) if isinstance(ext_meta.get(uid), dict) else {}
@@ -2135,8 +2307,8 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "inject_socket": inj_sock,
                 "context_pct": ctx_pct,
                 "spawned_by": _hub.get_spawned_by(conv_id),
-                "ui_state": "running" if (is_busy and not is_resident) else "idle",
-                "ui_summary": "运行中" if (is_busy and not is_resident) else "",
+                "ui_state": str(live_state.get("ui_state") or "idle"),
+                "ui_summary": str(live_state.get("ui_summary") or ""),
             })
 
         _CLAUDE_SESS_CACHE = (time.time(), sessions)
@@ -2275,6 +2447,9 @@ def _send_to_claude(csess: Dict[str, Any], message: str) -> Tuple[bool, Dict[str
     else:
         payload = b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~"
     ok, err = _claude_attach_send_bytes(bg_id, payload, trailing_enter=True)
+    if ok and not text.startswith("/"):
+        with _CLAUDE_RECENT_SEND_LOCK:
+            _CLAUDE_RECENT_SEND[csess["conv_id"]] = time.time()
     _invalidate_claude_cache()
     if ok:
         return True, {"ok": True, "mode": "claude-attach-pty"}
@@ -2498,6 +2673,7 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
         last_stop = ""
         last_is_tool_result = False
         last_assistant_text = ""
+        last_tool_name = ""
         last_ts = 0.0
         last_ts_str = ""
         for o in _filter_claude_active_branch(objs):
@@ -2512,6 +2688,7 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
                 last_stop = ""
                 last_is_tool_result = False
                 last_assistant_text = ""
+                last_tool_name = ""
                 continue
             if otype == "attachment":
                 if _extract_claude_user_text(_claude_queued_prompt_as_user(o)):
@@ -2524,6 +2701,7 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
                     last_stop = ""
                     last_is_tool_result = False
                     last_assistant_text = ""
+                    last_tool_name = ""
                 continue
             if otype not in ("user", "assistant"):
                 continue
@@ -2540,19 +2718,28 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
                 last_stop = str(msg.get("stop_reason") or "")
                 last_is_tool_result = False
                 texts: List[str] = []
+                tool_name_here = ""
                 if isinstance(content, str) and content.strip():
                     texts.append(content.strip())
                 elif isinstance(content, list):
                     for blk in content:
-                        if isinstance(blk, dict) and blk.get("type") == "text":
-                            t = str(blk.get("text") or "").strip()
-                            if t:
-                                texts.append(t)
+                        if isinstance(blk, dict):
+                            btype = blk.get("type")
+                            if btype == "text":
+                                t = str(blk.get("text") or "").strip()
+                                if t:
+                                    texts.append(t)
+                            elif btype == "tool_use":
+                                tn = str(blk.get("name") or "").strip()
+                                if tn:
+                                    tool_name_here = tn
                 if texts:
                     last_assistant_text = "\n".join(texts)
+                last_tool_name = tool_name_here if last_stop == "tool_use" else ""
             elif role == "user":
                 last_role = "user"
                 last_stop = ""
+                last_tool_name = ""
                 if isinstance(content, list) and content and all(
                     isinstance(blk, dict) and blk.get("type") == "tool_result" for blk in content
                 ):
@@ -2575,6 +2762,8 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
             phase = "unknown"
         res["phase"] = phase
         res["last_event_ts"] = last_ts
+        if phase == "running" and last_tool_name:
+            res["active_tool"] = last_tool_name
         if phase == "idle" and last_assistant_text:
             sig_hash = hashlib.sha1(last_assistant_text.encode("utf-8", errors="ignore")).hexdigest()[:10]
             res["turn_done_sig"] = f"cc:{last_ts_str}:{sig_hash}"
@@ -5286,29 +5475,19 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 msgs, total, hidden_agent_count = _apply_agent_message_filter(
                     msgs, total, limit, csess["conv_id"], include_agent
                 )
-                fg_busy, cc_prompt = (
-                    _inspect_claude_fg_state(csess.get("claude_bg_id", "")) if csess.get("has_tmux") else (False, None)
-                )
-                cc_conv_stub = _hub.Conversation(
-                    conv_id=csess["conv_id"],
-                    title=str(csess.get("title") or ""),
-                    summary="",
-                    workspace=str(csess.get("workspace") or ""),
-                    workspace_short="",
-                    status="working" if csess.get("claude_busy") else "idle",
-                    step_count=1,
-                    last_modified=None,
-                    engine="claude",
-                )
-                cc_turn_state = _inspect_structured_turn_state(cc_conv_stub)
-                is_cc_busy = (not cc_prompt) and bool(fg_busy or csess.get("claude_busy") or (cc_turn_state.get("phase") == "running"))
+                live_cc = _inspect_claude_live_state(csess)
+                cc_prompt = live_cc["pending_prompt"]
                 activity = {
-                    "busy": is_cc_busy,
-                    "label": "Working…" if is_cc_busy else "",
+                    "busy": bool(live_cc["busy"]),
+                    "label": str(live_cc["label"] or ""),
                 }
+                csess_out = dict(csess)
+                csess_out["claude_busy"] = bool(live_cc["busy"])
+                csess_out["ui_state"] = str(live_cc["ui_state"] or "idle")
+                csess_out["ui_summary"] = str(live_cc["ui_summary"] or "")
                 self._send_json({
                     "ok": True,
-                    "session": csess,
+                    "session": csess_out,
                     "messages": msgs,
                     "total": total,
                     "hidden_agent_count": hidden_agent_count,

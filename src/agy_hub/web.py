@@ -1515,6 +1515,35 @@ def _infer_claude_context_window(model: str) -> int:
     return 200_000
 
 
+def _filter_claude_active_branch(objs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Follow parentUuid/logicalParentUuid backwards from the latest tree node so branches discarded by `/rewind` are excluded."""
+    parent_of: Dict[str, str] = {}
+    latest_leaf = ""
+    for o in objs:
+        if o.get("isSidechain"):
+            continue
+        u = o.get("uuid")
+        if isinstance(u, str) and u:
+            parent_of[u] = str(o.get("parentUuid") or o.get("logicalParentUuid") or "")
+            latest_leaf = u
+    if not latest_leaf:
+        return [o for o in objs if not o.get("isSidechain")]
+    active: set = set()
+    cur = latest_leaf
+    while cur and cur not in active:
+        active.add(cur)
+        cur = parent_of.get(cur, "")
+    out: List[Dict[str, Any]] = []
+    for o in objs:
+        if o.get("isSidechain"):
+            continue
+        u = o.get("uuid")
+        if isinstance(u, str) and u and u not in active:
+            continue
+        out.append(o)
+    return out
+
+
 def parse_claude_messages(
     conv_id: str,
     cwd: str = "",
@@ -1566,7 +1595,8 @@ def parse_claude_messages(
         latest_steps = []
         latest_steps_ts = 0.0
 
-        for idx, ln in enumerate(lines):
+        parsed_objs: List[Dict[str, Any]] = []
+        for ln in lines:
             ln = ln.strip()
             if not ln:
                 continue
@@ -1574,11 +1604,11 @@ def parse_claude_messages(
                 obj = json.loads(ln)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(obj, dict):
-                continue
-            if obj.get("isSidechain"):
-                continue
+            if isinstance(obj, dict) and not obj.get("isSidechain"):
+                parsed_objs.append(obj)
+        active_objs = _filter_claude_active_branch(parsed_objs)
 
+        for idx, obj in enumerate(active_objs):
             etype = obj.get("type")
             ts = str(obj.get("timestamp") or "")
             uid = str(obj.get("uuid") or idx)
@@ -2470,7 +2500,7 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
         last_assistant_text = ""
         last_ts = 0.0
         last_ts_str = ""
-        for o in objs:
+        for o in _filter_claude_active_branch(objs):
             otype = o.get("type")
             if otype == "attachment":
                 if _extract_claude_user_text(_claude_queued_prompt_as_user(o)):

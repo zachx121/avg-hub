@@ -2845,14 +2845,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           <div class="push-row-title">安装为独立 App</div>
           <div class="push-row-sub" id="pwaStatusSub">正在检测…</div>
         </div>
-        <button class="btn-primary" id="pwaInstallBtn" style="height:28px;padding:0 12px;font-size:12px;flex-shrink:0">安装</button>
-      </div>
-      <div class="push-row" style="padding:9px 13px;background:var(--rail)">
-        <div class="push-row-sub" style="margin:0">手动安装 / 免安装启动</div>
-        <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">
-          <button class="btn-ghost" id="pwaCopyStepsBtn" style="height:28px;padding:0 11px;font-size:12px">复制安装步骤</button>
-          <button class="btn-ghost" id="pwaCopyCmdBtn" style="height:28px;padding:0 11px;font-size:12px" title="不安装, 用 Chrome 独立窗口模式直接打开">复制启动命令</button>
-        </div>
+        <button class="btn-primary" id="pwaInstallBtn" style="height:28px;padding:0 12px;font-size:12px;flex-shrink:0">一键安装</button>
       </div>
     </div>
 
@@ -9125,7 +9118,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     sub.className = 'push-row-sub';
     btn.style.display = '';
     btn.disabled = false;
-    btn.textContent = '安装';
+    btn.textContent = '一键安装';
     if (standalone || pwaState.justInstalled) {
       sub.className = 'push-row-sub ok';
       sub.textContent = standalone
@@ -9143,14 +9136,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       sub.textContent = '请用 Chrome 打开本页再安装 (Safari 可用「文件 -> 添加到程序坞」)';
       btn.style.display = 'none';
     } else {
-      sub.textContent = '可能已安装过; 未安装时点地址栏右侧的安装图标, 或复制步骤手动安装';
+      sub.textContent = '可能已安装过; 未安装时点地址栏右侧的安装图标即可';
       btn.style.display = 'none';
     }
-  }
-
-  async function copyPlain(text, okMsg) {
-    try { await navigator.clipboard.writeText(text); toast(okMsg); }
-    catch (_) { window.prompt('复制以下内容', text); }
   }
 
   $('#pwaInstallBtn').onclick = async () => {
@@ -9165,16 +9153,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       window.open(PWA_URL, '_blank', 'noopener');
     }
   };
-  $('#pwaCopyStepsBtn').onclick = () => copyPlain([
-    '把 AGY Hub 安装为 macOS 独立 App:',
-    `1. 用 Chrome 打开 ${PWA_URL} (需已登录办公网 SSO)`,
-    '2. 点地址栏右侧的「安装」图标; 或 Chrome 菜单 (右上角 ⋮) -> 投放、保存和分享 -> 将网页作为应用安装',
-    '3. 安装后从 Launchpad 或「应用程序 / Chrome 应用」打开 AGY Hub, 右键 Dock 图标 -> 选项 -> 在程序坞中保留',
-  ].join('\n'), '已复制安装步骤');
-  $('#pwaCopyCmdBtn').onclick = () => copyPlain(
-    `open -na "Google Chrome" --args --app="${PWA_URL}"`,
-    '已复制启动命令, 粘贴到 macOS 终端执行'
-  );
 
   async function initWebPush() {
     const settingsBtn = $('#settingsBtn');

@@ -3790,6 +3790,68 @@ def _append_audit_log(record: Dict[str, Any]) -> None:
         pass
 
 
+def _relay_mod():
+    _this_dir = pathlib.Path(__file__).resolve().parent
+    if str(_this_dir.parent) not in sys.path:
+        sys.path.insert(0, str(_this_dir.parent))
+    from agy_hub import relay as _relay
+    return _relay
+
+
+def _my_node_id() -> str:
+    """'abox' on the Hub machine; the configured node id on an edge node (e.g. a Mac)."""
+    r = _relay_mod()
+    return str(r.load_node_config().get("node_id") or r.LOCAL_NODE_ID)
+
+
+def _remote_node_of(target: str) -> str:
+    """Node id when `target` is namespaced to ANOTHER machine (e.g. 'mac:3f9a12c0'), else ''."""
+    m = _relay_mod().NS_ID_RE.match(target or "")
+    return m.group(1) if m and m.group(1) != _my_node_id() else ""
+
+
+def _hub_call(method: str, path: str, body: Any = None, timeout: float = 75.0) -> Tuple[int, Dict[str, Any]]:
+    client = _relay_mod().HubClient.for_this_machine()
+    if client is None:
+        return 503, {"ok": False, "error": "hub_unreachable", "detail": "找不到本机 Hub 端口 (~/.agy-hub/web.json) 或节点配置 (~/.agy-hub/node.json)"}
+    try:
+        status, res = client.request(method, path, body, timeout=timeout)
+    except Exception as e:
+        return 503, {"ok": False, "error": "hub_unreachable", "detail": str(e)}
+    return status, (res if isinstance(res, dict) else {"ok": False, "detail": str(res)})
+
+
+def _remote_sessions() -> List[Dict[str, Any]]:
+    """Communicable sessions on the OTHER machines of the Hub network, in list_communicable_sessions() shape."""
+    me = _my_node_id()
+    if me == _relay_mod().LOCAL_NODE_ID:
+        try:  # Hub machine without any registered node: nothing remote to list
+            if not json.loads((HUB_DATA_DIR / "nodes.json").read_text(encoding="utf-8")):
+                return []
+        except Exception:
+            return []
+    status, res = _hub_call("GET", "api/node/sessions", timeout=20)
+    if status != 200:
+        return []
+    out: List[Dict[str, Any]] = []
+    for s in res.get("sessions") or []:
+        cid = str(s.get("conv_id") or "")
+        node = cid.split(":", 1)[0] if ":" in cid else ""
+        if not node or node == me or s.get("archived"):
+            continue
+        out.append({
+            "conversation_id": cid,
+            "short_id": f"{node}:{str(s.get('short_id') or cid.split(':', 1)[1][:8])}",
+            "engine": s.get("engine") or "",
+            "title": s.get("title") or "",
+            "status": str(s.get("status") or "").upper(),
+            "mode": "remote",
+            "node": node,
+            "workspace": s.get("workspace") or "",
+        })
+    return out
+
+
 def cmd_list(argv: List[str]) -> None:
     p = argparse.ArgumentParser(prog="agy-hub list", description="List online communicable agy sessions.")
     p.add_argument("--json", action="store_true", dest="as_json", help="Output JSON array of communicable sessions")
@@ -3798,11 +3860,16 @@ def cmd_list(argv: List[str]) -> None:
     p.add_argument("--all", action="store_true", help="Include archived/empty conversations in human-readable mode")
     args = p.parse_args(argv)
 
+    remote = _remote_sessions()
     if args.as_json:
-        records = list_communicable_sessions(args.session)
+        records = list_communicable_sessions(args.session) + remote
         print(json.dumps(records, ensure_ascii=False, indent=2))
     else:
         print_list(cwd_only=(not args.all_workspaces), show_archived=args.all)
+        if remote:
+            print(f"\n其他节点 ({len(remote)}), 用 agy-hub send <节点:short_id> 发消息:")
+            for r in remote:
+                print(f"  {r['short_id']:<16} {engine_badge(r['engine']):<8} {r['status']:<8} {r['title']}")
 
 
 def _list_offline_sessions(session: str) -> List[Dict[str, Any]]:
@@ -3927,8 +3994,11 @@ def cmd_send(argv: List[str]) -> None:
         sys.stderr.write("error: empty message\n")
         sys.exit(2)
 
+    remote_node = _remote_node_of(args.target)
+    if not remote_node and args.target.startswith(_my_node_id() + ":"):
+        args.target = args.target.split(":", 1)[1]  # 'abox:xxxx' on the Hub (or 'mac:xxxx' on the Mac) is local
     sessions = list_communicable_sessions(args.session)
-    target, err, candidates = _resolve_send_target(args.target, sessions)
+    target, err, candidates = (None, None, []) if remote_node else _resolve_send_target(args.target, sessions)
 
     # Resolve sender info from AGY / Codex / Claude env vars, ancestor PID, TMUX_PANE, or --from
     sender_id = _detect_caller_conv_id()
@@ -3946,6 +4016,31 @@ def cmd_send(argv: List[str]) -> None:
         sender_title = sender_short or "external"
 
     now_iso = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+    if remote_node:
+        # Cross-machine: the Hub routes it to the owning node, which delivers with `agy-hub send --raw` there.
+        me = _my_node_id()
+        if args.raw:
+            final_remote = body
+        else:
+            sender_tag = f"{sender_title} ({me}:{sender_short})" if sender_short else f"{sender_title} @{me}"
+            reply_hint = f'\n（如需回复，请运行: agy-hub send {me}:{sender_short} "<回复内容>"）' if sender_short else ""
+            final_remote = f"【来自 {sender_tag}】\n{body}{reply_hint}"
+        if args.dry_run:
+            print(json.dumps({"ok": True, "dry_run": True, "to": args.target, "via": "hub", "preview": final_remote[:200]}, ensure_ascii=False))
+            return
+        status, res = _hub_call("POST", "api/node/xsend", {"to": args.target, "text": final_remote, "wake": args.wake, "from": sender_title})
+        _append_audit_log({
+            "timestamp": now_iso, "from_id": sender_id, "from_title": sender_title, "from_node": me,
+            "to_query": args.target, "to_node": remote_node, "ok": bool(res.get("ok")),
+            "error": "" if res.get("ok") else str(res.get("error") or status), "preview": sanitize_one_line(body)[:120],
+        })
+        out = json.dumps({**res, "to": args.target, "via": "hub"}, ensure_ascii=False)
+        if res.get("ok"):
+            print(out)
+            return
+        sys.stderr.write(out + "\n")
+        sys.exit(1)
 
     def fail(code: str, detail: str, extra: Optional[Dict[str, Any]] = None) -> None:
         audit = {
@@ -4519,10 +4614,22 @@ def cmd_new(argv: List[str]) -> None:
     p.add_argument("--cwd", default=None, help="Working directory (default: current directory)")
     p.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux base session (default: {TMUX_SESSION_DEFAULT})")
     p.add_argument("--wait", type=float, default=10.0, help="Seconds to wait for conversation_id binding (0 to return immediately)")
+    p.add_argument("--node", default="", help="Launch on another machine of the Hub network (e.g. mac, abox)")
     args = p.parse_args(argv)
 
     prompt = sys.stdin.read() if args.use_stdin else (args.prompt or "")
     prompt = prompt.strip()
+    if args.node and args.node != _my_node_id():
+        payload = {"node": args.node, "engine": args.engine, "model": args.model, "effort": args.effort,
+                   "title": args.title, "cwd": args.cwd, "prompt": prompt}  # cwd None -> that node's default
+        status, res = _hub_call("POST", "api/sessions/new", payload)
+        sess = res.get("session") if isinstance(res.get("session"), dict) else {}
+        out = {"ok": bool(res.get("ok")), "node": args.node, "conversation_id": sess.get("conv_id") or "",
+               "title": sess.get("title") or args.title or "", **({} if res.get("ok") else {"error": res.get("error"), "detail": res.get("detail")})}
+        (print if out["ok"] else lambda t: sys.stderr.write(t + "\n"))(json.dumps(out, ensure_ascii=False))
+        if not out["ok"]:
+            sys.exit(1)
+        return
     cwd = os.path.abspath(args.cwd) if args.cwd else os.getcwd()
     if not os.path.isdir(cwd):
         sys.stderr.write(json.dumps({"ok": False, "error": "invalid_cwd", "detail": f"Directory not found: {cwd}"}, ensure_ascii=False) + "\n")
@@ -4765,6 +4872,13 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] == "notify":
         cmd_notify(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "node":
+        _this_dir = pathlib.Path(__file__).resolve().parent
+        if str(_this_dir.parent) not in sys.path:
+            sys.path.insert(0, str(_this_dir.parent))
+        from agy_hub import node as _node
+        _node.cmd_node(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "update":
         cmd_update()

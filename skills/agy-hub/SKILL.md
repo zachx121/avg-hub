@@ -94,6 +94,15 @@ EOF
 ```
 完成处理后，用 `agy-hub send <short_id> --stdin` 把结论回传给发信方；若不需要继续往返，避免无意义的礼貌回信以防死循环。
 
+### 4.1 跨机器节点（Abox / Mac 等）
+
+Abox 上的 AGY Hub 是中心节点（节点名 `abox`），Mac 等机器以「节点」身份接入（在 WebApp 设置 -> 多端节点里生成安装命令）。跨机器时 ID 带节点前缀 `<节点>:<short_id>`：
+- `agy-hub list` 末尾会列出其他节点的对话（如 `mac:3f9a12c0`）；`--json` 中带 `node` 字段。
+- `agy-hub send mac:3f9a12c0 "..."`：经 Hub 转发到 Mac 本机投递；在 Mac 上给 Abox 对话发消息用 `abox:<short_id>`。不带前缀的 ID 只在本机查找。
+- `agy-hub new --node mac --engine claude --title "..." "<首条消息>"`：在 Mac 上拉起新对话（`--cwd` 省略时用该节点默认目录）。
+- 跨机器来信的回信提示已带前缀，**原样照抄**提示里的 `agy-hub send <节点>:<short_id>` 即可。
+- 节点离线时返回 `node_offline`；远程会话在 WebApp 中暂不支持实时终端和附件。
+
 ## 5. 跨引擎项目里程碑 (`agy-hub milestone`)
 
 用于长程/跨天项目对话的**两级项目总览**（AGY / Codex / CC 通用，跨 `/compact` 持久保留，展示在 WebApp 右侧 `Milestones` 栏；与各引擎原生的短期 `Task List` 完全独立、互不冲突）。

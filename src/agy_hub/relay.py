@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""
+agy-hub multi-node relay (stdlib only).
+
+Topology: the Abox web server is the Hub. Edge nodes (e.g. a Mac) run `agy-hub node connect`, which starts a
+private copy of the same web server on 127.0.0.1 and dials OUT to the Hub over HTTPS long-polling (the Abox
+gateway only accepts `Authorization: Bearer <ABOX_TOKEN>`, so no inbound port and no WebSocket is needed).
+
+    browser / CLI --> Hub /api/sessions/<node>:<conv_id>/...  --(poll queue)-->  node  --> its local web.py
+                                                                   <--(reply)--
+
+Requests are forwarded verbatim, so every per-session API (messages / send / keys / prompt-reply / tasks /
+new ...) works on a node exactly as on the Hub, with zero per-endpoint glue. Session ids are namespaced
+`<node_id>:<conv_id>`; ids without a colon stay local to the Hub (fully backwards compatible).
+"""
+from __future__ import annotations
+
+import hashlib
+import http.client
+import io
+import json
+import os
+import pathlib
+import re
+import secrets
+import ssl
+import subprocess
+import tarfile
+import threading
+import time
+import urllib.parse
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
+POLL_WAIT_S = 25.0          # Hub holds an idle poll this long before answering with no work (s)
+NODE_ONLINE_TTL_S = 60.0    # a node is online if it polled / posted within this window (s)
+CALL_TIMEOUT_S = 45.0       # max wait for a node to answer one forwarded request (s)
+LOCAL_NODE_ID = "abox"      # reserved id of the Hub itself
+NODE_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
+NS_ID_RE = re.compile(r"^([a-z][a-z0-9-]{0,23}):(.+)$")
+_ID_KEYS = ("conv_id", "spawned_by")
+
+_PKG_DIR = pathlib.Path(__file__).resolve().parent
+_BUNDLE_FILES = ("__init__.py", "hub.py", "web.py", "relay.py", "node.py", "statusline.py", "webpush.py", "web_ui.html")
+
+
+def split_ns_id(conv_id: str) -> Tuple[str, str]:
+    """'mac:abc' -> ('mac', 'abc'); 'abc' or 'abox:abc' -> ('', 'abc')."""
+    m = NS_ID_RE.match(conv_id or "")
+    if not m:
+        return "", conv_id
+    node, local = m.group(1), m.group(2)
+    return ("" if node == LOCAL_NODE_ID else node), local
+
+
+def prefix_ids(obj: Any, node_id: str) -> Any:
+    """Namespace every conv_id / spawned_by inside a node's JSON answer with `<node_id>:`."""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if k in _ID_KEYS and isinstance(v, str) and v and not NS_ID_RE.match(v):
+                out[k] = f"{node_id}:{v}"
+            else:
+                out[k] = prefix_ids(v, node_id)
+        return out
+    if isinstance(obj, list):
+        return [prefix_ids(x, node_id) for x in obj]
+    return obj
+
+
+def bundle_version() -> str:
+    h = hashlib.sha1()
+    for name in _BUNDLE_FILES:
+        p = _PKG_DIR / name
+        if p.is_file():
+            h.update(name.encode())
+            h.update(p.read_bytes())
+    return h.hexdigest()[:12]
+
+
+def build_bundle() -> bytes:
+    """tar.gz of the python package (no vendor assets: a node never serves the UI to a browser)."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name in _BUNDLE_FILES:
+            p = _PKG_DIR / name
+            if p.is_file():
+                tar.add(str(p), arcname=f"agy_hub/{name}")
+    return buf.getvalue()
+
+
+class _Node:
+    def __init__(self, node_id: str):
+        self.node_id = node_id
+        self.info: Dict[str, Any] = {}
+        self.sessions: List[Dict[str, Any]] = []
+        self.sessions_ts = 0.0
+        self.last_seen = 0.0
+        self.queue: List[Dict[str, Any]] = []
+        self.cond = threading.Condition()
+        self.need_resync = True
+
+
+class NodeRelay:
+    """Hub side: node registry (tokens persisted in nodes.json) + long-poll request queue + reply rendezvous."""
+
+    def __init__(self, data_dir: pathlib.Path):
+        self._file = data_dir / "nodes.json"
+        self._lock = threading.Lock()
+        self._nodes: Dict[str, _Node] = {}
+        self._pending: Dict[str, Dict[str, Any]] = {}  # rid -> {"event", "status", "body"}
+
+    # ---- registry (persisted) ----
+    def _load(self) -> Dict[str, Any]:
+        try:
+            data = json.loads(self._file.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save(self, data: Dict[str, Any]) -> None:
+        self._file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(self._file)
+
+    def add(self, node_id: str, label: str = "") -> str:
+        """Create (or rotate) a node and return its fresh plaintext token; only the sha256 is stored."""
+        if not NODE_ID_RE.match(node_id) or node_id == LOCAL_NODE_ID:
+            raise ValueError("node_id must match [a-z][a-z0-9-]{0,23} and not be 'abox'")
+        token = secrets.token_urlsafe(24)
+        with self._lock:
+            data = self._load()
+            data[node_id] = {
+                "label": label or node_id,
+                "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                "created_at": time.time(),
+            }
+            self._save(data)
+        return token
+
+    def remove(self, node_id: str) -> bool:
+        with self._lock:
+            data = self._load()
+            existed = data.pop(node_id, None) is not None
+            self._save(data)
+            self._nodes.pop(node_id, None)
+        return existed
+
+    def auth(self, node_id: str, token: str) -> bool:
+        rec = self._load().get(node_id)
+        if not isinstance(rec, dict) or not token:
+            return False
+        return secrets.compare_digest(rec.get("token_sha256", ""), hashlib.sha256(token.encode()).hexdigest())
+
+    def _node(self, node_id: str) -> _Node:
+        with self._lock:
+            n = self._nodes.get(node_id)
+            if n is None:
+                n = self._nodes[node_id] = _Node(node_id)
+            return n
+
+    # ---- node-facing ----
+    def register(self, node_id: str, info: Dict[str, Any]) -> None:
+        n = self._node(node_id)
+        n.info = info
+        n.last_seen = time.time()
+
+    def snapshot(self, node_id: str, sessions: List[Dict[str, Any]]) -> None:
+        n = self._node(node_id)
+        n.sessions = sessions
+        n.sessions_ts = n.last_seen = time.time()
+        n.need_resync = False
+
+    def poll(self, node_id: str, wait: float = POLL_WAIT_S) -> Tuple[List[Dict[str, Any]], bool]:
+        n = self._node(node_id)
+        n.last_seen = time.time()
+        deadline = time.time() + max(0.0, min(wait, 50.0))
+        with n.cond:
+            while not n.queue and time.time() < deadline:
+                n.cond.wait(timeout=max(0.05, deadline - time.time()))
+            items, n.queue = n.queue, []
+        n.last_seen = time.time()
+        return items, (n.need_resync or not n.info)
+
+    def reply(self, node_id: str, rid: str, status: int, body: Any) -> None:
+        self._node(node_id).last_seen = time.time()
+        with self._lock:
+            slot = self._pending.get(rid)
+        if slot and slot.get("node") == node_id:
+            slot["status"], slot["body"] = int(status or 502), body
+            slot["event"].set()
+
+    # ---- hub-facing ----
+    def is_online(self, node_id: str) -> bool:
+        n = self._nodes.get(node_id)
+        return bool(n and time.time() - n.last_seen < NODE_ONLINE_TTL_S)
+
+    def call(self, node_id: str, method: str, path: str, body: Any = None, timeout: float = CALL_TIMEOUT_S) -> Tuple[int, Any]:
+        """Forward one HTTP request to a node and wait for its answer (status, parsed JSON)."""
+        if not self.is_online(node_id):
+            return 503, {"ok": False, "error": "node_offline", "detail": f"节点 {node_id} 当前不在线"}
+        rid = uuid.uuid4().hex
+        slot = {"event": threading.Event(), "node": node_id, "status": 504, "body": None}
+        with self._lock:
+            self._pending[rid] = slot
+        n = self._node(node_id)
+        with n.cond:
+            n.queue.append({"rid": rid, "method": method, "path": path, "body": body})
+            n.cond.notify_all()
+        try:
+            if not slot["event"].wait(timeout):
+                return 504, {"ok": False, "error": "node_timeout", "detail": f"节点 {node_id} 未在 {int(timeout)}s 内响应"}
+            return slot["status"], slot["body"]
+        finally:
+            with self._lock:
+                self._pending.pop(rid, None)
+
+    def list_nodes(self) -> List[Dict[str, Any]]:
+        out = []
+        for node_id, rec in sorted(self._load().items()):
+            n = self._nodes.get(node_id)
+            info = n.info if n else {}
+            out.append({
+                "node_id": node_id,
+                "label": rec.get("label") or node_id,
+                "online": self.is_online(node_id),
+                "last_seen": n.last_seen if n else 0.0,
+                "session_count": len(n.sessions) if n else 0,
+                **{k: info.get(k) for k in ("hostname", "os", "version", "engines", "default_cwd", "tmux") if k in info},
+            })
+        return out
+
+    def merged_sessions(self) -> List[Dict[str, Any]]:
+        """Sessions of every online node, namespaced and tagged for the UI."""
+        reg = self._load()
+        out: List[Dict[str, Any]] = []
+        for node_id, n in list(self._nodes.items()):
+            if node_id not in reg or not self.is_online(node_id):
+                continue
+            label = (reg[node_id] or {}).get("label") or node_id
+            for s in n.sessions:
+                item = prefix_ids(s, node_id)
+                item["node"] = node_id
+                item["node_label"] = label
+                out.append(item)
+        return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Client side: used by the edge node daemon and by the `agy-hub` CLI to reach the Hub.
+# ---------------------------------------------------------------------------------------------------------------
+
+def node_config_path() -> pathlib.Path:
+    base = pathlib.Path(os.environ.get("AGY_HUB_DATA_DIR", str(pathlib.Path.home() / ".agy-hub")))
+    return base / "node.json"
+
+
+def load_node_config() -> Dict[str, Any]:
+    """{hub_url, node_id, node_token, abox_token} when this machine is an edge node, else {}."""
+    try:
+        cfg = json.loads(node_config_path().read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(cfg, dict) or not cfg.get("hub_url") or not cfg.get("node_id"):
+        return {}
+    if os.environ.get("ABOX_TOKEN"):
+        cfg["abox_token"] = os.environ["ABOX_TOKEN"]
+    return cfg
+
+
+def _local_hub_port() -> Optional[int]:
+    """Port of the Hub web server on this machine (written by web.py at start; wsh as fallback)."""
+    base = pathlib.Path(os.environ.get("AGY_HUB_DATA_DIR", str(pathlib.Path.home() / ".agy-hub")))
+    try:
+        rec = json.loads((base / "web.json").read_text(encoding="utf-8"))
+        port = int(rec.get("port") or 0)
+        if port:
+            return port
+    except Exception:
+        pass
+    try:
+        out = subprocess.check_output(["wsh", "port", "agy-hub"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        return int(out.strip())
+    except Exception:
+        return None
+
+
+class HubClient:
+    """Tiny JSON-over-HTTP(S) client. As an edge node it talks to the remote Hub through the Abox gateway;
+    on the Hub machine itself it talks to the local web server."""
+
+    def __init__(self, base_url: str, headers: Optional[Dict[str, str]] = None):
+        self.base = urllib.parse.urlsplit(base_url.rstrip("/") + "/")
+        self.headers = headers or {}
+        self._ctx = ssl.create_default_context() if self.base.scheme == "https" else None
+
+    @classmethod
+    def for_this_machine(cls) -> Optional["HubClient"]:
+        cfg = load_node_config()
+        if cfg:
+            return cls.for_node(cfg)
+        port = _local_hub_port()
+        return cls(f"http://127.0.0.1:{port}/") if port else None
+
+    @classmethod
+    def for_node(cls, cfg: Dict[str, Any]) -> "HubClient":
+        headers = {"X-Hub-Node-Id": cfg["node_id"], "X-Hub-Node-Token": cfg.get("node_token", "")}
+        if cfg.get("abox_token"):
+            headers["Authorization"] = "Bearer " + cfg["abox_token"]
+        return cls(cfg["hub_url"], headers)
+
+    def request(self, method: str, path: str, body: Any = None, timeout: float = 30.0) -> Tuple[int, Any]:
+        conn_cls = http.client.HTTPSConnection if self.base.scheme == "https" else http.client.HTTPConnection
+        kwargs: Dict[str, Any] = {"timeout": timeout}
+        if self._ctx is not None:
+            kwargs["context"] = self._ctx
+        conn = conn_cls(self.base.netloc, **kwargs)
+        try:
+            data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+            hdrs = dict(self.headers)
+            if data is not None:
+                hdrs["Content-Type"] = "application/json"
+            conn.request(method, self.base.path + path.lstrip("/"), body=data, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read()
+            try:
+                parsed = json.loads(raw.decode("utf-8")) if raw else {}
+            except Exception:
+                parsed = {"ok": False, "error": f"http_{resp.status}", "detail": raw[:300].decode("utf-8", "replace")}
+            return resp.status, parsed
+        finally:
+            conn.close()

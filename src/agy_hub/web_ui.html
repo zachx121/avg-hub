@@ -478,6 +478,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .badge.cdx { background: var(--b-cdx-bg); color: var(--b-cdx-fg); }
 .badge.cc { background: var(--b-cc-bg); color: var(--b-cc-fg); }
 .badge.bot { background: var(--b-bot-bg); color: var(--b-bot-fg); }
+.badge.node { background: transparent; color: var(--ink2); box-shadow: inset 0 0 0 1px var(--line2); }
+.node-bar { padding: 0 12px 8px; flex-shrink: 0; }
+#nodeBar[hidden], #newNodeField[hidden], #nodeCmdRow[hidden] { display: none !important; }
+.node-bar .seg { flex-wrap: wrap; }
+.node-bar .seg button .nd { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; background: var(--ink3); vertical-align: 1px; }
+.node-bar .seg button .nd.on { background: var(--ok); }
+.node-cmd { width: 100%; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--surface); color: var(--ink); resize: vertical; min-height: 92px; }
 .si-sub {
   flex: 1 1 auto; min-width: 0;
   font-size: 11.5px; color: var(--ink3);
@@ -2445,6 +2452,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </div>
     </div>
 
+    <div class="node-bar" id="nodeBar" hidden><div class="seg" id="nodeSeg"></div></div>
+
     <div class="sess-list" id="sessList">
       <div class="sk-sess-list" aria-hidden="true">
         <div class="sk-sess-row"><div class="skel-bar sk-line tall" style="width:72%"></div><div class="skel-bar sk-line" style="width:42%;height:10px"></div></div>
@@ -2729,6 +2738,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </button>
     </div>
 
+    <div class="field" id="newNodeField" hidden>
+      <label>运行节点</label>
+      <div class="seg" id="newNodeSeg" style="width:fit-content;flex-wrap:wrap"></div>
+    </div>
+
     <div class="field">
       <label>引擎与额度来源</label>
       <div class="seg" id="newEngineSeg" style="width:fit-content;flex-wrap:wrap">
@@ -2849,6 +2863,23 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </div>
     </div>
 
+    <div class="push-sec-hd"><span>多端节点 (Mac 等本机 Agent 接入)</span></div>
+    <div class="push-card">
+      <div id="nodeList"></div>
+      <div class="push-row" style="padding:9px 13px;background:var(--rail);flex-wrap:wrap">
+        <div class="push-row-sub" style="margin:0;flex:1 1 160px">添加节点后, 在那台机器的终端运行生成的安装命令</div>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          <input id="nodeIdInput" type="text" value="mac" placeholder="节点 ID" style="width:84px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);font-size:12px">
+          <button class="btn-primary" id="nodeAddBtn" style="height:28px;padding:0 12px;font-size:12px">生成安装命令</button>
+        </div>
+      </div>
+      <div class="push-row" id="nodeCmdRow" hidden style="flex-direction:column;align-items:stretch;gap:8px">
+        <div class="push-row-sub" style="margin:0">在 Mac 终端执行 (先把 ABOX_TOKEN 换成你的 Abox API token; 命令含节点密钥, 请勿外传; 重新生成会使旧密钥失效):</div>
+        <textarea class="node-cmd" id="nodeCmdText" readonly></textarea>
+        <div style="display:flex;justify-content:flex-end"><button class="btn-ghost" id="nodeCmdCopyBtn" style="height:28px;padding:0 11px;font-size:12px">复制命令</button></div>
+      </div>
+    </div>
+
     <div class="push-sec-hd"><span>推送通知 · 本机设备</span><span id="pushDeviceBadge" style="font-weight:500"></span></div>
     <div class="push-card">
       <label class="push-row clickable" id="pushToggleWrap">
@@ -2960,6 +2991,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     selectedId: null,
     mode: 'chat',
     engineFilter: 'all',
+    nodeFilter: (() => { try { return localStorage.getItem('agyhub.nodeFilter') || 'all'; } catch { return 'all'; } })(),
+    newNode: 'abox',
     allWorkspaces: localStorage.getItem('agyhub.allWs') !== '0',
     messengerOpen: false,
     pinnedOpen: true,
@@ -3507,6 +3540,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const list = state.sessions.filter(s => {
       if (archivingIds.has(s.conv_id)) return false;
       if (state.engineFilter !== 'all' && s.engine !== state.engineFilter) return false;
+      if (state.nodeFilter !== 'all' && (s.node || 'abox') !== state.nodeFilter) return false;
       if (!q && s.spawned_by && !s.pinned && !s.is_resident) return false;
       if (q && !(s.title.toLowerCase().includes(q) || s.short_id.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q))) return false;
       return true;
@@ -3570,7 +3604,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const statusBadgeHtml = renderSessionStatusDot(s);
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
-          : (s.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>'));
+          : (s.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>'))
+        + (s.node ? `<span class="badge node" title="运行在节点 ${esc(s.node_label || s.node)}">${esc(String(s.node).toUpperCase())}</span>` : '');
       const ctxPct = (s.conv_id === state.selectedId && state.currentCtx && typeof state.currentCtx.used_pct === 'number')
         ? state.currentCtx.used_pct
         : (typeof s.context_pct === 'number' ? s.context_pct : null);
@@ -3637,17 +3672,107 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     $('#sessList').innerHTML = html || `<div style="padding:24px 12px;text-align:center;font-size:12.5px;color:var(--ink3)">没有匹配的对话</div>`;
   }
 
+  // --- Multi-node (edge machines such as a Mac relayed through this Hub) ---
+  const REMOTE_ID_RE = /^[a-z][a-z0-9-]{0,23}:/;
+  const isRemoteId = id => REMOTE_ID_RE.test(id || '');
+  function knownNodes() {
+    const reg = (state.meta && Array.isArray(state.meta.nodes)) ? state.meta.nodes : [];
+    const online = new Set(state.sessions.filter(s => s.node).map(s => s.node));
+    return reg.map(n => ({ ...n, online: n.online || online.has(n.node_id) }));
+  }
+  function renderNodeBar() {
+    const nodes = knownNodes();
+    const bar = $('#nodeBar');
+    bar.hidden = !nodes.length;
+    if (!nodes.length) return;
+    if (state.nodeFilter !== 'all' && state.nodeFilter !== 'abox' && !nodes.some(n => n.node_id === state.nodeFilter)) state.nodeFilter = 'all';
+    const opts = [{ id: 'all', label: '全部' }, { id: 'abox', label: 'Abox', online: true }]
+      .concat(nodes.map(n => ({ id: n.node_id, label: n.label || n.node_id, online: n.online })));
+    $('#nodeSeg').innerHTML = opts.map(o => `<button data-node="${esc(o.id)}" class="${state.nodeFilter === o.id ? 'on' : ''}">${o.id === 'all' ? '' : `<span class="nd${o.online ? ' on' : ''}"></span>`}${esc(o.label)}</button>`).join('');
+    $$('#nodeSeg button').forEach(b => b.onclick = () => {
+      state.nodeFilter = b.dataset.node;
+      try { localStorage.setItem('agyhub.nodeFilter', state.nodeFilter); } catch {}
+      renderNodeBar();
+      renderSessions();
+    });
+  }
+  async function refreshNodes() {
+    try {
+      const d = await api('api/nodes');
+      if (state.meta) state.meta.nodes = d.nodes || [];
+    } catch {}
+    renderNodeBar();
+    return knownNodes();
+  }
+
+  function renderNewNodeSeg(nodes) {
+    const field = $('#newNodeField');
+    field.hidden = !nodes.length;
+    if (!nodes.length) { state.newNode = 'abox'; return; }
+    if (state.newNode !== 'abox' && !nodes.some(n => n.node_id === state.newNode && n.online)) state.newNode = 'abox';
+    const opts = [{ id: 'abox', label: 'Abox', online: true, cwd: state.meta?.default_cwd }]
+      .concat(nodes.map(n => ({ id: n.node_id, label: n.label || n.node_id, online: n.online, cwd: n.default_cwd })));
+    $('#newNodeSeg').innerHTML = opts.map(o => `<button data-node="${esc(o.id)}" class="${state.newNode === o.id ? 'on' : ''}" ${o.online ? '' : 'disabled title="节点离线"'} style="height:30px;padding:0 12px;font-size:12.5px${o.online ? '' : ';opacity:.45'}">${esc(o.label)}${o.online ? '' : ' (离线)'}</button>`).join('');
+    $$('#newNodeSeg button').forEach(b => b.onclick = () => {
+      const o = opts.find(x => x.id === b.dataset.node);
+      if (!o || !o.online) return;
+      state.newNode = o.id;
+      if (o.cwd) $('#newCwd').value = o.cwd;
+      $$('#newNodeSeg button').forEach(x => x.classList.toggle('on', x === b));
+    });
+  }
+
+  function renderNodeList() {
+    const nodes = knownNodes();
+    $('#nodeList').innerHTML = nodes.map(n => `
+      <div class="push-row">
+        <div class="push-row-info">
+          <div class="push-row-title"><span class="badge node" style="margin-right:6px">${esc(n.node_id.toUpperCase())}</span>${esc(n.label || n.node_id)}</div>
+          <div class="push-row-sub ${n.online ? 'ok' : ''}">${n.online ? `在线 · ${esc(n.hostname || '')} · ${n.session_count || 0} 个对话 · 引擎 ${esc((n.engines || []).join('/') || '-')}${n.tmux === false ? ' · 无 tmux (仅 CC 可用)' : ''}` : (n.last_seen ? `离线 · 最后在线 ${esc(relTime(n.last_seen))}` : '未连接 · 等待在该机器运行安装命令')}</div>
+        </div>
+        <button class="btn-ghost" data-node-rm="${esc(n.node_id)}" style="height:28px;padding:0 11px;font-size:12px;flex-shrink:0">移除</button>
+      </div>`).join('');
+    $$('#nodeList [data-node-rm]').forEach(b => b.onclick = async () => {
+      if (!confirm(`移除节点 ${b.dataset.nodeRm}? 其密钥立即失效, 该机器需重新安装才能接入`)) return;
+      await api('api/nodes/remove', { method: 'POST', body: JSON.stringify({ node_id: b.dataset.nodeRm }) }).catch(e => toast(String(e.message || e), true));
+      await refreshNodes();
+      renderNodeList();
+    });
+  }
+  $('#nodeAddBtn').onclick = async () => {
+    const nodeId = $('#nodeIdInput').value.trim().toLowerCase();
+    try {
+      const d = await api('api/nodes/add', { method: 'POST', body: JSON.stringify({ node_id: nodeId, label: nodeId === 'mac' ? 'Mac' : nodeId }) });
+      const hub = new URL('./', location.href).href.replace(/\/$/, '');
+      $('#nodeCmdText').value = [
+        `export ABOX_TOKEN='<你的 ABOX_TOKEN>'   # 已 export 过可跳过`,
+        `curl -fsSL -H "Authorization: Bearer $ABOX_TOKEN" "${hub}/api/node/install.sh" | HUB_URL="${hub}" NODE_ID="${d.node_id}" NODE_TOKEN="${d.node_token}" bash`,
+      ].join('\n');
+      $('#nodeCmdRow').hidden = false;
+      await refreshNodes();
+      renderNodeList();
+    } catch (e) {
+      toast('生成失败: ' + (e.message || e), true);
+    }
+  };
+  $('#nodeCmdCopyBtn').onclick = async () => {
+    try { await navigator.clipboard.writeText($('#nodeCmdText').value); toast('已复制安装命令'); }
+    catch { $('#nodeCmdText').select(); }
+  };
+
   async function loadSessions() {
     try {
       const data = await api(`api/sessions?all_workspaces=${state.allWorkspaces ? 1 : 0}`);
       state.sessions = data.sessions || [];
+      renderNodeBar();
       if (Array.isArray(data.pin_order) && !pinDragActive) {
         state.pinOrder = data.pin_order;
       }
       // If user is viewing a pending-@XX session that just bound to a real conv_id, migrate seamlessly
-      if (state.selectedId && state.selectedId.startsWith('pending-')) {
-        const winId = state.selectedId.slice('pending-'.length);
-        const bound = state.sessions.find(s => !s.conv_id.startsWith('pending-') && s.tmux_window_id === winId);
+      const pendM = (state.selectedId || '').match(/^((?:[a-z][a-z0-9-]{0,23}:)?)pending-(.+)$/);
+      if (pendM) {
+        const winId = pendM[2];
+        const bound = state.sessions.find(s => s.conv_id.startsWith(pendM[1]) && !s.conv_id.slice(pendM[1].length).startsWith('pending-') && s.tmux_window_id === winId && (s.node || '') === (pendM[1] ? pendM[1].slice(0, -1) : ''));
         if (bound) {
           if (state.pendingSends[state.selectedId]) {
             state.pendingSends[bound.conv_id] = (state.pendingSends[bound.conv_id] || []).concat(state.pendingSends[state.selectedId]);
@@ -7095,6 +7220,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   }
 
   async function connectTerminal(convId) {
+    if (isRemoteId(convId)) {
+      setTermVeil(true, '远程节点会话暂不支持实时终端, 请在聊天视图中查看与发送');
+      return;
+    }
     if (!window.Terminal || !window.FitAddon || !window.WebLinksAddon) {
       setTermVeil(true, '正在加载终端组件…');
       try {
@@ -8639,6 +8768,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
     renderModelCards();
     if (state.meta?.default_cwd && !$('#newCwd').value) $('#newCwd').value = state.meta.default_cwd;
+    renderNewNodeSeg(knownNodes());
+    refreshNodes().then(renderNewNodeSeg);
     $('#newModal').classList.add('open');
     if (!TOUCH.matches) setTimeout(() => $('#newPrompt').focus(), 40);
   }
@@ -8697,7 +8828,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     // Launch asynchronously in the background; smoothly promote tempId -> realId without interrupting typing
     api('api/sessions/new', {
       method: 'POST',
-      body: JSON.stringify({ engine, model, effort, title, cwd, prompt }),
+      body: JSON.stringify({ engine, model, effort, title, cwd, prompt, node: state.newNode }),
     }).then(async res => {
       let realId = res?.session?.conv_id || '';
       if (res?.session && realId) {
@@ -9162,6 +9293,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       settingsBtn.onclick = async () => {
         if (modal) modal.classList.add('open');
         renderPwaInstall();
+        renderNodeList();
+        refreshNodes().then(renderNodeList);
         await refreshPushStatus();
       };
     }

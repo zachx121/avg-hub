@@ -47,12 +47,43 @@ if str(_THIS_DIR.parent) not in sys.path:
 from agy_hub import hub as _hub  # noqa: E402
 from agy_hub import statusline as _statusline  # noqa: E402
 from agy_hub import webpush as _webpush  # noqa: E402
+from agy_hub import relay as _relay  # noqa: E402
 
 _WEBPUSH_STORE = _webpush.WebPushStore(_hub.HUB_DATA_DIR / "webpush.json")
 _PUSH_VISIBILITY_LOCK = threading.Lock()
 _PUSH_CLIENT_VISIBLE: Dict[str, Any] = {"ts": 0.0, "visible": False, "conv_id": ""}
 _PUSH_COOLDOWN_LOCK = threading.Lock()
 _PUSH_LAST_SENT: Dict[str, float] = {}
+
+_RELAY = _relay.NodeRelay(_hub.HUB_DATA_DIR)
+# Set by `agy-hub node connect`: this process is an edge node's private web server, not the Hub.
+_NODE_MODE: Dict[str, Any] = {"enabled": False, "node_id": ""}
+
+
+def _deliver_local_message(target: str, text: str, wake: bool, sender: str) -> Tuple[int, Dict[str, Any]]:
+    """Deliver an already-formatted message to a conversation on THIS machine via `agy-hub send --raw`."""
+    cmd = [sys.executable, str(_THIS_DIR / "hub.py"), "send", target, "--raw", "--stdin", "--allow-self"]
+    if wake:
+        cmd.append("--wake")
+    if sender:
+        cmd += ["--from", sender]
+    try:
+        r = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=60)
+    except Exception as e:
+        return 500, {"ok": False, "error": "deliver_error", "detail": str(e)}
+    out = (r.stdout or "").strip() or (r.stderr or "").strip()
+    try:
+        res = json.loads(out) if out else {}
+    except Exception:
+        try:
+            res = json.loads(out.splitlines()[-1])
+        except Exception:
+            res = {"detail": out[-400:]}
+    if not isinstance(res, dict):
+        res = {"detail": str(res)}
+    res.setdefault("ok", r.returncode == 0)
+    return (200 if r.returncode == 0 else 400), res
+
 
 _PWA_MANIFEST = {
     "id": "./",
@@ -4769,6 +4800,10 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         self._send_bytes(raw, content_type, cache_control=cache_control, etag=etag, gz_body=gz)
 
     def _read_json_body(self, max_bytes: int = 2 * 1024 * 1024) -> Dict[str, Any]:
+        pre = getattr(self, "_prefetched_body", None)
+        if pre is not None:
+            self._prefetched_body = None
+            return pre
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -4781,6 +4816,127 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             return parsed if isinstance(parsed, dict) else {}
         except Exception:
             return {}
+
+    def _handle_node_routes(self, method: str, parsed: urllib.parse.SplitResult) -> bool:
+        """Multi-node relay endpoints and transparent forwarding of `<node>:<conv_id>` requests. True if handled."""
+        path = parsed.path
+        if not (path.startswith("/api/node") or path.startswith("/api/sessions")):
+            return False
+
+        # --- edge node <-> Hub channel (authenticated by per-node token on top of the gateway) ---
+        if path in ("/api/node/register", "/api/node/poll", "/api/node/reply", "/api/node/snapshot"):
+            node_id = (self.headers.get("X-Hub-Node-Id") or "").strip()
+            if not _RELAY.auth(node_id, (self.headers.get("X-Hub-Node-Token") or "").strip()):
+                self._send_json({"ok": False, "error": "node_unauthorized"}, status=403)
+                return True
+            if path == "/api/node/poll":
+                qs = urllib.parse.parse_qs(parsed.query)
+                wait = float((qs.get("wait") or [str(_relay.POLL_WAIT_S)])[0] or _relay.POLL_WAIT_S)
+                items, resync = _RELAY.poll(node_id, wait)
+                self._send_json({"ok": True, "requests": items, "resync": resync})
+                return True
+            body = self._read_json_body(max_bytes=64 * 1024 * 1024)
+            if path == "/api/node/register":
+                info = body.get("info") if isinstance(body.get("info"), dict) else {}
+                _RELAY.register(node_id, info)
+                self._send_json({"ok": True, "hub_version": _relay.bundle_version()})
+            elif path == "/api/node/snapshot":
+                sessions = body.get("sessions") if isinstance(body.get("sessions"), list) else []
+                _RELAY.snapshot(node_id, sessions)
+                self._send_json({"ok": True})
+            else:
+                _RELAY.reply(node_id, str(body.get("rid") or ""), int(body.get("status") or 502), body.get("body"))
+                self._send_json({"ok": True})
+            return True
+
+        # --- node bootstrap assets (fetched by the Mac install script through the gateway) ---
+        if method == "GET" and path == "/api/node/bundle.tar.gz":
+            self._send_bytes(_relay.build_bundle(), "application/gzip")
+            return True
+        if method == "GET" and path == "/api/node/version":
+            self._send_json({"ok": True, "version": _relay.bundle_version()})
+            return True
+        if method == "GET" and path == "/api/node/install.sh":
+            script = (_THIS_DIR / "node_install.sh").read_text(encoding="utf-8")
+            self._send_bytes(script.encode("utf-8"), "text/x-shellscript; charset=utf-8")
+            return True
+
+        # --- node management (browser / CLI on the Hub) ---
+        if method == "GET" and path == "/api/nodes":
+            self._send_json({"ok": True, "nodes": _RELAY.list_nodes(), "local_node": _NODE_MODE["node_id"] or _relay.LOCAL_NODE_ID})
+            return True
+        if method == "POST" and path in ("/api/nodes/add", "/api/nodes/remove"):
+            body = self._read_json_body()
+            node_id = str(body.get("node_id") or "").strip().lower()
+            if path.endswith("/remove"):
+                self._send_json({"ok": _RELAY.remove(node_id), "nodes": _RELAY.list_nodes()})
+                return True
+            try:
+                token = _RELAY.add(node_id, str(body.get("label") or "").strip())
+            except ValueError as e:
+                self._send_json({"ok": False, "error": "invalid_node_id", "detail": str(e)}, status=400)
+                return True
+            self._send_json({"ok": True, "node_id": node_id, "node_token": token, "nodes": _RELAY.list_nodes()})
+            return True
+
+        # --- cross-node messaging: deliver on this machine / route to the right machine ---
+        if method == "POST" and path == "/api/node/deliver":
+            body = self._read_json_body()
+            status, res = _deliver_local_message(
+                str(body.get("target") or ""), str(body.get("text") or ""), bool(body.get("wake")), str(body.get("from") or "")
+            )
+            self._send_json(res, status=status)
+            return True
+        if method == "POST" and path == "/api/node/xsend":
+            body = self._read_json_body()
+            node_id, local_target = _relay.split_ns_id(str(body.get("to") or ""))
+            fwd = {"target": local_target, "text": body.get("text") or "", "wake": bool(body.get("wake")), "from": body.get("from") or ""}
+            if node_id:
+                status, res = _RELAY.call(node_id, "POST", "/api/node/deliver", fwd, timeout=70)
+            else:
+                status, res = _deliver_local_message(fwd["target"], fwd["text"], fwd["wake"], fwd["from"])
+            self._send_json(res if isinstance(res, dict) else {"ok": False, "detail": str(res)}, status=status)
+            return True
+        if method == "GET" and path == "/api/node/sessions":
+            server: AgyHubWebServer = self.server  # type: ignore[assignment]
+            local = [] if _NODE_MODE["enabled"] else [
+                {"conv_id": f"{_relay.LOCAL_NODE_ID}:{r['conversation_id']}", "short_id": r.get("short_id"), "engine": r.get("engine"),
+                 "title": r.get("title"), "status": r.get("status"), "workspace": r.get("workspace")}
+                for r in _hub.list_communicable_sessions(server.tmux_session)
+            ]
+            self._send_json({"ok": True, "sessions": local + _RELAY.merged_sessions(), "nodes": _RELAY.list_nodes()})
+            return True
+
+        # --- transparent forwarding of per-session APIs to the owning node ---
+        m = re.fullmatch(r"/api/sessions/([^/]+)(/.*)?", path)
+        target_node, local_path = "", ""
+        if m:
+            node_id, local_id = _relay.split_ns_id(urllib.parse.unquote(m.group(1)))
+            if node_id:
+                target_node = node_id
+                local_path = "/api/sessions/" + urllib.parse.quote(local_id, safe="") + (m.group(2) or "")
+        body: Any = None
+        if method == "POST" and path == "/api/sessions/new":
+            body = self._read_json_body()
+            node_id = str(body.pop("node", "") or "").strip()
+            if node_id and node_id != _relay.LOCAL_NODE_ID:
+                target_node, local_path = node_id, path
+            else:
+                self._prefetched_body = body  # local launch continues in do_POST
+                return False
+        if not target_node:
+            return False
+        if method == "POST" and body is None:
+            body = self._read_json_body(max_bytes=64 * 1024 * 1024)
+        if parsed.query:
+            local_path += "?" + parsed.query
+        status, res = _RELAY.call(target_node, method, local_path, body)
+        if isinstance(res, dict):
+            res = _relay.prefix_ids(res, target_node)
+            if isinstance(res.get("session"), dict):
+                res["session"]["node"] = target_node
+        self._send_json(res if res is not None else {"ok": False, "error": "empty_reply"}, status=status)
+        return True
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
@@ -4798,6 +4954,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "missing_ws_key"}, status=400)
                 return
             conv_id = (qs.get("id") or [""])[0].strip()
+            if _relay.split_ns_id(conv_id)[0]:
+                self._send_json({"ok": False, "error": "remote_term_unsupported", "detail": "远程节点会话暂不支持实时终端"}, status=501)
+                return
             cols = int((qs.get("cols") or ["120"])[0] or 120)
             rows = int((qs.get("rows") or ["36"])[0] or 36)
 
@@ -4811,6 +4970,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             self.connection.sendall(resp)
             self.close_connection = True
             _bridge_ws_pty(self.connection, conv_id, server.tmux_session, cols, rows)
+            return
+
+        if self._handle_node_routes("GET", parsed):
             return
 
         # Uploaded preview assets (only within UPLOAD_ROOT_DIR)
@@ -4962,6 +5124,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "default_cwd": server.default_cwd,
                 "tmux_session": server.tmux_session,
                 "hostname": socket.gethostname(),
+                "nodes": _RELAY.list_nodes(),
                 "quick_actions": _load_quick_actions(),
                 "models": {
                     "agy": [
@@ -5034,6 +5197,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                                 continue
                         items.append(cs)
                     _SESSIONS_RESP_CACHE[cache_k] = (time.time(), items)
+            items = items + _RELAY.merged_sessions()
             self._send_json({"ok": True, "sessions": items, "pin_order": _load_pin_order(), "count": len(items), "now": time.time()})
             return
 
@@ -5154,6 +5318,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         server: AgyHubWebServer = self.server  # type: ignore[assignment]
+
+        if self._handle_node_routes("POST", parsed):
+            return
 
         if path == "/api/push/subscribe":
             body = self._read_json_body()
@@ -5981,12 +6148,27 @@ def run_web_server(
     httpd = AgyHubWebServer((host, port), tmux_session=tmux_session, default_cwd=default_cwd)
     sys.stderr.write(f"[agy-hub web] Listening on http://{host}:{port} (session={tmux_session}, cwd={default_cwd})\n")
     sys.stderr.flush()
+    try:  # lets the local `agy-hub` CLI reach this Hub for cross-node list / send / new
+        _hub.HUB_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        (_hub.HUB_DATA_DIR / "web.json").write_text(json.dumps({"port": httpd.server_address[1], "pid": os.getpid()}), encoding="utf-8")
+    except OSError:
+        pass
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         httpd.server_close()
+
+
+def start_node_web_server(node_id: str, tmux_session: str, cwd: str) -> int:
+    """Edge-node mode: serve the same API on an ephemeral 127.0.0.1 port in a background thread; returns the port."""
+    _NODE_MODE.update(enabled=True, node_id=node_id)
+    default_cwd = os.path.abspath(cwd)
+    threading.Thread(target=_queue_dispatcher_loop, args=(tmux_session,), daemon=True).start()
+    httpd = AgyHubWebServer(("127.0.0.1", 0), tmux_session=tmux_session, default_cwd=default_cwd)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return int(httpd.server_address[1])
 
 
 def main(argv: Optional[List[str]] = None) -> None:

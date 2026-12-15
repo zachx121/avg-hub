@@ -484,6 +484,17 @@ def sync_claude_resume_fork(
     return new_conv_id, new_conv_id[:8]
 
 
+def _parent_pid(pid: int) -> int:
+    """Parent PID: /proc on Linux, `ps` on macOS (no procfs there)."""
+    try:
+        stat_txt = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        rparen = stat_txt.rfind(")")
+        return int(stat_txt[rparen + 2 :].split()[1]) if rparen != -1 else 0
+    except OSError:
+        out = subprocess.check_output(["ps", "-o", "ppid=", "-p", str(pid)], stderr=subprocess.DEVNULL, text=True, timeout=2)
+        return int(out.strip() or 0)
+
+
 def _detect_caller_conv_id() -> str:
     """Detect the calling conversation ID across AGY, Codex, and Claude Code."""
     cid = (
@@ -510,9 +521,7 @@ def _detect_caller_conv_id() -> str:
                 except Exception:
                     pass
             try:
-                stat_txt = pathlib.Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
-                rparen = stat_txt.rfind(")")
-                ppid = int(stat_txt[rparen + 2 :].split()[1]) if rparen != -1 else 0
+                ppid = _parent_pid(pid)
                 if ppid <= 1 or ppid == pid:
                     break
                 pid = ppid

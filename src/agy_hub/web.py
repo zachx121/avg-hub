@@ -4850,11 +4850,11 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         {"id": "terra", "label": "GPT 5.6 Terra (LLMBox)", "desc": "公司企业额度"},
                     ],
                     "claude": [
-                        {"id": "claude-opus-5", "label": "Claude Opus 5", "desc": "claude agents 原生后台 · 旗舰"},
-                        {"id": "claude-sonnet-5", "label": "Claude Sonnet 5", "desc": "claude agents 原生后台 · 均衡"},
-                        {"id": "opus", "label": "Claude Opus 5.5", "desc": "claude agents 原生后台 · alias"},
-                        {"id": "sonnet", "label": "Claude Sonnet 4.6", "desc": "claude agents 原生后台 · alias"},
-                        {"id": "fable", "label": "Claude Fable", "desc": "claude agents 原生后台 · 轻量"},
+                        {"id": "claude-fable-5-2", "label": "Claude Fable 5.2", "desc": "最高旗舰 · 深度推理"},
+                        {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "desc": "主力旗舰 · 强综合能力"},
+                        {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "desc": "均衡主力 · 日常高效"},
+                        {"id": "claude-opus-5", "label": "Claude Opus 5", "desc": "经典版本 · 更多模型"},
+                        {"id": "claude-sonnet-5", "label": "Claude Sonnet 5", "desc": "经典版本 · 更多模型"},
                     ],
                 },
             })

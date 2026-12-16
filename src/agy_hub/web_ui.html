@@ -3119,6 +3119,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     projects: [],
     projectOpenMap: (() => { try { return JSON.parse(localStorage.getItem('agyhub.projectOpenMap') || '{}') || {}; } catch { return {}; } })(),
     selectedId: null,
+    selectedSection: '',
     mode: 'chat',
     engineFilter: 'all',
     nodeFilter: (() => { try { return localStorage.getItem('agyhub.nodeFilter') || 'all'; } catch { return 'all'; } })(),
@@ -3748,7 +3749,27 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const working = [...preparingItems, ...list.filter(s => !s.is_resident && !s.pinned && !assignedIds.has(s.conv_id) && isWorking(s)).sort(byRecent)];
     const completed = list.filter(s => !s.is_resident && !s.pinned && !assignedIds.has(s.conv_id) && !isWorking(s)).sort(byRecent);
 
-    const renderItems = arr => arr.map(s => {
+    // Ensure at most one sidebar item is highlighted as .active even when a pinned session also appears inside PROJECTS
+    const activeSecCandidates = [
+      ['messenger', messengers],
+      ['pinned', pinned],
+      ...[...projGroups.entries()].map(([pName, arr]) => [`proj:${pName}`, arr]),
+      ['working', working],
+      ['completed', completed],
+    ];
+    let activeSec = '';
+    if (state.selectedId) {
+      if (state.selectedSection) {
+        const hit = activeSecCandidates.find(([sk, arr]) => sk === state.selectedSection && arr.some(x => x.conv_id === state.selectedId));
+        if (hit) activeSec = hit[0];
+      }
+      if (!activeSec) {
+        const firstHit = activeSecCandidates.find(([_, arr]) => arr.some(x => x.conv_id === state.selectedId));
+        if (firstHit) activeSec = firstHit[0];
+      }
+    }
+
+    const renderItems = (arr, secKey) => arr.map(s => {
       if (s._preparing) {
         const badge = s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
           : (s.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>');
@@ -3765,8 +3786,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             </div>
           </div>`;
       }
-      const active = s.conv_id === state.selectedId ? ' active' : '';
-      const picked = s.conv_id === state.pickId ? ' pick-focus' : '';
+      const itemPickId = makeItemPickId(secKey, s.conv_id);
+      const active = (s.conv_id === state.selectedId && secKey === activeSec) ? ' active' : '';
+      const picked = itemPickId === state.pickId ? ' pick-focus' : '';
       const statusBadgeHtml = renderSessionStatusDot(s);
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
@@ -3786,9 +3808,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       const rawSub = s.is_resident ? (s.resident_state || 'headless') : (s.summary || s.short_id);
       const sub = /^\[starting .+ session\.\.\.\]$/.test(rawSub) ? 'waiting input...' : rawSub;
-      const isPinnedItem = !s.is_resident && s.pinned;
+      const isPinnedItem = !s.is_resident && s.pinned && secKey === 'pinned';
       return `
-        <div class="sess-item${active}${picked}" data-id="${esc(s.conv_id)}"${isPinnedItem ? ' data-pinned="1"' : ''}>
+        <div class="sess-item${active}${picked}" data-id="${esc(s.conv_id)}" data-sec="${esc(secKey)}" data-pick-id="${esc(itemPickId)}"${isPinnedItem ? ' data-pinned="1"' : ''}>
           <div class="si-row1">
             <span class="si-title">${esc(s.title)}</span>
             ${statusBadgeHtml}
@@ -3815,7 +3837,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const renderGroup = (label, arr, toggleKey = '', isOpen = true, alwaysShow = false, emptyHint = '') => {
       if (!arr.length && !alwaysShow) return '';
       const body = arr.length
-        ? renderItems(arr)
+        ? renderItems(arr, toggleKey || label.toLowerCase())
         : (emptyHint ? `<div style="padding:6px 10px 8px;font-size:11.5px;color:var(--ink3)">${emptyHint}</div>` : '');
       if (!toggleKey) {
         return `<div class="sec-hdr"><span>${label}</span><span class="sec-cnt">${arr.length}</span></div>` + body;
@@ -3849,7 +3871,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             else if (arr.some(x => x.ui_state === 'waiting_bg')) dotCls = 'st-dot waiting-bg';
             const dotHtml = (!subOpen && dotCls) ? `<span class="${dotCls}" style="margin-right:1px"></span>` : '';
             const itemsHtml = subOpen
-              ? `<div class="proj-sub-list">${arr.length ? renderItems(arr) : '<div style="padding:5px 8px;font-size:11.5px;color:var(--ink3)">暂无对话</div>'}</div>`
+              ? `<div class="proj-sub-list">${arr.length ? renderItems(arr, `proj:${pName}`) : '<div style="padding:5px 8px;font-size:11.5px;color:var(--ink3)">暂无对话</div>'}</div>`
               : '';
             return `<div class="proj-sub-hdr${subOpen ? ' open' : ''}${subPick}" data-proj-toggle="${esc(pName)}" data-pick-id="sec:proj:${esc(pName)}">` +
               `<span class="proj-sub-l">${folderSvg}<span class="proj-sub-name" title="${esc(pName)}">${esc(pName)}</span></span>` +
@@ -8172,6 +8194,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       } catch (err) { toast(err.message, true); }
       return;
     }
+    state.selectedSection = item.dataset.sec || '';
     selectSession(id);
   });
 
@@ -8465,6 +8488,30 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   });
 
+  function makeItemPickId(secKey, convId) {
+    return `item:${secKey || ''}::${convId || ''}`;
+  }
+  function parseItemPickId(pid) {
+    if (!pid) return { sec: '', id: '' };
+    if (pid.startsWith('item:')) {
+      const sep = pid.indexOf('::', 5);
+      if (sep !== -1) return { sec: pid.slice(5, sep), id: pid.slice(sep + 2) };
+    }
+    return { sec: '', id: pid };
+  }
+  function findCurrentPickId(ids) {
+    if (!ids.length) return null;
+    if (state.selectedId) {
+      if (state.selectedSection) {
+        const exact = makeItemPickId(state.selectedSection, state.selectedId);
+        if (ids.includes(exact)) return exact;
+      }
+      const anyMatch = ids.find(pid => parseItemPickId(pid).id === state.selectedId);
+      if (anyMatch) return anyMatch;
+    }
+    return ids[0];
+  }
+
   function visibleSessionIds(includeHeaders = false) {
     const sel = includeHeaders
       ? '#sessList .sec-hdr.collapsible, #sessList .proj-sub-hdr, #sessList .sess-item:not(.preparing)'
@@ -8486,7 +8533,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const ids = visibleSessionIds(includeHeaders);
     if (!ids.length) return;
     let idx = ids.indexOf(state.pickId);
-    if (idx < 0) idx = ids.indexOf(state.selectedId);
+    if (idx < 0) idx = ids.indexOf(findCurrentPickId(ids));
     if (idx < 0) idx = 0;
     const nextIdx = Math.max(0, Math.min(ids.length - 1, idx + delta));
     if (ids[nextIdx] !== state.pickId) {
@@ -8525,8 +8572,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     $('#scrim').classList.add('open');
     const ids = visibleSessionIds();
     if (ids.length) {
-      const initId = ids.includes(state.selectedId) ? state.selectedId : ids[0];
-      setPickId(initId, true);
+      setPickId(findCurrentPickId(ids), true);
     }
   }
   function closeDrawer() {
@@ -9174,11 +9220,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           }
           return;
         }
-        const targetId = state.pickId;
+        const pickedTarget = parseItemPickId(state.pickId);
         state.kbPicking = false;
         setPickId(null, false);
-        if (targetId) {
-          selectSession(targetId);
+        if (pickedTarget.id) {
+          state.selectedSection = pickedTarget.sec || '';
+          selectSession(pickedTarget.id);
           if (!TOUCH.matches && state.mode === 'chat') {
             setTimeout(() => $('#msgInput')?.focus(), 40);
           }
@@ -9262,8 +9309,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (ae === msgTa) msgTa.blur();
     if (NARROW.matches && !$('#rail').classList.contains('open')) openDrawer();
     state.kbPicking = true;
-    const initId = ids.includes(state.selectedId) ? state.selectedId : ids[0];
-    setPickId(initId, true);
+    setPickId(findCurrentPickId(ids), true);
   });
   document.addEventListener('mousedown', clearKbPick);
   document.addEventListener('focusin', e => {
@@ -9432,7 +9478,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           drag.locked = 'pick';
           if (!state.pickId) {
             const ids = visibleSessionIds();
-            if (ids.length) setPickId(ids.includes(state.selectedId) ? state.selectedId : ids[0], false);
+            if (ids.length) setPickId(findCurrentPickId(ids), false);
           }
         } else if (dx < 0) {
           drag.locked = 'close';
@@ -9526,9 +9572,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     } else if (d.locked === 'confirm') {
       const dx = d.lastX - d.x0;
       if ((dx > 28 || d.vx > 0.22) && state.pickId) {
-        const targetId = state.pickId;
+        const pickedTarget = parseItemPickId(state.pickId);
         closeDrawer();
-        selectSession(targetId);
+        if (pickedTarget.id) {
+          state.selectedSection = pickedTarget.sec || '';
+          selectSession(pickedTarget.id);
+        }
       }
     }
   }

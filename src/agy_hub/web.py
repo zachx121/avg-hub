@@ -207,6 +207,46 @@ def _format_turn_preview(raw_text: str, max_chars: int = 120) -> str:
     return _truncate_ellipsis(s or "已完成本轮回复", max_chars)
 
 
+_PUSH_EVENT_LOCK = threading.Lock()
+_PUSH_EVENT_SEQ = 0
+_PUSH_EVENTS: "collections.deque[Dict[str, Any]]" = collections.deque(maxlen=50)
+
+
+def _record_push_event(
+    *,
+    title: str,
+    body: str,
+    url: str,
+    tag: str,
+    conv_id: str = "",
+    force_local: bool = False,
+) -> Dict[str, Any]:
+    """Record a push notification in an in-memory ring buffer for direct browser delivery (bypasses FCM on macOS)."""
+    global _PUSH_EVENT_SEQ
+    with _PUSH_EVENT_LOCK:
+        _PUSH_EVENT_SEQ += 1
+        ev = {
+            "seq": _PUSH_EVENT_SEQ,
+            "ts": time.time(),
+            "title": title,
+            "body": body,
+            "url": url,
+            "tag": tag,
+            "conv_id": conv_id,
+            "force_local": bool(force_local),
+        }
+        _PUSH_EVENTS.append(ev)
+        return ev
+
+
+def _get_push_events_since(since_seq: int) -> Tuple[int, List[Dict[str, Any]]]:
+    with _PUSH_EVENT_LOCK:
+        latest = _PUSH_EVENT_SEQ
+        if since_seq <= 0 or since_seq >= latest:
+            return latest, []
+        return latest, [ev for ev in _PUSH_EVENTS if ev["seq"] > since_seq]
+
+
 def _dispatch_push_event(
     *,
     kind: str,  # "attention" | "turn_complete" | "manual"
@@ -239,6 +279,7 @@ def _dispatch_push_event(
     target_url = url or (f"./#{conv_id}/chat" if conv_id else "./")
     notif_tag = tag or (f"agy-{kind}-{conv_id[:8]}" if conv_id else f"agy-{kind}")
     lark_fb = bool(cfg.get("lark_fallback"))
+    _record_push_event(title=title, body=body, url=target_url, tag=notif_tag, conv_id=conv_id)
 
     def _worker() -> None:
         res = _WEBPUSH_STORE.broadcast(
@@ -6011,11 +6052,18 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             proj_data = _load_session_projects()
             proj_assigns = proj_data["assignments"]
             items = [{**it, "project": proj_assigns.get(it.get("conv_id", ""), "")} for it in items]
+            try:
+                push_since = int((qs.get("push_since") or ["0"])[0] or "0")
+            except ValueError:
+                push_since = 0
+            push_seq, push_events = _get_push_events_since(push_since)
             self._send_json({
                 "ok": True,
                 "sessions": items,
                 "pin_order": _load_pin_order(),
                 "projects": proj_data["projects"],
+                "push_seq": push_seq,
+                "push_events": push_events,
                 "count": len(items),
                 "now": time.time(),
             })
@@ -6224,7 +6272,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
             target_ep = str(body.get("endpoint") or "").strip()
             title = str(body.get("title") or "AGY Hub 测试通知").strip()
-            msg = str(body.get("body") or "手机系统级推送通道已打通！点击可直达 AGY Hub。").strip()
+            msg = str(body.get("body") or "系统级推送通道已打通！点击可直达 AGY Hub。").strip()
+            ev = _record_push_event(title=title, body=msg, url="./", tag="agy-hub-test", force_local=True)
             res = _WEBPUSH_STORE.broadcast(
                 title=title,
                 body=msg,
@@ -6232,6 +6281,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 tag="agy-hub-test",
                 target_endpoint=target_ep,
             )
+            res["event"] = ev
             self._send_json(res, status=200 if res.get("ok") else 400)
             return
 
@@ -6242,6 +6292,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             conv_id = str(body.get("conv_id") or "").strip()
             tag = str(body.get("tag") or "agy-hub-manual").strip()
             url = str(body.get("url") or (f"./#{conv_id}/chat" if conv_id else "./")).strip()
+            _record_push_event(title=title, body=msg, url=url, tag=tag, conv_id=conv_id)
             res = _WEBPUSH_STORE.broadcast(
                 title=title,
                 body=msg,

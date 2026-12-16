@@ -3234,6 +3234,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     sessions: [],
     pinOrder: [],
     projects: [],
+    lastPushSeq: null,
     projectOpenMap: (() => { try { return JSON.parse(localStorage.getItem('agyhub.projectOpenMap') || '{}') || {}; } catch { return {}; } })(),
     selectedId: null,
     selectedSection: '',
@@ -4142,7 +4143,18 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
   async function loadSessions() {
     try {
-      const data = await api(`api/sessions?all_workspaces=${state.allWorkspaces ? 1 : 0}`, { timeoutMs: 12000 });
+      const pushQ = state.lastPushSeq !== null ? `&push_since=${state.lastPushSeq}` : '';
+      const data = await api(`api/sessions?all_workspaces=${state.allWorkspaces ? 1 : 0}${pushQ}`, { timeoutMs: 12000 });
+      if (typeof data.push_seq === 'number') {
+        if (state.lastPushSeq === null) {
+          state.lastPushSeq = data.push_seq;
+        } else {
+          state.lastPushSeq = Math.max(state.lastPushSeq, data.push_seq);
+          if (Array.isArray(data.push_events) && data.push_events.length && typeof showLocalDesktopNotification === 'function') {
+            for (const ev of data.push_events) showLocalDesktopNotification(ev);
+          }
+        }
+      }
       let nextSessions = data.sessions || [];
       // Guard against stale in-flight /api/sessions responses right after pending-@XX -> real conv_id migration
       const migNow = Date.now();
@@ -10639,6 +10651,59 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   };
 
+  // Direct browser native notification channel for desktop (bypasses Google FCM when blocked on corp network;
+  // shares the exact same `tag` with Service Worker Web Push so notifications deduplicate automatically).
+  function isLocalPushPaused() {
+    if (!pushState.sub || !Array.isArray(pushState.subscriptions)) return false;
+    const ep = pushState.sub.endpoint || '';
+    const host = (() => { try { return new URL(ep).host; } catch { return ''; } })();
+    const matched = pushState.subscriptions.find(s =>
+      (s.endpoint && s.endpoint === ep) || (s.device && s.device === detectDeviceLabel() && (!host || s.endpoint_host === host))
+    );
+    return Boolean(matched && matched.enabled === false);
+  }
+
+  function showLocalDesktopNotification(ev) {
+    if (!ev || !ev.title) return;
+    if (/iPhone|iPad|iPod/i.test(navigator.userAgent || '')) return;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    if (!ev.force_local && isLocalPushPaused()) return;
+    const isWatching = document.visibilityState === 'visible' && document.hasFocus() && ev.conv_id && ev.conv_id === state.selectedId;
+    if (!ev.force_local && isWatching) return;
+    const title = ev.title || 'AGY Hub';
+    const opts = {
+      body: ev.body || '有新的对话动态',
+      icon: 'vendor/icon-192.png',
+      badge: 'vendor/icon-192.png',
+      tag: ev.tag || 'agy-hub',
+      renotify: true,
+      data: { url: ev.url || './', conv_id: ev.conv_id || '' },
+    };
+    const showFallback = () => {
+      try {
+        const n = new Notification(title, opts);
+        n.onclick = () => {
+          try { window.focus(); } catch {}
+          if (ev.conv_id) selectSession(ev.conv_id, 'chat');
+          n.close();
+        };
+      } catch {}
+    };
+    if (pushState.reg && typeof pushState.reg.showNotification === 'function') {
+      pushState.reg.showNotification(title, opts).catch(showFallback);
+    } else if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistration('./').then(reg => {
+        if (reg && typeof reg.showNotification === 'function') {
+          pushState.reg = reg;
+          return reg.showNotification(title, opts);
+        }
+        showFallback();
+      }).catch(showFallback);
+    } else {
+      showFallback();
+    }
+  }
+
   async function initWebPush() {
     const settingsBtn = $('#settingsBtn');
     const modal = $('#pushModal');
@@ -10684,6 +10749,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             body: JSON.stringify({}),
           });
           if (res && res.ok) {
+            if (res.event) {
+              if (typeof res.event.seq === 'number') {
+                state.lastPushSeq = Math.max(Number(state.lastPushSeq || 0), res.event.seq);
+              }
+              showLocalDesktopNotification(res.event);
+            }
             toast(`已发送测试通知 (${res.sent}/${res.total} 设备成功)`);
           } else {
             const detail = (res?.results?.[0]?.error) || res?.error || '发送失败';

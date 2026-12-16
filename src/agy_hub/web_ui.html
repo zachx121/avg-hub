@@ -1113,6 +1113,7 @@ mark.comment-hl:hover {
 .msg-collapsible.collapsed > .msg-expand-fade {
   position: absolute;
   left: 0; right: 0; bottom: 0;
+  z-index: 2;
   height: 88px;
   padding-bottom: 10px;
   background: linear-gradient(
@@ -1132,6 +1133,8 @@ mark.comment-hl:hover {
 }
 .msg-expand-btn {
   pointer-events: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1149,17 +1152,26 @@ mark.comment-hl:hover {
   letter-spacing: .01em;
   cursor: pointer;
   user-select: none;
+  -webkit-user-select: none;
   transition: color .16s ease, border-color .16s ease, background .16s ease, transform .16s ease, box-shadow .16s ease;
 }
-.msg-expand-btn:hover {
-  color: var(--acc);
-  border-color: color-mix(in srgb, var(--acc) 55%, var(--line2));
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .10);
-  transform: translateY(-1px);
+@media (hover: hover) and (pointer: fine) {
+  .msg-expand-btn:hover {
+    color: var(--acc);
+    border-color: color-mix(in srgb, var(--acc) 55%, var(--line2));
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .10);
+    transform: translateY(-1px);
+  }
+  .msg-collapsible.expanded > .msg-expand-fade .msg-expand-btn:hover {
+    color: var(--acc);
+    background: color-mix(in srgb, var(--surface) 90%, transparent);
+  }
 }
 .msg-expand-btn:active {
-  transform: translateY(0);
+  color: var(--acc);
+  border-color: color-mix(in srgb, var(--acc) 55%, var(--line2));
+  transform: scale(.97);
 }
 .msg-expand-btn svg {
   width: 12px; height: 12px;
@@ -1174,10 +1186,6 @@ mark.comment-hl:hover {
   color: var(--ink3);
   background: color-mix(in srgb, var(--surface2) 70%, transparent);
   box-shadow: none;
-}
-.msg-collapsible.expanded > .msg-expand-fade .msg-expand-btn:hover {
-  color: var(--acc);
-  background: color-mix(in srgb, var(--surface) 90%, transparent);
 }
 .msg-collapsible.expanded > .msg-expand-fade .msg-expand-btn svg {
   transform: rotate(180deg);
@@ -6011,36 +6019,61 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       btn.className = 'msg-expand-btn';
       btn.dataset.foldToggle = msgKey;
       btn.innerHTML = expanded ? `<span>收起</span>${chevSvg}` : `<span>展开全文</span>${chevSvg}`;
+      let tapStart = null;
+      btn.addEventListener('touchstart', ev => {
+        if (ev.touches.length === 1) {
+          tapStart = { x: ev.touches[0].clientX, y: ev.touches[0].clientY };
+        }
+      }, { passive: true });
+      btn.addEventListener('touchend', ev => {
+        if (!tapStart || !ev.changedTouches.length) return;
+        const t = ev.changedTouches[0];
+        const dist = Math.hypot(t.clientX - tapStart.x, t.clientY - tapStart.y);
+        tapStart = null;
+        if (dist < 10) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          toggleMsgFold(btn);
+        }
+      }, { passive: false });
       fade.appendChild(btn);
       target.appendChild(fade);
     });
+  }
+
+  function toggleMsgFold(foldBtn) {
+    if (!foldBtn) return;
+    const now = Date.now();
+    if (foldBtn._lastToggleAt && now - foldBtn._lastToggleAt < 350) return;
+    foldBtn._lastToggleAt = now;
+    const box = foldBtn.closest('.msg-collapsible');
+    if (!box) return;
+    const key = foldBtn.dataset.foldToggle;
+    const willExpand = box.classList.contains('collapsed');
+    box.classList.toggle('collapsed', !willExpand);
+    box.classList.toggle('expanded', willExpand);
+    const lbl = foldBtn.querySelector('span');
+    if (lbl) lbl.textContent = willExpand ? '收起' : '展开全文';
+    const prefs = getMsgFoldPrefMap(state.selectedId);
+    if (prefs && key) prefs.set(key, willExpand);
+    if (!willExpand) {
+      const sc = $('#chatScroll');
+      const msgEl = box.closest('.msg');
+      if (sc && msgEl) {
+        const r = msgEl.getBoundingClientRect();
+        const sr = sc.getBoundingClientRect();
+        if (r.top < sr.top + 8) {
+          msgEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+    }
   }
 
   $('#chatInner').addEventListener('click', e => {
     const foldBtn = e.target.closest('.msg-expand-btn[data-fold-toggle]');
     if (foldBtn) {
       e.stopPropagation();
-      const box = foldBtn.closest('.msg-collapsible');
-      if (!box) return;
-      const key = foldBtn.dataset.foldToggle;
-      const willExpand = box.classList.contains('collapsed');
-      box.classList.toggle('collapsed', !willExpand);
-      box.classList.toggle('expanded', willExpand);
-      const lbl = foldBtn.querySelector('span');
-      if (lbl) lbl.textContent = willExpand ? '收起' : '展开全文';
-      const prefs = getMsgFoldPrefMap(state.selectedId);
-      if (prefs && key) prefs.set(key, willExpand);
-      if (!willExpand) {
-        const sc = $('#chatScroll');
-        const msgEl = box.closest('.msg');
-        if (sc && msgEl) {
-          const r = msgEl.getBoundingClientRect();
-          const sr = sc.getBoundingClientRect();
-          if (r.top < sr.top + 8) {
-            msgEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }
-        }
-      }
+      toggleMsgFold(foldBtn);
       return;
     }
     const hl = e.target.closest('mark.comment-hl[data-hl-cid]');
@@ -8823,7 +8856,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (!isOpen && !isRightOpen) {
       if (state.mode === 'term') return;
       if (hasActiveSelection()) return;
-      if (e.target.closest && e.target.closest('pre, .tbl-wrap, .math-block, .composer, .term-bar, .attach-bar, .prompt-card, .slash-menu, .pop-menu, #selCommentBtn, #commentPop, input, textarea, select, [contenteditable="true"]')) return;
+      if (e.target.closest && e.target.closest('pre, .tbl-wrap, .math-block, .composer, .term-bar, .attach-bar, .prompt-card, .slash-menu, .pop-menu, .msg-expand-btn, #selCommentBtn, #commentPop, button, input, textarea, select, [contenteditable="true"]')) return;
       if (hasHorizScrollAncestor(e.target)) return;
     } else if (isOpen) {
       if (e.target.closest && e.target.closest('.rail-top, .rail-ctl')) return;

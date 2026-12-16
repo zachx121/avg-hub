@@ -3954,8 +3954,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const statusBadgeHtml = renderSessionStatusDot(s);
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
-          : (s.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>'))
-        + (s.llmgw_app ? `<span class="badge gw" title="LLMGateway · ${esc(s.llmgw_app)}">GW</span>` : '')
+          : (s.engine === 'claude' ? '<span class="badge cc">CC</span>'
+            : (s.llmgw_app ? `<span class="badge agy" title="AGY · LLMGateway (${esc(s.llmgw_app)})">AGY-GW</span>` : '<span class="badge agy">AGY</span>')))
         + (s.node ? `<span class="badge node" title="运行在节点 ${esc(s.node_label || s.node)}">${esc(s.node_label || String(s.node).toUpperCase())}</span>` : '');
       const ctxPct = (s.conv_id === state.selectedId && state.currentCtx && typeof state.currentCtx.used_pct === 'number')
         ? state.currentCtx.used_pct
@@ -4696,6 +4696,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       saveDraftText(prevId, ta.value);
     }
     state.selectedId = convId;
+    if (typeof sendPushHeartbeat === 'function') sendPushHeartbeat();
     if (changed) {
       if (ta) {
         ta.value = state.draftTexts[convId] || '';
@@ -9741,7 +9742,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           </div>`;
       }
       const s = it.session;
-      const engTag = s.is_resident ? 'BOT' : (s.engine === 'codex' ? 'CDX' : (s.engine === 'claude' ? 'CC' : 'AGY'));
+      const engTag = s.is_resident ? 'BOT' : (s.engine === 'codex' ? 'CDX' : (s.engine === 'claude' ? 'CC' : (s.llmgw_app ? 'AGY-GW' : 'AGY')));
       const projTxt = s.is_resident ? 'PROJECTS / Messenger' : (s.project ? `PROJECTS / ${s.project}` : (s.pinned ? 'PINNED' : ''));
       const nodeTxt = s.node ? (s.node_label || s.node) : '';
       const metaParts = [projTxt, nodeTxt, s.short_id, relTime(s.updated_at)].filter(Boolean);
@@ -10916,11 +10917,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   }
 
-  function sendPushHeartbeat() {
+  const PUSH_CLIENT_ID = 'c-' + Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36);
+  function sendPushHeartbeat(forceVisible = null) {
+    const isFocused = (typeof forceVisible === 'boolean')
+      ? forceVisible
+      : (document.visibilityState === 'visible' && (typeof document.hasFocus !== 'function' || document.hasFocus()));
     api('api/push/heartbeat', {
       method: 'POST',
       body: JSON.stringify({
-        visible: document.visibilityState === 'visible',
+        client_id: PUSH_CLIENT_ID,
+        visible: isFocused,
         conv_id: state.selectedId || '',
       }),
     }).catch(() => {});
@@ -11155,10 +11161,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
 
     await refreshPushStatus();
-    document.addEventListener('visibilitychange', sendPushHeartbeat);
+    document.addEventListener('visibilitychange', () => sendPushHeartbeat());
+    window.addEventListener('focus', () => sendPushHeartbeat(true));
+    window.addEventListener('blur', () => sendPushHeartbeat(false));
     setInterval(() => {
-      if (document.visibilityState === 'visible') sendPushHeartbeat();
-    }, 15000);
+      if (document.visibilityState === 'visible' && (typeof document.hasFocus !== 'function' || document.hasFocus())) sendPushHeartbeat(true);
+    }, 12000);
     sendPushHeartbeat();
   }
 

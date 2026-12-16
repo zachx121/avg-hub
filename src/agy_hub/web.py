@@ -177,15 +177,21 @@ def _send_lark_fallback_notice(title: str, body: str) -> None:
 
 
 def _is_client_watching_conv(conv_id: str) -> bool:
+    """Return True if ANY active client tab/app is currently focused on this conversation."""
     if not conv_id:
         return False
+    now = time.time()
     with _PUSH_VISIBILITY_LOCK:
-        st = dict(_PUSH_CLIENT_VISIBLE)
-    if not st.get("visible"):
-        return False
-    if (time.time() - float(st.get("ts") or 0.0)) > 25.0:
-        return False
-    return str(st.get("conv_id") or "") == conv_id
+        # Prune stale clients (> 35s without heartbeat)
+        stale = [cid for cid, st in _PUSH_CLIENT_VISIBLE.items() if isinstance(st, dict) and (now - float(st.get("ts") or 0.0)) > 35.0]
+        for cid in stale:
+            _PUSH_CLIENT_VISIBLE.pop(cid, None)
+        for st in _PUSH_CLIENT_VISIBLE.values():
+            if not isinstance(st, dict):
+                continue
+            if st.get("visible") and (now - float(st.get("ts") or 0.0)) <= 25.0 and str(st.get("conv_id") or "") == conv_id:
+                return True
+    return False
 
 
 def _truncate_ellipsis(text: str, max_chars: int) -> str:
@@ -6280,10 +6286,13 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
 
         if path == "/api/push/heartbeat":
             body = self._read_json_body()
+            cid = str(body.get("client_id") or "default").strip()[:64] or "default"
             with _PUSH_VISIBILITY_LOCK:
-                _PUSH_CLIENT_VISIBLE["ts"] = time.time()
-                _PUSH_CLIENT_VISIBLE["visible"] = bool(body.get("visible"))
-                _PUSH_CLIENT_VISIBLE["conv_id"] = str(body.get("conv_id") or "")
+                _PUSH_CLIENT_VISIBLE[cid] = {
+                    "ts": time.time(),
+                    "visible": bool(body.get("visible")),
+                    "conv_id": str(body.get("conv_id") or ""),
+                }
             self._send_json({"ok": True})
             return
 

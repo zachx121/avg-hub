@@ -3358,13 +3358,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     s = s.replace(/(^|\n)[ \t]*\$\$([\s\S]+?)\$\$[ \t]*(?=\n|$)/g, (m, lead, tex) => {
       if (!tex.trim()) return m;
       const idx = blocks.length;
-      blocks.push(`<div class="math-block">${renderTex(tex, true)}</div>`);
+      blocks.push(`<div class="math-block" data-tex="${esc(tex.trim())}">${renderTex(tex, true)}</div>`);
       return `${lead}\x00BLK${idx}\x00`;
     });
     s = s.replace(/(^|\n)[ \t]*\\\[([\s\S]+?)\\\][ \t]*(?=\n|$)/g, (m, lead, tex) => {
       if (!tex.trim()) return m;
       const idx = blocks.length;
-      blocks.push(`<div class="math-block">${renderTex(tex, true)}</div>`);
+      blocks.push(`<div class="math-block" data-tex="${esc(tex.trim())}">${renderTex(tex, true)}</div>`);
       return `${lead}\x00BLK${idx}\x00`;
     });
 
@@ -3383,12 +3383,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       // 2b. Extract inline $$...$$ and \(...\) math
       raw = raw.replace(/\$\$([^$\n]+?)\$\$/g, (m, tex) => {
         if (!tex.trim()) return m;
-        maths.push(renderTex(tex, false));
+        maths.push(`<span class="math-inline" data-tex="${esc(tex.trim())}">${renderTex(tex, false)}</span>`);
         return `\x00MT${maths.length - 1}\x00`;
       });
       raw = raw.replace(/\\\((.+?)\\\)/g, (m, tex) => {
         if (!tex.trim()) return m;
-        maths.push(renderTex(tex, false));
+        maths.push(`<span class="math-inline" data-tex="${esc(tex.trim())}">${renderTex(tex, false)}</span>`);
         return `\x00MT${maths.length - 1}\x00`;
       });
       // 2c. Currency-safe inline $...$:
@@ -3397,7 +3397,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       // - Body must not be purely numeric/currency (e.g. $10 or $10.50)
       raw = raw.replace(/(^|[^\\$\d])\$(?!\s)((?:\\\$|[^$\n])+?)(?<!\s)(?<!\\)\$(?!\d)/g, (m, pre, tex) => {
         if (/^\d[\d,.\s]*$/.test(tex.trim())) return m;
-        maths.push(renderTex(tex, false));
+        maths.push(`<span class="math-inline" data-tex="${esc(tex.trim())}">${renderTex(tex, false)}</span>`);
         return `${pre}\x00MT${maths.length - 1}\x00`;
       });
 
@@ -5592,9 +5592,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const r = range.cloneRange();
       const sEl = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
       const eEl = r.endContainer.nodeType === 1 ? r.endContainer : r.endContainer.parentElement;
-      const sMath = sEl?.closest('.math-block, .katex-display, .katex');
+      const sMath = sEl?.closest('.math-block, .math-inline, .katex-display, .katex');
       if (sMath) r.setStartBefore(sMath);
-      const eMath = eEl?.closest('.math-block, .katex-display, .katex');
+      const eMath = eEl?.closest('.math-block, .math-inline, .katex-display, .katex');
       if (eMath) r.setEndAfter(eMath);
 
       const frag = r.cloneContents();
@@ -5651,13 +5651,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
         // KaTeX display / block math -> $$...$$
         if (node.classList.contains('math-block') || node.classList.contains('katex-display')) {
-          const ann = node.querySelector('annotation[encoding="application/x-tex"]');
-          if (ann && ann.textContent) return `\n$$${ann.textContent.trim()}$$\n`;
+          const tex = (node.dataset && node.dataset.tex) || node.querySelector('annotation[encoding="application/x-tex"]')?.textContent || '';
+          if (tex.trim()) return `\n$$${tex.trim()}$$\n`;
         }
         // KaTeX inline math -> $...$
-        if (node.classList.contains('katex')) {
-          const ann = node.querySelector('annotation[encoding="application/x-tex"]');
-          if (ann && ann.textContent) return `$${ann.textContent.trim()}$`;
+        if (node.classList.contains('math-inline') || node.classList.contains('katex')) {
+          const tex = (node.dataset && node.dataset.tex) || node.querySelector('annotation[encoding="application/x-tex"]')?.textContent || '';
+          if (tex.trim()) return `$${tex.trim()}$`;
         }
         // Code block (avoid copying button text)
         if (tag === 'PRE') {
@@ -5712,7 +5712,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
       const raw = serializeChildren(frag, false);
       return normalizeSelectedText(raw);
-    } catch {
+    } catch (err) {
+      console.warn('[extractQuoteFromRange]', err);
       return '';
     }
   }
@@ -5798,7 +5799,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const preRange = document.createRange();
         preRange.selectNodeContents(anchorMsg);
         preRange.setEnd(range.startContainer, range.startOffset);
-        msgOffset = preRange.toString().replace(/\s+/g, ' ').trim().length;
+        msgOffset = preRange.toString().replace(/[\s\u200b-\u200d\ufeff]+/g, '').length;
       } catch {}
     }
 
@@ -5998,61 +5999,53 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   }
 
   function highlightQuoteInContainer(container, commentObj) {
-    const needle = String(commentObj.hlQuote || commentObj.quote || '').replace(/\s+/g, ' ').trim();
+    const rawNeedle = String(commentObj.hlQuote || commentObj.quote || '');
+    const needle = rawNeedle.replace(/[\s\u200b-\u200d\ufeff]+/g, '');
     if (!needle) return false;
-    // Build whitespace-normalized text map across visible text nodes (skip KaTeX mathml, meta, buttons, traces)
+    // Build compact (whitespace/zero-width stripped) text map across visible text nodes so KaTeX / table / multi-block selections match reliably
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
         const p = node.parentElement;
-        if (!p || p.closest('.katex-mathml, .msg-meta, .trace, button, textarea, script, style')) {
+        if (!p || p.closest('.katex-mathml, .msg-meta, .trace, .msg-expand-fade, button, textarea, script, style')) {
           return NodeFilter.FILTER_REJECT;
         }
         return NodeFilter.FILTER_ACCEPT;
       },
     });
-    let normText = '';
-    const charMap = []; // index in normText -> { node, offset }
-    let prevSpace = true;
+    let compactText = '';
+    const charMap = []; // index in compactText -> { node, offset }
     let n;
     while ((n = walker.nextNode())) {
       const val = n.nodeValue;
       for (let i = 0; i < val.length; i++) {
         const ch = val[i];
-        if (/\s/.test(ch)) {
-          if (!prevSpace) {
-            normText += ' ';
-            charMap.push({ node: n, offset: i });
-            prevSpace = true;
-          }
-        } else {
-          normText += ch;
-          charMap.push({ node: n, offset: i });
-          prevSpace = false;
-        }
+        if (/[\s\u200b-\u200d\ufeff]/.test(ch)) continue;
+        compactText += ch;
+        charMap.push({ node: n, offset: i });
       }
     }
-    if (!normText) return false;
+    if (!compactText) return false;
 
     // Find all occurrences; prefer the one closest to recorded msgOffset
     let bestIdx = -1;
     let bestDist = Infinity;
     const prefOff = (typeof commentObj.msgOffset === 'number' && commentObj.msgOffset >= 0) ? commentObj.msgOffset : 0;
-    let pos = normText.indexOf(needle, 0);
+    let pos = compactText.indexOf(needle, 0);
     while (pos !== -1) {
       const dist = Math.abs(pos - prefOff);
       if (dist < bestDist) {
         bestDist = dist;
         bestIdx = pos;
       }
-      pos = normText.indexOf(needle, pos + 1);
+      pos = compactText.indexOf(needle, pos + 1);
     }
     if (bestIdx === -1) return false;
 
     const endIdx = bestIdx + needle.length - 1;
     if (endIdx >= charMap.length) return false;
 
-    // Group contiguous character ranges per Text node
+    // Group contiguous character ranges per Text node (bridge in-node whitespace so highlight underline stays continuous)
     const slices = [];
     for (let k = bestIdx; k <= endIdx; k++) {
       const entry = charMap[k];

@@ -362,6 +362,94 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .proj-chip:hover { border-color: var(--acc); color: var(--ink); }
 .proj-chip.on { border-color: var(--acc); background: var(--acc-soft); color: var(--acc); font-weight: 560; }
 
+/* Spotlight / Cmd+K Quick Search Palette */
+.cmdk-bg {
+  align-items: flex-start !important;
+  padding-top: min(14vh, 110px) !important;
+}
+.cmdk-box {
+  width: 100%; max-width: 560px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--line2); border-radius: 15px;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, .24);
+  overflow: hidden;
+  display: flex; flex-direction: column;
+  max-height: min(68vh, 520px);
+}
+.cmdk-in-wrap {
+  display: flex; align-items: center; gap: 10px;
+  padding: 13px 16px; border-bottom: 1px solid var(--line);
+}
+.cmdk-in-wrap svg {
+  width: 18px; height: 18px; stroke: var(--ink3); fill: none; stroke-width: 2; flex-shrink: 0;
+}
+.cmdk-in {
+  flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+  font-size: 15.5px; color: var(--ink); line-height: 1.4;
+}
+.cmdk-in::placeholder { color: var(--ink3); }
+.cmdk-kbd {
+  font-size: 11px; color: var(--ink3); padding: 2px 6px; border-radius: 5px;
+  border: 1px solid var(--line2); background: var(--bg); font-family: inherit; flex-shrink: 0;
+}
+.cmdk-list {
+  flex: 1 1 auto; overflow-y: auto; padding: 6px;
+  -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+}
+.cmdk-group {
+  padding: 6px 10px 4px; font-size: 10.5px; font-weight: 700;
+  letter-spacing: .04em; text-transform: uppercase; color: var(--ink3);
+}
+.cmdk-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 11px; border-radius: 9px; cursor: pointer;
+  transition: background .1s;
+}
+.cmdk-row:hover { background: var(--hover); }
+.cmdk-row.on {
+  background: var(--acc-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc) 45%, transparent);
+}
+.cmdk-ico {
+  width: 26px; height: 26px; border-radius: 7px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface2); color: var(--ink2);
+}
+.cmdk-row.on .cmdk-ico { background: color-mix(in srgb, var(--acc) 16%, transparent); color: var(--acc); }
+.cmdk-ico svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.9; }
+.cmdk-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cmdk-title {
+  font-size: 13.5px; font-weight: 540; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cmdk-title mark {
+  background: color-mix(in srgb, var(--acc) 22%, transparent);
+  color: var(--acc); border-radius: 3px; padding: 0 2px; font-weight: 650;
+}
+.cmdk-sub {
+  font-size: 11.5px; color: var(--ink3);
+  display: flex; align-items: center; gap: 6px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cmdk-tag {
+  font-size: 10.5px; padding: 1px 6px; border-radius: 5px;
+  background: var(--surface2); color: var(--ink2); flex-shrink: 0;
+}
+.cmdk-empty {
+  padding: 28px 16px; text-align: center; font-size: 13px; color: var(--ink3);
+}
+.cmdk-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 7px 14px; border-top: 1px solid var(--line);
+  font-size: 11px; color: var(--ink3); background: var(--rail);
+}
+@media (max-width: 640px) {
+  .cmdk-bg { padding: 12px 10px 0 !important; }
+  .cmdk-box { max-height: 72dvh; }
+  .cmdk-in { font-size: 16px; }
+}
+
 .sess-item {
   position: relative;
   display: flex; flex-direction: column; gap: 3px;
@@ -2949,6 +3037,22 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <div class="modal-foot">
       <button class="btn-ghost" id="cancelEditSessBtn">取消</button>
       <button class="btn-primary" id="saveEditSessBtn" style="height:34px;padding:0 18px;font-size:13.5px">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- Cmd+K Spotlight Quick Search Palette -->
+<div class="modal-bg cmdk-bg" id="cmdkModal">
+  <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="快速搜索对话与项目">
+    <div class="cmdk-in-wrap">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input class="cmdk-in" id="cmdkInput" type="text" placeholder="搜索对话名称或 PROJECTS 项目…" autocomplete="off" spellcheck="false">
+      <kbd class="cmdk-kbd">ESC</kbd>
+    </div>
+    <div class="cmdk-list" id="cmdkList"></div>
+    <div class="cmdk-foot">
+      <span>↑↓ 选择 · Enter 打开 · Esc 关闭</span>
+      <span id="cmdkCount"></span>
     </div>
   </div>
 </div>
@@ -9127,7 +9231,269 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (state.commentsOpen) closeCommentsDrawer();
   });
 
+  // --- Spotlight / Cmd+K Quick Search Palette ---
+  const cmdkState = { open: false, items: [], idx: 0 };
+
+  function hlMatchHtml(text, q) {
+    const s = String(text || '');
+    if (!q) return esc(s);
+    const low = s.toLowerCase();
+    const pos = low.indexOf(q.toLowerCase());
+    if (pos === -1) return esc(s);
+    return esc(s.slice(0, pos)) + `<mark>${esc(s.slice(pos, pos + q.length))}</mark>` + esc(s.slice(pos + q.length));
+  }
+
+  function buildCmdkItems(rawQuery) {
+    const q = String(rawQuery || '').trim().toLowerCase();
+    const sessions = (state.sessions || []).filter(s => {
+      if (archivingIds.has(s.conv_id)) return false;
+      if (!q && s.spawned_by && !s.pinned && !s.is_resident) return false;
+      return true;
+    });
+
+    // 1. Projects (custom projects + built-in Messenger if resident sessions exist)
+    const projCounts = new Map();
+    for (const p of (state.projects || [])) {
+      if (p) projCounts.set(p, 0);
+    }
+    let residentCnt = 0;
+    for (const s of sessions) {
+      if (s.is_resident) { residentCnt++; continue; }
+      const p = (s.project || '').trim();
+      if (p) projCounts.set(p, (projCounts.get(p) || 0) + 1);
+    }
+    const projResults = [];
+    for (const [pName, cnt] of projCounts.entries()) {
+      if (!q || pName.toLowerCase().includes(q) || `projects/${pName}`.toLowerCase().includes(q)) {
+        projResults.push({
+          type: 'project',
+          key: pName,
+          displayName: pName,
+          count: cnt,
+          isBuiltinMsg: false,
+          score: q && pName.toLowerCase().startsWith(q) ? 2 : 1,
+        });
+      }
+    }
+    if (residentCnt > 0 && (!q || 'messenger'.includes(q) || 'projects/messenger'.includes(q) || '信使'.includes(q))) {
+      projResults.push({
+        type: 'project',
+        key: '__messenger__',
+        displayName: 'Messenger',
+        count: residentCnt,
+        isBuiltinMsg: true,
+        score: q && 'messenger'.startsWith(q) ? 2 : 1,
+      });
+    }
+    projResults.sort((a, b) => b.score - a.score);
+
+    // 2. Sessions matched by title (or short_id)
+    const sessResults = [];
+    for (const s of sessions) {
+      const title = String(s.title || '');
+      const sid = String(s.short_id || '');
+      const tLow = title.toLowerCase();
+      if (!q || tLow.includes(q) || sid.toLowerCase().includes(q)) {
+        const starts = q && tLow.startsWith(q) ? 2 : (q && tLow.includes(q) ? 1 : 0);
+        sessResults.push({
+          type: 'session',
+          session: s,
+          score: starts,
+          updated: s.updated_at || 0,
+        });
+      }
+    }
+    sessResults.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return b.updated - a.updated;
+    });
+
+    const maxSess = q ? 30 : 12;
+    return [
+      ...projResults.slice(0, 12),
+      ...sessResults.slice(0, maxSess),
+    ];
+  }
+
+  function renderCmdkList() {
+    const listEl = $('#cmdkList');
+    const cntEl = $('#cmdkCount');
+    if (!listEl) return;
+    const q = ($('#cmdkInput')?.value || '').trim();
+    const items = cmdkState.items;
+    if (cntEl) cntEl.textContent = items.length ? `${items.length} 项匹配` : '';
+    if (!items.length) {
+      listEl.innerHTML = `<div class="cmdk-empty">没有匹配「${esc(q)}」的项目或对话</div>`;
+      return;
+    }
+    if (cmdkState.idx >= items.length) cmdkState.idx = items.length - 1;
+    if (cmdkState.idx < 0) cmdkState.idx = 0;
+
+    const folderSvg = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>';
+    const msgSvg = '<svg viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z"/></svg>';
+    const chatSvg = '<svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+
+    let lastType = '';
+    const html = items.map((it, idx) => {
+      let grpHdr = '';
+      if (it.type !== lastType) {
+        lastType = it.type;
+        grpHdr = `<div class="cmdk-group">${it.type === 'project' ? 'Projects' : '对话'}</div>`;
+      }
+      const onCls = idx === cmdkState.idx ? ' on' : '';
+      if (it.type === 'project') {
+        return grpHdr + `
+          <div class="cmdk-row${onCls}" data-cmdk-idx="${idx}">
+            <span class="cmdk-ico">${it.isBuiltinMsg ? msgSvg : folderSvg}</span>
+            <span class="cmdk-main">
+              <span class="cmdk-title">PROJECTS / ${hlMatchHtml(it.displayName, q)}</span>
+              <span class="cmdk-sub"><span>项目分组 · ${it.count} 个对话</span></span>
+            </span>
+            <span class="cmdk-tag">定位侧栏</span>
+          </div>`;
+      }
+      const s = it.session;
+      const engTag = s.is_resident ? 'BOT' : (s.engine === 'codex' ? 'CDX' : (s.engine === 'claude' ? 'CC' : 'AGY'));
+      const projTxt = s.is_resident ? 'PROJECTS / Messenger' : (s.project ? `PROJECTS / ${s.project}` : (s.pinned ? 'PINNED' : ''));
+      const nodeTxt = s.node ? (s.node_label || s.node) : '';
+      const metaParts = [projTxt, nodeTxt, s.short_id, relTime(s.updated_at)].filter(Boolean);
+      return grpHdr + `
+        <div class="cmdk-row${onCls}" data-cmdk-idx="${idx}">
+          <span class="cmdk-ico">${chatSvg}</span>
+          <span class="cmdk-main">
+            <span class="cmdk-title">${hlMatchHtml(s.title, q)}</span>
+            <span class="cmdk-sub"><span class="cmdk-tag">${esc(engTag)}</span><span>${esc(metaParts.join(' · '))}</span></span>
+          </span>
+          ${s.conv_id === state.selectedId ? '<span class="cmdk-tag">当前</span>' : ''}
+        </div>`;
+    }).join('');
+    listEl.innerHTML = html;
+    const activeRow = listEl.querySelector('.cmdk-row.on');
+    if (activeRow) activeRow.scrollIntoView({ block: 'nearest' });
+  }
+
+  function openCmdk() {
+    const modal = $('#cmdkModal');
+    const inp = $('#cmdkInput');
+    if (!modal || !inp) return;
+    cmdkState.open = true;
+    cmdkState.idx = 0;
+    inp.value = '';
+    cmdkState.items = buildCmdkItems('');
+    modal.classList.add('open');
+    renderCmdkList();
+    setTimeout(() => { inp.focus(); inp.select(); }, 10);
+  }
+
+  function closeCmdk() {
+    cmdkState.open = false;
+    $('#cmdkModal')?.classList.remove('open');
+  }
+
+  function commitCmdkSelection(idx = cmdkState.idx) {
+    const it = cmdkState.items[idx];
+    if (!it) return;
+    closeCmdk();
+    if (it.type === 'session') {
+      const s = it.session;
+      if (s.is_resident) {
+        state.projectsOpen = true;
+        state.projectOpenMap['__messenger__'] = true;
+        state.selectedSection = 'proj:__messenger__';
+      } else if (s.project) {
+        state.projectsOpen = true;
+        state.projectOpenMap[s.project] = true;
+        state.selectedSection = `proj:${s.project}`;
+      } else if (s.pinned) {
+        state.pinnedOpen = true;
+        state.selectedSection = 'pinned';
+      } else {
+        state.selectedSection = '';
+      }
+      try {
+        localStorage.setItem('agyhub.projectsOpen', state.projectsOpen ? '1' : '0');
+        localStorage.setItem('agyhub.projectOpenMap', JSON.stringify(state.projectOpenMap));
+      } catch {}
+      selectSession(s.conv_id);
+      if (!TOUCH.matches && state.mode === 'chat') {
+        setTimeout(() => $('#msgInput')?.focus(), 40);
+      }
+      return;
+    }
+    // Project selected: expand PROJECTS / xxxx, clear active chat pane (landing state), and highlight the project header in sidebar
+    const pKey = it.key;
+    state.projectsOpen = true;
+    state.projectOpenMap[pKey] = true;
+    try {
+      localStorage.setItem('agyhub.projectsOpen', '1');
+      localStorage.setItem('agyhub.projectOpenMap', JSON.stringify(state.projectOpenMap));
+    } catch {}
+    if (state.mode === 'term') disconnectTerminal();
+    state.selectedId = null;
+    state.selectedSection = '';
+    state.lastMsgSig = '';
+    state.activity = { busy: false, label: '' };
+    renderWorkingPill(state.activity);
+    syncHash();
+    updateHeader();
+    renderSessions();
+    if (NARROW.matches && !$('#rail').classList.contains('open')) {
+      openDrawer();
+    }
+    state.kbPicking = true;
+    setPickId(`sec:proj:${pKey}`, true);
+    if (document.activeElement && document.activeElement.blur) {
+      try { document.activeElement.blur(); } catch {}
+    }
+  }
+
+  $('#cmdkInput')?.addEventListener('input', e => {
+    cmdkState.idx = 0;
+    cmdkState.items = buildCmdkItems(e.target.value);
+    renderCmdkList();
+  });
+  $('#cmdkInput')?.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (cmdkState.items.length) {
+        cmdkState.idx = (cmdkState.idx + 1) % cmdkState.items.length;
+        renderCmdkList();
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (cmdkState.items.length) {
+        cmdkState.idx = (cmdkState.idx - 1 + cmdkState.items.length) % cmdkState.items.length;
+        renderCmdkList();
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      commitCmdkSelection(cmdkState.idx);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeCmdk();
+    }
+  });
+  $('#cmdkList')?.addEventListener('click', e => {
+    const row = e.target.closest('[data-cmdk-idx]');
+    if (!row) return;
+    commitCmdkSelection(Number(row.dataset.cmdkIdx));
+  });
+  $('#cmdkList')?.addEventListener('mousemove', e => {
+    const row = e.target.closest('[data-cmdk-idx]');
+    if (!row) return;
+    const idx = Number(row.dataset.cmdkIdx);
+    if (idx !== cmdkState.idx) {
+      cmdkState.idx = idx;
+      $$('#cmdkList .cmdk-row').forEach(r => r.classList.toggle('on', Number(r.dataset.cmdkIdx) === idx));
+    }
+  });
+  $('#cmdkModal')?.addEventListener('click', e => {
+    if (e.target === $('#cmdkModal')) closeCmdk();
+  });
+
   // Desktop keyboard shortcuts:
+  // - Cmd+K (or Ctrl+K outside terminal) -> open Spotlight quick search palette
   // - Ctrl+Shift+N -> open New Session modal defaulted to personal AGY Gemini-4-Neon(medium) (leaves Ctrl+N free for macOS cursor-down)
   // - Ctrl+T -> pin/unpin current session
   // - Ctrl+X -> close current Working session (when no text is selected)
@@ -9135,6 +9501,22 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   // - ArrowUp / ArrowDown -> move highlight; ArrowRight / Enter -> enter highlighted session; Escape -> cancel
   document.addEventListener('keydown', async e => {
     if (e.isComposing) return;
+    const isCmdK = (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'k' || e.code === 'KeyK'));
+    const isCtrlK = (!e.metaKey && e.ctrlKey && !e.altKey && !e.shiftKey && !(state.selectedId && state.mode === 'term') && (e.key.toLowerCase() === 'k' || e.code === 'KeyK'));
+    if (isCmdK || isCtrlK) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cmdkState.open) closeCmdk();
+      else openCmdk();
+      return;
+    }
+    if (cmdkState.open) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeCmdk();
+      }
+      return;
+    }
     if (state.selectedId && state.mode === 'term') return;
 
     if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey) {

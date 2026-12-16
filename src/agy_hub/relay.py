@@ -78,6 +78,21 @@ def _bundled_skill_path() -> Optional[pathlib.Path]:
     return None
 
 
+def _bundled_llmgw_skill_paths() -> Tuple[Optional[pathlib.Path], Optional[pathlib.Path]]:
+    """Locate bundled llm-gateway SKILL.md and llmgw-run script."""
+    skill_md = None
+    for cand in (_PKG_DIR / "LLM_GATEWAY_SKILL.md", _PKG_DIR.parent.parent / "skills" / "llm-gateway" / "SKILL.md"):
+        if cand.is_file():
+            skill_md = cand
+            break
+    run_sh = None
+    for cand in (_PKG_DIR / "llmgw-run", _PKG_DIR.parent.parent / "skills" / "llm-gateway" / "scripts" / "llmgw-run"):
+        if cand.is_file():
+            run_sh = cand
+            break
+    return skill_md, run_sh
+
+
 def bundle_version() -> str:
     h = hashlib.sha1()
     for name in _BUNDLE_FILES:
@@ -89,11 +104,18 @@ def bundle_version() -> str:
     if sp is not None:
         h.update(b"SKILL.md")
         h.update(sp.read_bytes())
+    lg_md, lg_run = _bundled_llmgw_skill_paths()
+    if lg_md is not None:
+        h.update(b"LLM_GATEWAY_SKILL.md")
+        h.update(lg_md.read_bytes())
+    if lg_run is not None:
+        h.update(b"llmgw-run")
+        h.update(lg_run.read_bytes())
     return h.hexdigest()[:12]
 
 
 def build_bundle() -> bytes:
-    """tar.gz of the python package + bundled SKILL.md (no vendor assets)."""
+    """tar.gz of the python package + bundled skills (no vendor assets)."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for name in _BUNDLE_FILES:
@@ -103,6 +125,11 @@ def build_bundle() -> bytes:
         sp = _bundled_skill_path()
         if sp is not None:
             tar.add(str(sp), arcname="agy_hub/SKILL.md")
+        lg_md, lg_run = _bundled_llmgw_skill_paths()
+        if lg_md is not None:
+            tar.add(str(lg_md), arcname="agy_hub/LLM_GATEWAY_SKILL.md")
+        if lg_run is not None:
+            tar.add(str(lg_run), arcname="agy_hub/llmgw-run")
     return buf.getvalue()
 
 

@@ -1097,6 +1097,7 @@ class Conversation:
     starred: bool = False
     archived: bool = False
     resident_info: Optional[Dict[str, str]] = None
+    llmgw_app: str = ""
 
     @property
     def uid(self) -> str:
@@ -1138,11 +1139,125 @@ def engine_badge(engine: str) -> str:
     return {"agy": "[AGY]", "codex": "[Codex]", "claude": "[CC]", "cursor": "[Cursor]", "gemini": "[Gemini]"}.get(engine, f"[{engine}]")
 
 
-def engine_resume_cmd(conv: Conversation) -> List[str]:
+DEFAULT_LLMGW_APP = (os.environ.get("AGY_HUB_LLMGW_APP") or "bric_feed_zt").strip() or "bric_feed_zt"
+DEFAULT_LLMGW_BASE_URL = (os.environ.get("LLMGW_BASE_URL") or "https://llmbox-global.byteintl.net").strip().rstrip("/")
+_AGY_LLMGW_STRIP_VARS = (
+    "AGY_LLM_GATEWAY_URL",
+    "AGY_LLM_GATEWAY_API_KEY",
+    "AGY_LLM_GATEWAY_HEADERS",
+    "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+    "AGY_LLM_GATEWAY_MODELS",
+    "AGY_LLM_GATEWAY_TIER_PRO",
+    "AGY_LLM_GATEWAY_TIER_FLASH",
+    "AGY_LLM_GATEWAY_TIER_FLASH_LITE",
+)
+
+
+def available_llmgw_app(app: Optional[str] = None) -> str:
+    """Return configured LLM-Gateway app name if local SK env/file is readable, else empty string."""
+    name = (app or DEFAULT_LLMGW_APP).strip()
+    if not name:
+        return ""
+    if (os.environ.get("LLMGW_APP_SK") or "").strip():
+        return name
+    env_file = pathlib.Path.home() / ".config" / "llmbox" / "apps" / f"{name}.env"
+    try:
+        if env_file.is_file() and os.access(env_file, os.R_OK):
+            return name
+    except OSError:
+        pass
+    return ""
+
+
+def parse_agy_model_spec(model: Optional[str]) -> Tuple[Optional[str], str]:
+    """Parse model spec like 'llmgw:neon' or 'llmgw:bric_feed_zt:neon-high' -> (resolved_model, llmgw_app)."""
+    raw = (model or "").strip()
+    if not raw:
+        return None, ""
+    if raw.lower().startswith("llmgw:"):
+        rest = raw[6:].strip()
+        app = DEFAULT_LLMGW_APP
+        m_part = rest
+        if ":" in rest:
+            a, m_part = rest.split(":", 1)
+            if a.strip():
+                app = a.strip()
+        resolved = resolve_model_alias("agy", m_part.strip() or "neon")
+        return resolved, app
+    return resolve_model_alias("agy", raw), ""
+
+
+def _wrap_agy_cmd(agy_args: List[str], llmgw_app: str = "", model: Optional[str] = None) -> List[str]:
+    app = (llmgw_app or "").strip()
+    if app:
+        hub_py = str(pathlib.Path(__file__).resolve())
+        return [sys.executable, hub_py, "_llmgw-exec", app, (model or "gemini-4-neon-medium"), "--"] + agy_args
+    # Strip any inherited AGY_LLM_GATEWAY_* vars so personal AGY sessions stay strictly isolated
+    cmd = ["env"]
+    for k in _AGY_LLMGW_STRIP_VARS:
+        cmd += ["-u", k]
+    return cmd + agy_args
+
+
+def _llmgw_exec_main(argv: List[str]) -> None:
+    """Internal launcher: read LLM-Gateway SK from ~/.config/llmbox/apps/<app>.env and exec agy (zero SK exposure in ps/tmux)."""
+    if len(argv) < 3 or "--" not in argv:
+        sys.stderr.write("usage: hub.py _llmgw-exec <app> <model> -- <agy args...>\n")
+        sys.exit(2)
+    sep = argv.index("--")
+    app = argv[0].strip()
+    model = argv[1].strip() or "gemini-4-neon-medium"
+    agy_cmd = argv[sep + 1:]
+    if not agy_cmd:
+        sys.exit(2)
+    sk = (os.environ.get("LLMGW_APP_SK") or "").strip()
+    if not sk:
+        env_file = pathlib.Path.home() / ".config" / "llmbox" / "apps" / f"{app}.env"
+        if env_file.is_file():
+            for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if line.startswith("LLMGW_APP_SK="):
+                    sk = line.split("=", 1)[1].strip().strip("\"' ")
+                    break
+    if not sk:
+        sys.stderr.write(f"agy-hub _llmgw-exec: missing SK for app '{app}' (~/.config/llmbox/apps/{app}.env)\n")
+        sys.exit(1)
+
+    models_csv = model
+    tier_pro = tier_flash = tier_lite = model
+    if model == "gemini-4-neon" or model.startswith("gemini-4-neon-"):
+        models_csv = "gemini-4-neon-high,gemini-4-neon-xhigh,gemini-4-neon-medium,gemini-4-neon-low"
+        tier_pro, tier_flash, tier_lite = "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low"
+    elif model == "gemini-4-carbon" or model.startswith("gemini-4-carbon-"):
+        models_csv = "gemini-4-carbon-high,gemini-4-carbon-medium,gemini-4-carbon-low"
+        tier_pro, tier_flash, tier_lite = "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low"
+    elif model == "gemini-4-hydrogen" or model.startswith("gemini-4-hydrogen-"):
+        models_csv = "gemini-4-hydrogen-high,gemini-4-hydrogen-medium,gemini-4-hydrogen-low"
+        tier_pro, tier_flash, tier_lite = "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low"
+
+    env = os.environ.copy()
+    for k in ("GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_API_KEY"):
+        env.pop(k, None)
+    env["AGY_LLM_GATEWAY_URL"] = DEFAULT_LLMGW_BASE_URL
+    env["AGY_LLM_GATEWAY_API_KEY"] = sk
+    env["AGY_LLM_GATEWAY_HEADERS"] = json.dumps({"X-Source": app})
+    env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = os.environ.get("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "openai")
+    env["AGY_LLM_GATEWAY_MODELS"] = models_csv
+    env["AGY_LLM_GATEWAY_TIER_PRO"] = tier_pro
+    env["AGY_LLM_GATEWAY_TIER_FLASH"] = tier_flash
+    env["AGY_LLM_GATEWAY_TIER_FLASH_LITE"] = tier_lite
+    os.execvpe(agy_cmd[0], agy_cmd, env)
+
+
+def engine_resume_cmd(conv: Conversation, model: Optional[str] = None) -> List[str]:
     if conv.engine == "codex":
         base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
         return base + ["--dangerously-bypass-approvals-and-sandbox", "-c", "check_for_update_on_startup=false", "resume", conv.conv_id]
-    return ["agy", "--dangerously-skip-permissions", "-r", conv.conv_id]
+    agy_args = ["agy", "--dangerously-skip-permissions", "-r", conv.conv_id]
+    resolved_m = resolve_model_alias("agy", model) if model else None
+    if resolved_m:
+        agy_args += ["--model", resolved_m]
+    return _wrap_agy_cmd(agy_args, llmgw_app=conv.llmgw_app, model=resolved_m)
 
 
 _AGY_MODEL_ALIASES: Dict[str, str] = {
@@ -1199,8 +1314,17 @@ def resolve_model_alias(engine: str, model: Optional[str]) -> Optional[str]:
     return m
 
 
-def engine_new_cmd(engine: str, prompt: str, model: Optional[str] = None, effort: Optional[str] = None) -> List[str]:
+def engine_new_cmd(engine: str, prompt: str, model: Optional[str] = None, effort: Optional[str] = None, llmgw_app: str = "") -> List[str]:
     cleaned = prompt.strip()
+    if engine == "agy":
+        resolved_model, parsed_app = parse_agy_model_spec(model)
+        eff_app = (llmgw_app or parsed_app or "").strip()
+        cmd = ["agy", "--dangerously-skip-permissions"]
+        if resolved_model:
+            cmd += ["--model", resolved_model]
+        if cleaned:
+            cmd += ["-i", cleaned]
+        return _wrap_agy_cmd(cmd, llmgw_app=eff_app, model=resolved_model)
     resolved_model = resolve_model_alias(engine, model)
     if engine == "codex":
         base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
@@ -1463,7 +1587,7 @@ def get_tmux_windows(session: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]]
                 "-t",
                 session,
                 "-F",
-                "#{window_id}\t#{window_index}\t#{@agy_conv_id}\t#{@agy_hub}\t#{@agy_pending_title}\t#{@agy_pending_ts}\t#{@agy_pending_cwd}\t#{window_name}\t#{@agy_pending_engine}\t#{@agy_pending_custom_title}",
+                "#{window_id}\t#{window_index}\t#{@agy_conv_id}\t#{@agy_hub}\t#{@agy_pending_title}\t#{@agy_pending_ts}\t#{@agy_pending_cwd}\t#{window_name}\t#{@agy_pending_engine}\t#{@agy_pending_custom_title}\t#{@agy_pending_llmgw_app}",
             ],
             stderr=subprocess.DEVNULL,
             text=True,
@@ -1480,6 +1604,7 @@ def get_tmux_windows(session: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]]
         wid, widx, cid, is_hub, p_title, p_ts, p_cwd, wname = [p.strip() for p in parts[:8]]
         p_eng = parts[8].strip() if len(parts) >= 9 and parts[8].strip() else "agy"
         p_custom_title = parts[9].strip() if len(parts) >= 10 else ""
+        p_llmgw_app = parts[10].strip() if len(parts) >= 11 else ""
         if cid:
             mapping[cid] = (wid, widx)
         elif is_hub != "1" and (p_ts or p_title):
@@ -1488,6 +1613,7 @@ def get_tmux_windows(session: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]]
                 "window_index": widx,
                 "title": p_title or wname or f"new-{p_eng}",
                 "custom_title": p_custom_title,
+                "llmgw_app": p_llmgw_app,
                 "ts": p_ts,
                 "cwd": p_cwd,
                 "engine": p_eng,
@@ -1592,6 +1718,7 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
             summary = ""
 
         res_info = resident_map.get(cid)
+        agy_ext = ext_meta.get(cid) if isinstance(ext_meta.get(cid), dict) else {}
         c = Conversation(
             conv_id=cid,
             title=title,
@@ -1609,6 +1736,7 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
             starred=bool(ann.get("starred", False)),
             archived=bool(ann.get("archived", False)) or fts_archived,
             resident_info=res_info,
+            llmgw_app=str(agy_ext.get("llmgw_app") or "").strip(),
         )
         # Keep tmux window name synced with latest renamed title
         if c.tmux_window_id and title != "(untitled)":
@@ -1646,11 +1774,19 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
                         matched_conv.title = p_custom_title
                     except Exception:
                         pass
+                p_llmgw_app = (pw.get("llmgw_app") or "").strip()
+                if p_llmgw_app:
+                    try:
+                        _save_ext_meta_field(matched_conv.uid, "llmgw_app", p_llmgw_app)
+                        matched_conv.llmgw_app = p_llmgw_app
+                    except Exception:
+                        pass
                 for opt, val in (
                     ("@agy_conv_id", matched_conv.uid),
                     ("@agy_pending_ts", ""),
                     ("@agy_pending_title", ""),
                     ("@agy_pending_custom_title", ""),
+                    ("@agy_pending_llmgw_app", ""),
                     ("@agy_pending_engine", ""),
                 ):
                     subprocess.run(
@@ -1681,6 +1817,7 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
                         is_running=True,
                         tmux_window_id=pw["window_id"],
                         tmux_window_index=pw["window_index"],
+                        llmgw_app=(pw.get("llmgw_app") or "").strip(),
                     )
                 )
 
@@ -2138,12 +2275,16 @@ def launch_new_session_tmux(
     effort: Optional[str] = None,
     title_override: Optional[str] = None,
     detached: bool = False,
+    llmgw_app: str = "",
 ) -> Optional[Tuple[str, str]]:
     clean_prompt = sanitize_one_line(prompt)
     clean_title = sanitize_one_line(title_override or "") or clean_prompt or f"new-{engine}"
     prefix = "cdx:" if engine == "codex" else ""
     win_name = truncate_display(prefix + clean_title, 24, ellipsis="...")
-    cmd_str = " ".join(shlex.quote(a) for a in engine_new_cmd(engine, prompt, model=model, effort=effort))
+    eff_app = llmgw_app
+    if engine == "agy" and not eff_app and model:
+        _, eff_app = parse_agy_model_spec(model)
+    cmd_str = " ".join(shlex.quote(a) for a in engine_new_cmd(engine, prompt, model=model, effort=effort, llmgw_app=eff_app))
     tmux_args = ["tmux", "new-window"]
     if detached:
         tmux_args.append("-d")
@@ -2175,6 +2316,7 @@ def launch_new_session_tmux(
             for opt, val in (
                 ("@agy_pending_title", clean_title),
                 ("@agy_pending_custom_title", custom_t),
+                ("@agy_pending_llmgw_app", eff_app),
                 ("@agy_pending_ts", now_s),
                 ("@agy_pending_cwd", cwd),
                 ("@agy_pending_engine", engine),
@@ -4935,6 +5077,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] == "update":
         cmd_update()
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "_llmgw-exec":
+        _llmgw_exec_main(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "web":
         _this_dir = pathlib.Path(__file__).resolve().parent

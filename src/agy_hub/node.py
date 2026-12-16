@@ -246,6 +246,47 @@ def _ensure_skill_links() -> None:
     except Exception as e:
         _log(f"[node] 同步 agy-hub skill 失败: {e}")
 
+    # Also sync bundled llm-gateway skill + llmgw-run helper if present
+    lg_src = _THIS_DIR / "LLM_GATEWAY_SKILL.md"
+    if lg_src.is_file():
+        lg_dir = pathlib.Path.home() / ".agy-hub" / "llm-gateway-skill"
+        try:
+            lg_dir.mkdir(parents=True, exist_ok=True)
+            lg_md = lg_dir / "SKILL.md"
+            if lg_md.is_symlink() or lg_md.exists():
+                if not (lg_md.is_symlink() and lg_md.resolve() == lg_src.resolve()):
+                    lg_md.unlink()
+                    lg_md.symlink_to(lg_src)
+            else:
+                lg_md.symlink_to(lg_src)
+            lg_run_src = _THIS_DIR / "llmgw-run"
+            if lg_run_src.is_file():
+                try:
+                    os.chmod(lg_run_src, 0o755)
+                except OSError:
+                    pass
+                sc_dir = lg_dir / "scripts"
+                sc_dir.mkdir(parents=True, exist_ok=True)
+                sc_link = sc_dir / "llmgw-run"
+                if sc_link.is_symlink() or sc_link.exists():
+                    if not (sc_link.is_symlink() and sc_link.resolve() == lg_run_src.resolve()):
+                        sc_link.unlink()
+                        sc_link.symlink_to(lg_run_src)
+                else:
+                    sc_link.symlink_to(lg_run_src)
+            for base in (pathlib.Path.home() / ".agents" / "skills", pathlib.Path.home() / ".claude" / "skills"):
+                base.mkdir(parents=True, exist_ok=True)
+                dst = base / "llm-gateway"
+                if dst.is_symlink():
+                    if dst.resolve() != lg_dir.resolve():
+                        dst.unlink()
+                        dst.symlink_to(lg_dir)
+                elif not dst.exists():
+                    dst.symlink_to(lg_dir)
+                    _log(f"[node] 已安装 llm-gateway skill: {dst} -> {lg_dir}")
+        except Exception as e:
+            _log(f"[node] 同步 llm-gateway skill 失败: {e}")
+
 
 def cmd_node(argv) -> None:
     p = argparse.ArgumentParser(prog="agy-hub node", description="Run this machine as an edge node of the Abox AGY Hub.")

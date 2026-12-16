@@ -3497,6 +3497,7 @@ def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
         "attention": att,
         "ui_state": ui_state,
         "ui_summary": ui_summary,
+        "llmgw_app": c.llmgw_app or "",
     }
 
 
@@ -3522,7 +3523,7 @@ def _find_conv_by_id(conv_id: str, session: str) -> Optional[_hub.Conversation]:
     return None
 
 
-def _ensure_conv_tmux_window(conv: _hub.Conversation, session: str) -> Optional[str]:
+def _ensure_conv_tmux_window(conv: _hub.Conversation, session: str, model: Optional[str] = None) -> Optional[str]:
     """Ensure a non-resident conversation has a live tmux window (detached). Returns window_id."""
     if conv.resident_info:
         return None
@@ -3534,7 +3535,7 @@ def _ensure_conv_tmux_window(conv: _hub.Conversation, session: str) -> Optional[
     cwd = conv.workspace if conv.workspace and os.path.isdir(conv.workspace) else os.getcwd()
     prefix = "cdx:" if conv.engine == "codex" else ""
     win_name = _hub.truncate_display(prefix + (_hub.sanitize_one_line(conv.title) or conv.engine), 24, ellipsis="…")
-    cmd_str = " ".join(shlex.quote(a) for a in _hub.engine_resume_cmd(conv))
+    cmd_str = " ".join(shlex.quote(a) for a in _hub.engine_resume_cmd(conv, model=model))
     try:
         win_id = subprocess.check_output(
             [
@@ -5903,6 +5904,18 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/meta":
+            llmgw_app = _hub.available_llmgw_app()
+            agy_models = [
+                {"id": "neon", "label": "Gemini 4 Neon (Medium)", "desc": "个人额度 · 默认推荐"},
+                {"id": "neon-high", "label": "Gemini 4 Neon (High)", "desc": "个人额度 · 深度思考"},
+                {"id": "carbon", "label": "Gemini 4 Carbon (High)", "desc": "个人额度 · 旗舰"},
+                {"id": "opus", "label": "Claude Opus 5.5", "desc": "个人额度 · 3P"},
+            ]
+            if llmgw_app:
+                agy_models.extend([
+                    {"id": "llmgw:neon", "label": "Gemini 4 Neon (Medium)", "desc": f"LLMGateway · {llmgw_app} 额度", "llmgw_app": llmgw_app},
+                    {"id": "llmgw:neon-high", "label": "Gemini 4 Neon (High)", "desc": f"LLMGateway · {llmgw_app} 额度", "llmgw_app": llmgw_app},
+                ])
             self._send_json({
                 "ok": True,
                 "default_cwd": server.default_cwd,
@@ -5910,13 +5923,9 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "hostname": socket.gethostname(),
                 "nodes": _RELAY.list_nodes(),
                 "quick_actions": _load_quick_actions(),
+                "llmgw_app": llmgw_app,
                 "models": {
-                    "agy": [
-                        {"id": "neon", "label": "Gemini 4 Neon (Medium)", "desc": "个人额度 · 默认推荐"},
-                        {"id": "neon-high", "label": "Gemini 4 Neon (High)", "desc": "个人额度 · 深度思考"},
-                        {"id": "carbon", "label": "Gemini 4 Carbon (High)", "desc": "个人额度 · 旗舰"},
-                        {"id": "opus", "label": "Claude Opus 5.5", "desc": "个人额度 · 3P"},
-                    ],
+                    "agy": agy_models,
                     "codex": [
                         {"id": "gemini", "label": "Gemini 4 Neon (LLMBox)", "desc": "公司企业额度 · 默认 medium"},
                         {"id": "llmbox-hydrogen", "label": "Gemini 4 Hydrogen (LLMBox)", "desc": "公司企业额度"},
@@ -6376,7 +6385,14 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "tmux_unavailable"}, status=500)
                 return
 
-            resolved_model = _hub.resolve_model_alias(engine, model)
+            llmgw_app = ""
+            if engine == "agy":
+                resolved_model, llmgw_app = _hub.parse_agy_model_spec(model)
+                if llmgw_app and not _hub.available_llmgw_app(llmgw_app):
+                    self._send_json({"ok": False, "error": f"llmgw_sk_missing: 未配置 ~/.config/llmbox/apps/{llmgw_app}.env"}, status=400)
+                    return
+            else:
+                resolved_model = _hub.resolve_model_alias(engine, model)
             launched = _hub.launch_new_session_tmux(
                 session=server.tmux_session,
                 prompt=prompt,
@@ -6386,6 +6402,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 effort=effort,
                 title_override=title,
                 detached=True,
+                llmgw_app=llmgw_app,
             )
             if not launched:
                 self._send_json({"ok": False, "error": "launch_failed"}, status=500)
@@ -6490,10 +6507,49 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             if not os.path.isdir(cur_cwd):
                 cur_cwd = server.default_cwd
             was_pinned = bool(conv.pinned if conv else csess.get("pinned"))
-            resolved_model = _hub.resolve_model_alias(target_engine, target_model) if target_model else ""
+            target_llmgw_app = ""
+            if target_engine == "agy":
+                resolved_model_opt, target_llmgw_app = _hub.parse_agy_model_spec(target_model)
+                resolved_model = resolved_model_opt or ""
+                if target_llmgw_app and not _hub.available_llmgw_app(target_llmgw_app):
+                    self._send_json({"ok": False, "error": f"llmgw_sk_missing: 未配置 ~/.config/llmbox/apps/{target_llmgw_app}.env"}, status=400)
+                    return
+            else:
+                resolved_model = _hub.resolve_model_alias(target_engine, target_model) if target_model else ""
 
-            # Case 1: Same engine -> switch model in-place inside current session
+            # Case 1: Same engine -> switch model in-place (or restart_resume when AGY quota source changes)
             if target_engine == cur_engine:
+                if cur_engine == "agy" and conv and (target_llmgw_app != (conv.llmgw_app or "")):
+                    # Quota source changed (Personal <-> LLMGateway): persist new llmgw_app and restart tmux with `agy -r <id> --model <m>`
+                    _hub._save_ext_meta_field(conv.uid, "llmgw_app", target_llmgw_app)
+                    conv.llmgw_app = target_llmgw_app
+                    if conv.tmux_window_id:
+                        try:
+                            subprocess.run(
+                                ["tmux", "kill-window", "-t", conv.tmux_window_id],
+                                stderr=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL,
+                                timeout=3.0,
+                            )
+                        except Exception:
+                            pass
+                        conv.tmux_window_id = None
+                    new_win = _ensure_conv_tmux_window(conv, server.tmux_session, model=resolved_model or None)
+                    if not new_win:
+                        self._send_json({"ok": False, "error": "restart_resume_failed"}, status=500)
+                        return
+                    conv.tmux_window_id = new_win
+                    _FRESH_LAUNCH_WINDOWS[new_win] = time.time()
+                    _invalidate_sessions_cache()
+                    self._send_json({
+                        "ok": True,
+                        "mode": "restart_resume",
+                        "conv_id": cur_id,
+                        "llmgw_app": target_llmgw_app,
+                        "model": resolved_model,
+                        "session": _serialize_conv(conv),
+                    })
+                    return
                 cmd_txt = f"/model {resolved_model}".strip() if resolved_model else "/model"
                 if cur_engine == "claude":
                     ok, res = _send_to_claude(csess, cmd_txt)
@@ -6620,6 +6676,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 effort=target_effort or None,
                 title_override=cur_title,
                 detached=True,
+                llmgw_app=target_llmgw_app if target_engine == "agy" else "",
             )
             if not launched:
                 self._send_json({"ok": False, "error": "launch_failed"}, status=500)

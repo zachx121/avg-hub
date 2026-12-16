@@ -807,6 +807,19 @@ body.pin-reordering, body.pin-reordering * {
 }
 .hdr-qfill.warn { background: var(--warn); }
 .hdr-qfill.err { background: var(--err); }
+.hdr-llmgw-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 600;
+  background: color-mix(in srgb, var(--acc) 12%, transparent);
+  color: var(--acc);
+  border: 1px solid color-mix(in srgb, var(--acc) 30%, transparent);
+  white-space: nowrap;
+}
+.badge.gw {
+  background: color-mix(in srgb, var(--acc) 14%, transparent);
+  color: var(--acc);
+}
 .hdr-qstack[data-tip]::after {
   content: attr(data-tip);
   position: absolute; left: 50%; top: calc(100% + 7px);
@@ -2916,7 +2929,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <div class="field">
       <label>引擎与额度来源</label>
       <div class="seg" id="newEngineSeg" style="width:fit-content;flex-wrap:wrap">
-        <button data-e="agy" class="on" style="height:30px;padding:0 12px;font-size:12.5px">AGY · 个人</button>
+        <button data-e="agy" class="on" style="height:30px;padding:0 12px;font-size:12.5px">AGY</button>
         <button data-e="codex" style="height:30px;padding:0 12px;font-size:12.5px">Codex · LLMBox</button>
         <button data-e="claude" style="height:30px;padding:0 12px;font-size:12.5px">Claude · CC</button>
       </div>
@@ -2982,7 +2995,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <div class="field">
       <label>目标引擎与额度来源</label>
       <div class="seg" id="swEngineSeg" style="width:fit-content;flex-wrap:wrap">
-        <button data-e="agy" style="height:30px;padding:0 12px;font-size:12.5px">AGY · 个人</button>
+        <button data-e="agy" style="height:30px;padding:0 12px;font-size:12.5px">AGY</button>
         <button data-e="codex" style="height:30px;padding:0 12px;font-size:12.5px">Codex · LLMBox</button>
         <button data-e="claude" style="height:30px;padding:0 12px;font-size:12.5px">Claude · CC</button>
       </div>
@@ -3900,6 +3913,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
           : (s.engine === 'claude' ? '<span class="badge cc">CC</span>' : '<span class="badge agy">AGY</span>'))
+        + (s.llmgw_app ? `<span class="badge gw" title="LLMGateway · ${esc(s.llmgw_app)}">GW</span>` : '')
         + (s.node ? `<span class="badge node" title="运行在节点 ${esc(s.node_label || s.node)}">${esc(s.node_label || String(s.node).toUpperCase())}</span>` : '');
       const ctxPct = (s.conv_id === state.selectedId && state.currentCtx && typeof state.currentCtx.used_pct === 'number')
         ? state.currentCtx.used_pct
@@ -4270,7 +4284,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
     const qBars = [];
     const qTips = [];
-    if (s.engine === 'agy') {
+    let quotaHtml = '';
+    if (s.llmgw_app) {
+      // Sessions routed through LLMGateway use dedicated app quota — never mix with personal engine quota bars
+      quotaHtml = `<span class="hdr-sep">·</span><span class="hdr-llmgw-pill" title="当前对话走 LLMGateway 应用额度（${esc(s.llmgw_app)}），与个人额度完全隔离">LLMGateway · ${esc(s.llmgw_app)}</span>`;
+    } else if (s.engine === 'agy') {
       if (state.quota?.g5) {
         const g5 = state.quota.g5;
         const p5 = Math.min(100, Math.max(0, Number(g5.used_pct || 0)));
@@ -4322,9 +4340,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
     }
     const qSummary = qTips.join(' · ');
-    const quotaHtml = qBars.length
-      ? `<span class="hdr-sep">·</span><span class="hdr-qstack" id="hdrQuotaStack" data-tip="${esc(qSummary + ' (点击刷新)')}">${qBars.join('')}</span>`
-      : '';
+    if (!quotaHtml) {
+      quotaHtml = qBars.length
+        ? `<span class="hdr-sep">·</span><span class="hdr-qstack" id="hdrQuotaStack" data-tip="${esc(qSummary + ' (点击刷新)')}">${qBars.join('')}</span>`
+        : '';
+    }
     const parentSess = s.spawned_by ? state.sessions.find(x => x.conv_id === s.spawned_by) : null;
     const parentBtnHtml = parentSess
       ? `<button type="button" class="hdr-parent-btn" id="hdrParentBtn" title="返回主对话: ${esc(parentSess.title)}">← ${esc(parentSess.title)}</button>`
@@ -7497,6 +7517,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (/opus/.test(low) && hasId('claude-opus-5-5')) return 'claude-opus-5-5';
       if (/sonnet/.test(low) && hasId('claude-sonnet-5-5')) return 'claude-sonnet-5-5';
     } else if (eng === 'agy') {
+      if (s.llmgw_app) {
+        if (/neon/.test(low) && /high/.test(low) && hasId('llmgw:neon-high')) return 'llmgw:neon-high';
+        if (hasId('llmgw:neon')) return 'llmgw:neon';
+      }
       if (/neon/.test(low) && /high/.test(low) && hasId('neon-high')) return 'neon-high';
       if (/neon/.test(low) && hasId('neon')) return 'neon';
       if (/carbon/.test(low) && hasId('carbon')) return 'carbon';
@@ -7531,14 +7555,19 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const efField = $('#swEffortField');
     if (efField) efField.style.display = (swState.engine === 'agy') ? 'none' : '';
     const isCross = swState.engine !== swState.origEngine;
+    const targetIsGw = (swState.model || '').startsWith('llmgw:');
+    const origIsGw = Boolean(swState.origLlmgwApp);
+    const isQuotaSwitch = !isCross && swState.engine === 'agy' && (targetIsGw !== origIsGw);
     const hintEl = $('#swHintBox');
     const okBtn = $('#confirmSwitchBtn');
     if (hintEl) {
       hintEl.textContent = isCross
         ? '跨引擎交接：将自动把最近对话上下文、原会话记录路径、标题、Milestones、Resources 与置顶位置迁至新引擎对话，原对话保留在 Completed。'
-        : '同引擎切换：将直接在当前对话内切换模型，保留原会话与上下文。';
+        : (isQuotaSwitch
+          ? '切换额度来源：将重启当前 AGY 进程并以新额度恢复原对话（保留原会话与上下文，额度完全隔离）。'
+          : '同引擎切换：将直接在当前对话内切换模型，保留原会话与上下文。');
     }
-    if (okBtn) okBtn.textContent = isCross ? '交接并切换' : '切换模型';
+    if (okBtn) okBtn.textContent = isCross ? '交接并切换' : (isQuotaSwitch ? '切换额度并重启' : '切换模型');
   }
 
   function openSwitchModal() {
@@ -7551,6 +7580,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       convId: s.conv_id,
       origEngine: eng,
       origModel: curModelId,
+      origLlmgwApp: s.llmgw_app || '',
       engine: eng,
       model: curModelId,
       effort: 'medium',
@@ -7589,7 +7619,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const card = e.target.closest('.m-card[data-mid]');
     if (!card) return;
     swState.model = card.dataset.mid;
-    $$('#swModelGrid .m-card').forEach(c => c.classList.toggle('on', c === card));
+    renderSwitchModels();
   });
   $('#swEffortSeg')?.addEventListener('click', e => {
     const btn = e.target.closest('button[data-ef]');
@@ -7617,6 +7647,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (res?.mode === 'in_place') {
         toast(`已发送切模型指令: ${res.command || swState.model}`);
         setTimeout(() => { loadMessages(false); loadSessions(); }, 1000);
+      } else if (res?.mode === 'restart_resume') {
+        if (res.session) {
+          const idx = state.sessions.findIndex(x => x.conv_id === swState.convId);
+          if (idx >= 0) state.sessions[idx] = { ...state.sessions[idx], ...res.session };
+        }
+        renderSessions();
+        updateHeader();
+        toast(res.llmgw_app ? `已切换至 LLMGateway (${res.llmgw_app}) 并恢复原对话` : '已切回 AGY 个人额度并恢复原对话');
+        setTimeout(() => { loadMessages(false); loadSessions(); }, 1200);
       } else {
         let newId = res?.new_conv_id || res?.session?.conv_id || '';
         if (res?.session && newId) {

@@ -1,0 +1,101 @@
+#!/bin/bash
+# 用 LLM Gateway 某个 Application 的 SK 启动 codex / agy, 用量记在该应用上 (不走个人 SSO, 不经过 ttadk)。
+# 用法:
+#   llmgw-run <应用名> codex [codex 参数...]    例: llmgw-run bric_feed_zt codex exec --skip-git-repo-check - < prompt.md
+#   llmgw-run <应用名> agy   [agy 参数...]      例: llmgw-run bric_feed_zt agy -p "总结一下当前目录"
+#   llmgw-run <应用名> models                   列出该应用能用的模型 (顺带验证 SK)
+# 环境变量:
+#   LLMGW_MODEL     模型, 默认 gpt-5.6-terra (参数里自己写了 -m / --model 则以参数为准)
+#   LLMGW_BASE_URL  网关基址, 默认 https://llmbox-global.byteintl.net
+# SK 存放: ~/.config/llmbox/apps/<应用名>.env, 一行 LLMGW_APP_SK=sk-..., chmod 600。详见 SKILL.md §8。
+set -euo pipefail
+
+APP="${1:?用法: llmgw-run <应用名> codex|agy|models [参数...]}"
+TOOL="${2:?用法: llmgw-run <应用名> codex|agy|models [参数...]}"
+shift 2
+MODEL="${LLMGW_MODEL:-gpt-5.6-terra}"
+BASE="${LLMGW_BASE_URL:-https://llmbox-global.byteintl.net}"
+BASE="${BASE%/}"
+
+if [ -z "${LLMGW_APP_SK:-}" ]; then
+    f="$HOME/.config/llmbox/apps/$APP.env"
+    [ -r "$f" ] || { echo "llmgw-run: 找不到 $f (一行 LLMGW_APP_SK=sk-..., chmod 600)" >&2; exit 1; }
+    LLMGW_APP_SK=$(sed -n 's/^LLMGW_APP_SK=//p' "$f" | tr -d "\"' ")
+fi
+export LLMGW_APP_SK
+
+has_model=0
+arg_model=""
+prev_is_m=0
+for a in "$@"; do
+    if [ "$prev_is_m" = 1 ]; then
+        arg_model="$a"
+        prev_is_m=0
+        continue
+    fi
+    case "$a" in
+        -m|--model) has_model=1; prev_is_m=1 ;;
+        --model=*)  has_model=1; arg_model="${a#--model=}" ;;
+    esac
+done
+if [ -n "$arg_model" ]; then
+    MODEL="$arg_model"
+fi
+
+case "$TOOL" in
+codex)
+    margs=(); [ "$has_model" = 1 ] || margs=(-m "$MODEL")
+    exec codex \
+        -c model_provider=llmgw_app \
+        -c 'model_providers.llmgw_app.name="llmgw_app"' \
+        -c "model_providers.llmgw_app.base_url=\"$BASE/v1\"" \
+        -c 'model_providers.llmgw_app.wire_api="responses"' \
+        -c 'model_providers.llmgw_app.env_key="LLMGW_APP_SK"' \
+        -c "model_providers.llmgw_app.http_headers.x-source=\"$APP\"" \
+        -c model_providers.llmgw_app.supports_websockets=false \
+        "${margs[@]}" "$@"
+    ;;
+agy)
+    # agy 的 LLM 网关模式: 应用 SK 路由 (含 gemini-4-neon 与 gpt-*) 走 /v1/chat/completions 需要 WIRE_PROTOCOL=openai。
+    # (若上游应用专门开通了 Google GenAI /v1beta 部署, 可手动设 AGY_LLM_GATEWAY_WIRE_PROTOCOL="" 覆盖)
+    wp="openai"
+    # 展开 gemini-4-neon / gemini-4-carbon / gemini-4-hydrogen 的 effort 变体, 保证 /effort 与 --model *-medium 可用
+    models_csv="$MODEL"
+    tier_pro="$MODEL"; tier_flash="$MODEL"; tier_lite="$MODEL"
+    case "$MODEL" in
+        gemini-4-neon|gemini-4-neon-*)
+            models_csv="gemini-4-neon-high,gemini-4-neon-xhigh,gemini-4-neon-medium,gemini-4-neon-low"
+            tier_pro="gemini-4-neon-high"; tier_flash="gemini-4-neon-medium"; tier_lite="gemini-4-neon-low"
+            ;;
+        gemini-4-carbon|gemini-4-carbon-*)
+            models_csv="gemini-4-carbon-high,gemini-4-carbon-medium,gemini-4-carbon-low"
+            tier_pro="gemini-4-carbon-high"; tier_flash="gemini-4-carbon-medium"; tier_lite="gemini-4-carbon-low"
+            ;;
+        gemini-4-hydrogen|gemini-4-hydrogen-*)
+            models_csv="gemini-4-hydrogen-high,gemini-4-hydrogen-medium,gemini-4-hydrogen-low"
+            tier_pro="gemini-4-hydrogen-high"; tier_flash="gemini-4-hydrogen-medium"; tier_lite="gemini-4-hydrogen-low"
+            ;;
+    esac
+    margs=(); [ "$has_model" = 1 ] || margs=(--model "$MODEL")
+    unset GEMINI_API_KEY GOOGLE_GEMINI_BASE_URL GOOGLE_API_KEY
+    wp_final="${AGY_LLM_GATEWAY_WIRE_PROTOCOL-$wp}"
+    if [ -n "$wp_final" ]; then
+        export AGY_LLM_GATEWAY_WIRE_PROTOCOL="$wp_final"
+    else
+        unset AGY_LLM_GATEWAY_WIRE_PROTOCOL
+    fi
+    AGY_LLM_GATEWAY_URL="$BASE" \
+    AGY_LLM_GATEWAY_API_KEY="$LLMGW_APP_SK" \
+    AGY_LLM_GATEWAY_HEADERS="{\"X-Source\":\"$APP\"}" \
+    AGY_LLM_GATEWAY_MODELS="${AGY_LLM_GATEWAY_MODELS:-$models_csv}" \
+    AGY_LLM_GATEWAY_TIER_PRO="${AGY_LLM_GATEWAY_TIER_PRO:-$tier_pro}" \
+    AGY_LLM_GATEWAY_TIER_FLASH="${AGY_LLM_GATEWAY_TIER_FLASH:-$tier_flash}" \
+    AGY_LLM_GATEWAY_TIER_FLASH_LITE="${AGY_LLM_GATEWAY_TIER_FLASH_LITE:-$tier_lite}" \
+    exec agy "${margs[@]}" "$@"
+    ;;
+models)
+    curl -sS -m 60 "$BASE/v1/models" -H "Authorization: Bearer $LLMGW_APP_SK" -H "x-source: $APP" \
+        | jq -r '.data[] | [.id, (.protocol // "-")] | @tsv'
+    ;;
+*) echo "llmgw-run: 不认识的工具 $TOOL (codex / agy / models)" >&2; exit 2 ;;
+esac

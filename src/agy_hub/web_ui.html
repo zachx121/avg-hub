@@ -2940,7 +2940,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       <div class="model-grid" id="newModelGrid"></div>
     </div>
 
-    <div class="field">
+    <div class="field" id="newEffortField" hidden>
       <label>思考深度 (Effort)</label>
       <div class="seg" id="newEffortSeg" style="width:fit-content">
         <button data-ef="low">low</button>
@@ -10051,6 +10051,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   function renderPermSeg() {
     if (!['bypass', 'auto', 'manual'].includes(state.newPerm)) state.newPerm = 'bypass';
     $('#newPermField').hidden = state.newEngine !== 'claude';
+    const efField = $('#newEffortField');
+    if (efField) efField.hidden = state.newEngine === 'agy';
     $$('#newPermSeg button').forEach(x => x.classList.toggle('on', x.dataset.pm === state.newPerm));
   }
   state.newPerm = localStorage.getItem('agyhub.newPerm') || 'bypass';
@@ -10096,7 +10098,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   $('#createSessBtn').onclick = () => {
     const engine = state.newEngine;
     const model = state.newModel;
-    const effort = state.newEffort;
+    const effort = engine === 'agy' ? '' : state.newEffort;
     const title = $('#newTitle').value.trim();
     const cwd = $('#newCwd').value.trim();
     const prompt = $('#newPrompt').value.trim();

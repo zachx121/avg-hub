@@ -2631,7 +2631,7 @@ def _inspect_claude_live_state(
         if raw_busy or fg_busy or (not fg_explicit_idle and last_ts > 0 and (now - last_ts) < 30.0):
             is_busy = True
             label = "思考中…"
-    elif raw_busy and not (phase == "idle" and fg_explicit_idle):
+    elif raw_busy and not fg_explicit_idle:
         is_busy = True
         label = "运行中…"
     elif fg_busy:
@@ -2641,12 +2641,13 @@ def _inspect_claude_live_state(
         is_busy = True
         label = "思考中…"
 
+    has_bg_only = (not is_busy) and bool(csess.get("claude_bg_only"))
     return {
         "busy": is_busy,
         "label": label if is_busy else "",
         "pending_prompt": None,
-        "ui_state": "running" if is_busy else "idle",
-        "ui_summary": (label.rstrip("…") or "运行中") if is_busy else "",
+        "ui_state": "running" if is_busy else ("waiting_bg" if has_bg_only else "idle"),
+        "ui_summary": (label.rstrip("…") or "运行中") if is_busy else ("后台任务运行中" if has_bg_only else ""),
     }
 
 
@@ -2690,7 +2691,10 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
             state_str = str(it.get("state") or "")
             status_str = str(it.get("status") or "")
             is_alive = (not is_resident) and (bool(it.get("pid")) or state_str in ("working", "blocked"))
-            raw_busy = (status_str == "busy") or (state_str == "working")
+            # In Claude Code, `status=busy` with `state=done/idle/stopped` means the foreground turn has finished
+            # and only background tasks/shells remain attached (not foreground running).
+            bg_only_busy = (status_str == "busy") and (state_str in ("done", "idle", "stopped"))
+            raw_busy = (state_str == "working") or (status_str == "busy" and not bg_only_busy)
             live_state = _inspect_claude_live_state(
                 {
                     "conv_id": conv_id,
@@ -2699,6 +2703,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                     "has_tmux": is_alive,
                     "is_resident": is_resident,
                     "claude_state": state_str,
+                    "claude_bg_only": bg_only_busy,
                 },
                 raw_busy_override=raw_busy,
             ) if is_alive else {
@@ -2740,6 +2745,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "status": "working" if is_alive else (state_str or status_str or "done"),
                 "claude_busy": is_busy,
                 "claude_raw_busy": raw_busy,
+                "claude_bg_only": bg_only_busy,
                 "claude_state": state_str,
                 "pinned": pinned,
                 "archived": archived,

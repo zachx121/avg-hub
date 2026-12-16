@@ -297,8 +297,121 @@ def _load_static_cached(fpath: pathlib.Path, content_type: str) -> Tuple[bytes, 
 
 _PIN_ORDER_LOCK = threading.Lock()
 _PIN_ORDER_PATH = _hub.PIN_ORDER_PATH
+_PROJECTS_LOCK = threading.Lock()
+_PROJECTS_PATH = _hub.HUB_DATA_DIR / "session-projects.json"
 _QUICK_ACTIONS_LOCK = threading.Lock()
 _QUICK_ACTIONS_PATH = _hub.QUICK_ACTIONS_PATH
+
+
+def _load_session_projects() -> Dict[str, Any]:
+    with _PROJECTS_LOCK:
+        try:
+            if _PROJECTS_PATH.is_file():
+                raw = json.loads(_PROJECTS_PATH.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    projs: List[str] = []
+                    seen: set = set()
+                    for p in (raw.get("projects") or []):
+                        s = str(p).strip()
+                        if s and s not in seen:
+                            seen.add(s)
+                            projs.append(s)
+                    assigns: Dict[str, str] = {}
+                    for k, v in (raw.get("assignments") or {}).items():
+                        ck = str(k).strip()
+                        pv = str(v).strip()
+                        if ck and pv:
+                            assigns[ck] = pv
+                            if pv not in seen:
+                                seen.add(pv)
+                                projs.append(pv)
+                    return {"projects": projs, "assignments": assigns}
+        except Exception:
+            pass
+    return {"projects": [], "assignments": {}}
+
+
+def _save_session_projects_unlocked(projects: List[str], assignments: Dict[str, str]) -> Dict[str, Any]:
+    clean_projs: List[str] = []
+    seen: set = set()
+    for p in projects:
+        s = str(p).strip()
+        if s and s not in seen:
+            seen.add(s)
+            clean_projs.append(s)
+    clean_assigns: Dict[str, str] = {}
+    for k, v in assignments.items():
+        ck = str(k).strip()
+        pv = str(v).strip()
+        if ck and pv:
+            clean_assigns[ck] = pv
+            if pv not in seen:
+                seen.add(pv)
+                clean_projs.append(pv)
+    data = {"projects": clean_projs, "assignments": clean_assigns}
+    try:
+        _PROJECTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _PROJECTS_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(_PROJECTS_PATH)
+    except OSError:
+        pass
+    return data
+
+
+def _set_session_project(conv_id: str, project: str) -> Dict[str, Any]:
+    cid = str(conv_id or "").strip()
+    proj = str(project or "").strip()[:60]
+    cur = _load_session_projects()
+    with _PROJECTS_LOCK:
+        projs = list(cur["projects"])
+        assigns = dict(cur["assignments"])
+        if cid:
+            if proj:
+                assigns[cid] = proj
+                if proj not in projs:
+                    projs.append(proj)
+            else:
+                assigns.pop(cid, None)
+        return _save_session_projects_unlocked(projs, assigns)
+
+
+def _manage_project(action: str, name: str, new_name: str = "") -> Dict[str, Any]:
+    nm = str(name or "").strip()[:60]
+    nnm = str(new_name or "").strip()[:60]
+    cur = _load_session_projects()
+    with _PROJECTS_LOCK:
+        projs = list(cur["projects"])
+        assigns = dict(cur["assignments"])
+        if action == "create" and nm:
+            if nm not in projs:
+                projs.append(nm)
+        elif action == "rename" and nm and nnm and nm != nnm:
+            projs = [nnm if p == nm else p for p in projs]
+            for k, v in list(assigns.items()):
+                if v == nm:
+                    assigns[k] = nnm
+        elif action == "delete" and nm:
+            projs = [p for p in projs if p != nm]
+            for k, v in list(assigns.items()):
+                if v == nm:
+                    del assigns[k]
+        return _save_session_projects_unlocked(projs, assigns)
+
+
+def _migrate_session_project(old_id: str, new_id: str) -> None:
+    if not old_id or not new_id or old_id == new_id:
+        return
+    cur = _load_session_projects()
+    if old_id not in cur["assignments"]:
+        return
+    with _PROJECTS_LOCK:
+        projs = list(cur["projects"])
+        assigns = dict(cur["assignments"])
+        proj = assigns.pop(old_id, "")
+        if proj and new_id not in assigns:
+            assigns[new_id] = proj
+        _save_session_projects_unlocked(projs, assigns)
 
 
 def _sanitize_quick_actions(items: Any) -> List[Dict[str, str]]:
@@ -3983,6 +4096,10 @@ def _migrate_session_metadata(
             _save_pin_order(order)
         except Exception:
             pass
+    try:
+        _migrate_session_project(old_id, new_id)
+    except Exception:
+        pass
 
 
 def _finalize_new_session_bg(
@@ -4103,6 +4220,7 @@ def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[
                 break
             time.sleep(0.35)
         if bound_conv is not None:
+            _migrate_session_project(conv.conv_id, bound_conv.conv_id)
             _invalidate_sessions_cache()
             res["new_conv_id"] = bound_conv.conv_id
             res["session"] = _serialize_conv(bound_conv)
@@ -5875,7 +5993,17 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     with _SESSIONS_RESP_LOCK:
                         _SESSIONS_RESP_BUILDING.discard(cache_k)
             items = items + _RELAY.merged_sessions()
-            self._send_json({"ok": True, "sessions": items, "pin_order": _load_pin_order(), "count": len(items), "now": time.time()})
+            proj_data = _load_session_projects()
+            proj_assigns = proj_data["assignments"]
+            items = [{**it, "project": proj_assigns.get(it.get("conv_id", ""), "")} for it in items]
+            self._send_json({
+                "ok": True,
+                "sessions": items,
+                "pin_order": _load_pin_order(),
+                "projects": proj_data["projects"],
+                "count": len(items),
+                "now": time.time(),
+            })
             return
 
         m_tasks = re.fullmatch(r"/api/sessions/([^/]+)/tasks", path)
@@ -6002,6 +6130,28 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         server: AgyHubWebServer = self.server  # type: ignore[assignment]
+
+        # Hub-global project management & assignment (works uniformly for local & remote-node sessions)
+        if path == "/api/projects":
+            body = self._read_json_body()
+            act = str(body.get("action") or "create").strip()
+            name = str(body.get("name") or "").strip()
+            new_name = str(body.get("new_name") or "").strip()
+            if not name:
+                self._send_json({"ok": False, "error": "empty_name"}, status=400)
+                return
+            saved = _manage_project(act, name, new_name)
+            self._send_json({"ok": True, "projects": saved["projects"]})
+            return
+
+        m_proj = re.fullmatch(r"/api/sessions/([^/]+)/project", path)
+        if m_proj:
+            conv_id = urllib.parse.unquote(m_proj.group(1))
+            body = self._read_json_body()
+            proj = str(body.get("project") or "").strip()
+            saved = _set_session_project(conv_id, proj)
+            self._send_json({"ok": True, "conv_id": conv_id, "project": saved["assignments"].get(conv_id, ""), "projects": saved["projects"]})
+            return
 
         if self._handle_node_routes("POST", parsed):
             return

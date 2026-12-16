@@ -312,6 +312,55 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 }
 .sec-chev { display: inline-block; transition: transform .15s; font-size: 10px; color: var(--ink3); }
 .sec-hdr.open .sec-chev { transform: rotate(90deg); }
+.sec-add-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 5px;
+  color: var(--ink3); font-size: 14px; line-height: 1;
+  transition: background .12s, color .12s;
+}
+.sec-add-btn:hover { background: var(--surface2); color: var(--ink); }
+.proj-sub-hdr {
+  position: relative;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 6px 8px 6px 10px; margin: 2px 0 1px;
+  border-radius: 7px; cursor: pointer; user-select: none;
+  font-size: 12.5px; font-weight: 560; color: var(--ink2);
+  transition: background .12s, color .12s;
+}
+.proj-sub-hdr:hover { background: var(--hover); color: var(--ink); }
+.proj-sub-hdr.pick-focus {
+  background: var(--acc-soft);
+  box-shadow: inset 0 0 0 1.5px var(--acc);
+  color: var(--ink);
+}
+.proj-sub-l { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.proj-sub-l svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.85; flex-shrink: 0; opacity: .72; }
+.proj-sub-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-sub-r { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.proj-sub-chev { display: inline-block; transition: transform .15s; font-size: 9.5px; color: var(--ink3); }
+.proj-sub-hdr.open .proj-sub-chev { transform: rotate(90deg); }
+.proj-sub-acts { display: none; align-items: center; gap: 2px; }
+.proj-sub-hdr:hover .proj-sub-acts { display: inline-flex; }
+.proj-sub-act {
+  width: 20px; height: 20px; border-radius: 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--ink3);
+}
+.proj-sub-act:hover { background: var(--surface2); color: var(--ink); }
+.proj-sub-act svg { width: 11.5px; height: 11.5px; stroke: currentColor; fill: none; stroke-width: 2; }
+.proj-sub-list {
+  margin: 0 0 4px 10px; padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+.proj-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.proj-chip {
+  height: 28px; padding: 0 11px; border-radius: 999px;
+  border: 1px solid var(--line2); background: var(--bg);
+  font-size: 12.5px; color: var(--ink2); cursor: pointer;
+  transition: border-color .14s, background .14s, color .14s;
+}
+.proj-chip:hover { border-color: var(--acc); color: var(--ink); }
+.proj-chip.on { border-color: var(--acc); background: var(--acc-soft); color: var(--acc); font-weight: 560; }
 
 .sess-item {
   position: relative;
@@ -2875,6 +2924,35 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   </div>
 </div>
 
+<!-- Edit Session (Rename + Project Assignment) Modal -->
+<div class="modal-bg" id="editSessModal">
+  <div class="modal" style="max-width:440px">
+    <div class="sheet-handle"></div>
+    <div class="modal-hdr">
+      <h3>编辑对话</h3>
+      <button class="icon-btn" id="closeEditSessModal" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="field">
+      <label for="editSessTitle">对话名称</label>
+      <input id="editSessTitle" type="text" placeholder="输入对话标题…" autocomplete="off">
+    </div>
+
+    <div class="field">
+      <label>所属项目（Projects）</label>
+      <div class="proj-chips" id="editSessProjChips"></div>
+      <input id="editSessProjInput" type="text" placeholder="或输入新项目名称（留空表示未归类）" autocomplete="off" style="margin-top:4px">
+    </div>
+
+    <div class="modal-foot">
+      <button class="btn-ghost" id="cancelEditSessBtn">取消</button>
+      <button class="btn-primary" id="saveEditSessBtn" style="height:34px;padding:0 18px;font-size:13.5px">保存</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-bg" id="pushModal">
   <div class="modal" style="max-width:560px">
     <div class="modal-head" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
@@ -3038,6 +3116,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     meta: null,
     sessions: [],
     pinOrder: [],
+    projects: [],
+    projectOpenMap: (() => { try { return JSON.parse(localStorage.getItem('agyhub.projectOpenMap') || '{}') || {}; } catch { return {}; } })(),
     selectedId: null,
     mode: 'chat',
     engineFilter: 'all',
@@ -3046,6 +3126,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     allWorkspaces: localStorage.getItem('agyhub.allWs') !== '0',
     messengerOpen: false,
     pinnedOpen: true,
+    projectsOpen: (() => { try { return localStorage.getItem('agyhub.projectsOpen') !== '0'; } catch { return true; } })(),
     workingOpen: true,
     completedOpen: false,
     pickId: null,
@@ -3628,6 +3709,27 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     };
     const messengers = list.filter(s => s.is_resident).sort(byRecent);
     const pinned = list.filter(s => !s.is_resident && s.pinned).sort(byPinOrder);
+    const projGroups = new Map();
+    for (const pName of (state.projects || [])) {
+      if (pName) projGroups.set(pName, []);
+    }
+    const assignedIds = new Set();
+    for (const s of list) {
+      if (s.is_resident) continue;
+      const pName = (s.project || '').trim();
+      if (pName) {
+        if (!projGroups.has(pName)) projGroups.set(pName, []);
+        projGroups.get(pName).push(s);
+        assignedIds.add(s.conv_id);
+      }
+    }
+    const byProjectItemOrder = (a, b) => {
+      const wa = isWorking(a) ? 1 : 0;
+      const wb = isWorking(b) ? 1 : 0;
+      if (wa !== wb) return wb - wa;
+      return byRecent(a, b);
+    };
+    for (const arr of projGroups.values()) arr.sort(byProjectItemOrder);
     const preparingItems = state.launchingSessions
       .filter(p => state.engineFilter === 'all' || p.engine === state.engineFilter)
       .map(p => ({
@@ -3643,8 +3745,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         updated_at: p.updated_at,
         _preparing: true,
       }));
-    const working = [...preparingItems, ...list.filter(s => !s.is_resident && !s.pinned && isWorking(s)).sort(byRecent)];
-    const completed = list.filter(s => !s.is_resident && !s.pinned && !isWorking(s)).sort(byRecent);
+    const working = [...preparingItems, ...list.filter(s => !s.is_resident && !s.pinned && !assignedIds.has(s.conv_id) && isWorking(s)).sort(byRecent)];
+    const completed = list.filter(s => !s.is_resident && !s.pinned && !assignedIds.has(s.conv_id) && !isWorking(s)).sort(byRecent);
 
     const renderItems = arr => arr.map(s => {
       if (s._preparing) {
@@ -3702,7 +3804,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             <button class="si-act ${s.pinned ? 'pin-on' : ''}" data-act="pin" title="${s.pinned ? '取消置顶' : '置顶'}">
               <svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
             </button>
-            <button class="si-act" data-act="rename" title="重命名">
+            <button class="si-act" data-act="rename" title="编辑名称 / 归属项目">
               <svg viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
             </button>
             ${s.is_resident ? '' : `<button class="si-act" data-act="archive" title="隐藏并关闭窗口"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>`}
@@ -3724,6 +3826,50 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         (isOpen ? body : '');
     };
 
+    const renderProjectsSection = () => {
+      const entries = [...projGroups.entries()].filter(([_, arr]) => !q || arr.length > 0);
+      const totalProjSessions = entries.reduce((acc, [_, arr]) => acc + arr.length, 0);
+      if (q && totalProjSessions === 0) return '';
+      const isOpen = state.projectsOpen || Boolean(q);
+      const pickCls = state.pickId === 'sec:projects' ? ' pick-focus' : '';
+      let body = '';
+      if (isOpen) {
+        if (!entries.length) {
+          body = `<div style="padding:6px 10px 8px;font-size:11.5px;color:var(--ink3)">点击右上角 + 新建项目，或在对话编辑中归类</div>`;
+        } else {
+          const folderSvg = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>';
+          body = entries.map(([pName, arr]) => {
+            const subOpen = Boolean(q) || Boolean(state.projectOpenMap[pName]);
+            const subPick = state.pickId === `sec:proj:${pName}` ? ' pick-focus' : '';
+            // Surface highest-priority active dot on collapsed project header
+            let dotCls = '';
+            if (arr.some(x => x.ui_state === 'prompt')) dotCls = 'st-dot attn-prompt';
+            else if (arr.some(x => x.ui_state === 'error')) dotCls = 'st-dot attn-err';
+            else if (arr.some(x => x.ui_state === 'running')) dotCls = 'st-dot working';
+            else if (arr.some(x => x.ui_state === 'waiting_bg')) dotCls = 'st-dot waiting-bg';
+            const dotHtml = (!subOpen && dotCls) ? `<span class="${dotCls}" style="margin-right:1px"></span>` : '';
+            const itemsHtml = subOpen
+              ? `<div class="proj-sub-list">${arr.length ? renderItems(arr) : '<div style="padding:5px 8px;font-size:11.5px;color:var(--ink3)">暂无对话</div>'}</div>`
+              : '';
+            return `<div class="proj-sub-hdr${subOpen ? ' open' : ''}${subPick}" data-proj-toggle="${esc(pName)}" data-pick-id="sec:proj:${esc(pName)}">` +
+              `<span class="proj-sub-l">${folderSvg}<span class="proj-sub-name" title="${esc(pName)}">${esc(pName)}</span></span>` +
+              `<span class="proj-sub-r">` +
+                `<span class="proj-sub-acts">` +
+                  `<button type="button" class="proj-sub-act" data-proj-act="rename" data-proj-name="${esc(pName)}" title="重命名项目"><svg viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></button>` +
+                  `<button type="button" class="proj-sub-act" data-proj-act="delete" data-proj-name="${esc(pName)}" title="删除项目分组（不删对话）"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>` +
+                `</span>` +
+                `${dotHtml}<span class="sec-cnt">${arr.length}</span><span class="proj-sub-chev">▸</span>` +
+              `</span></div>` + itemsHtml;
+          }).join('');
+        }
+      }
+      return `<div class="sec-hdr collapsible${isOpen ? ' open' : ''}${pickCls}" data-sec-toggle="projects" data-pick-id="sec:projects">` +
+        `<span>Projects</span><span class="sec-hdr-r">` +
+          `<button type="button" class="sec-add-btn" id="addProjectBtn" data-proj-act="create" title="新建项目">+</button>` +
+          `<span class="sec-cnt">${totalProjSessions}</span><span class="sec-chev">▸</span>` +
+        `</span></div>` + body;
+    };
+
     const showMessenger = state.messengerOpen || Boolean(q);
     const showPinned = state.pinnedOpen || Boolean(q);
     const showWorking = state.workingOpen || Boolean(q);
@@ -3731,6 +3877,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const html =
       renderGroup('Messenger', messengers, 'messenger', showMessenger) +
       renderGroup('Pinned', pinned, 'pinned', showPinned) +
+      renderProjectsSection() +
       renderGroup('Working', working, 'working', showWorking, !q, '暂无运行中的对话') +
       renderGroup('Completed', completed, 'completed', showCompleted);
     $('#sessList').innerHTML = html || `<div style="padding:24px 12px;text-align:center;font-size:12.5px;color:var(--ink3)">没有匹配的对话</div>`;
@@ -3865,6 +4012,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       renderNodeBar();
       if (Array.isArray(data.pin_order) && !pinDragActive) {
         state.pinOrder = data.pin_order;
+      }
+      if (Array.isArray(data.projects)) {
+        state.projects = data.projects;
       }
       // If user is viewing a pending-@XX session that just bound to a real conv_id, migrate seamlessly
       const pendM = (state.selectedId || '').match(/^((?:[a-z][a-z0-9-]{0,23}:)?)pending-(.+)$/);
@@ -7810,24 +7960,179 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     };
   });
 
-  // --- Session item actions ---
-  async function promptRename(s) {
-    const next = window.prompt('重命名对话', s.title);
-    if (next === null || !next.trim() || next.trim() === s.title) return;
-    try {
-      const res = await api(`api/sessions/${encodeURIComponent(s.conv_id)}/rename`, {
-        method: 'POST', body: JSON.stringify({ title: next.trim() }),
-      });
-      toast(res.synced_native === false ? '已更新显示名（对话正忙，原生名称暂未同步）' : '已重命名并同步后台');
-      loadSessions();
-    } catch (e) { toast(e.message, true); }
+  // --- Session item actions (Edit Title + Project Modal) ---
+  let editSessTarget = null;
+  let editSessSelectedProj = '';
+
+  function renderEditProjChips() {
+    const wrap = $('#editSessProjChips');
+    if (!wrap) return;
+    const allProjs = [...new Set([...(state.projects || []), ...(editSessSelectedProj ? [editSessSelectedProj] : [])])];
+    const items = [{ name: '', label: '未归类' }, ...allProjs.map(p => ({ name: p, label: p }))];
+    wrap.innerHTML = items.map(it =>
+      `<button type="button" class="proj-chip${editSessSelectedProj === it.name ? ' on' : ''}" data-pick-proj="${esc(it.name)}">${esc(it.label)}</button>`
+    ).join('');
   }
-  $('#hdrRenameBtn').onclick = e => { e.stopPropagation(); const s = currentSession(); if (s && !s._preparing) promptRename(s); };
+
+  function openEditSessModal(s) {
+    if (!s || s._preparing) return;
+    editSessTarget = s;
+    editSessSelectedProj = (s.project || '').trim();
+    const titleInp = $('#editSessTitle');
+    const projInp = $('#editSessProjInput');
+    if (titleInp) titleInp.value = s.title || '';
+    if (projInp) projInp.value = editSessSelectedProj;
+    renderEditProjChips();
+    $('#editSessModal').classList.add('open');
+    setTimeout(() => {
+      if (titleInp) { titleInp.focus(); titleInp.select(); }
+    }, 30);
+  }
+
+  function closeEditSessModal() {
+    editSessTarget = null;
+    $('#editSessModal').classList.remove('open');
+  }
+
+  async function saveEditSessModal() {
+    const s = editSessTarget;
+    if (!s) return;
+    const newTitle = ($('#editSessTitle')?.value || '').trim();
+    const newProj = ($('#editSessProjInput')?.value || '').trim();
+    if (!newTitle) {
+      toast('对话名称不能为空', true);
+      $('#editSessTitle')?.focus();
+      return;
+    }
+    const saveBtn = $('#saveEditSessBtn');
+    if (saveBtn) saveBtn.disabled = true;
+    const titleChanged = newTitle !== (s.title || '');
+    const projChanged = newProj !== ((s.project || '').trim());
+    try {
+      let renameMsg = '';
+      if (titleChanged) {
+        const res = await api(`api/sessions/${encodeURIComponent(s.conv_id)}/rename`, {
+          method: 'POST', body: JSON.stringify({ title: newTitle }),
+        });
+        renameMsg = res.synced_native === false ? '已更新显示名（对话正忙，原生名称暂未同步）' : '已重命名并同步后台';
+      }
+      if (projChanged) {
+        const pres = await api(`api/sessions/${encodeURIComponent(s.conv_id)}/project`, {
+          method: 'POST', body: JSON.stringify({ project: newProj }),
+        });
+        if (Array.isArray(pres.projects)) state.projects = pres.projects;
+        if (newProj) {
+          state.projectsOpen = true;
+          state.projectOpenMap[newProj] = true;
+          try {
+            localStorage.setItem('agyhub.projectsOpen', '1');
+            localStorage.setItem('agyhub.projectOpenMap', JSON.stringify(state.projectOpenMap));
+          } catch {}
+        }
+      }
+      closeEditSessModal();
+      if (titleChanged && projChanged) {
+        toast(newProj ? `已保存名称并归入「${newProj}」` : '已保存名称并移出项目');
+      } else if (projChanged) {
+        toast(newProj ? `已归入项目「${newProj}」` : '已移出项目');
+      } else if (titleChanged) {
+        toast(renameMsg || '已重命名');
+      }
+      if (titleChanged || projChanged) loadSessions();
+    } catch (e) {
+      toast(e.message || '保存失败', true);
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  }
+
+  $('#editSessProjChips')?.addEventListener('click', e => {
+    const chip = e.target.closest('[data-pick-proj]');
+    if (!chip) return;
+    editSessSelectedProj = chip.dataset.pickProj || '';
+    const projInp = $('#editSessProjInput');
+    if (projInp) projInp.value = editSessSelectedProj;
+    renderEditProjChips();
+  });
+  $('#editSessProjInput')?.addEventListener('input', e => {
+    editSessSelectedProj = (e.target.value || '').trim();
+    $$('#editSessProjChips .proj-chip').forEach(c => {
+      c.classList.toggle('on', (c.dataset.pickProj || '') === editSessSelectedProj);
+    });
+  });
+  $('#editSessTitle')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveEditSessModal(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeEditSessModal(); }
+  });
+  $('#editSessProjInput')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveEditSessModal(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeEditSessModal(); }
+  });
+  $('#closeEditSessModal')?.addEventListener('click', closeEditSessModal);
+  $('#cancelEditSessBtn')?.addEventListener('click', closeEditSessModal);
+  $('#saveEditSessBtn')?.addEventListener('click', saveEditSessModal);
+  $('#editSessModal')?.addEventListener('click', e => { if (e.target === $('#editSessModal')) closeEditSessModal(); });
+
+  function promptRename(s) { openEditSessModal(s); }
+  $('#hdrRenameBtn').onclick = e => { e.stopPropagation(); const s = currentSession(); if (s && !s._preparing) openEditSessModal(s); };
 
   $('#sessList').addEventListener('click', async e => {
     if (Date.now() < suppressSessClickUntil) {
       e.preventDefault();
       e.stopPropagation();
+      return;
+    }
+    const projActBtn = e.target.closest('[data-proj-act]');
+    if (projActBtn) {
+      e.stopPropagation();
+      const pact = projActBtn.dataset.projAct;
+      const pname = projActBtn.dataset.projName || '';
+      try {
+        if (pact === 'create') {
+          const next = window.prompt('新建项目名称');
+          if (!next || !next.trim()) return;
+          const nm = next.trim();
+          const res = await api('api/projects', { method: 'POST', body: JSON.stringify({ action: 'create', name: nm }) });
+          if (Array.isArray(res.projects)) state.projects = res.projects;
+          state.projectsOpen = true;
+          state.projectOpenMap[nm] = true;
+          try {
+            localStorage.setItem('agyhub.projectsOpen', '1');
+            localStorage.setItem('agyhub.projectOpenMap', JSON.stringify(state.projectOpenMap));
+          } catch {}
+          renderSessions();
+          toast(`已创建项目「${nm}」`);
+        } else if (pact === 'rename' && pname) {
+          const next = window.prompt('重命名项目', pname);
+          if (!next || !next.trim() || next.trim() === pname) return;
+          const nnm = next.trim();
+          const res = await api('api/projects', { method: 'POST', body: JSON.stringify({ action: 'rename', name: pname, new_name: nnm }) });
+          if (Array.isArray(res.projects)) state.projects = res.projects;
+          if (state.projectOpenMap[pname] !== undefined) {
+            state.projectOpenMap[nnm] = state.projectOpenMap[pname];
+            delete state.projectOpenMap[pname];
+            try { localStorage.setItem('agyhub.projectOpenMap', JSON.stringify(state.projectOpenMap)); } catch {}
+          }
+          toast(`项目已重命名为「${nnm}」`);
+          loadSessions();
+        } else if (pact === 'delete' && pname) {
+          if (!window.confirm(`删除项目分组「${pname}」？\n（仅取消分组，不会删除里面的对话）`)) return;
+          const res = await api('api/projects', { method: 'POST', body: JSON.stringify({ action: 'delete', name: pname }) });
+          if (Array.isArray(res.projects)) state.projects = res.projects;
+          delete state.projectOpenMap[pname];
+          try { localStorage.setItem('agyhub.projectOpenMap', JSON.stringify(state.projectOpenMap)); } catch {}
+          toast(`已删除项目分组「${pname}」`);
+          loadSessions();
+        }
+      } catch (err) { toast(err.message || '操作失败', true); }
+      return;
+    }
+    const projToggle = e.target.closest('[data-proj-toggle]');
+    if (projToggle) {
+      const pName = projToggle.dataset.projToggle;
+      state.projectOpenMap[pName] = !state.projectOpenMap[pName];
+      try { localStorage.setItem('agyhub.projectOpenMap', JSON.stringify(state.projectOpenMap)); } catch {}
+      renderSessions();
       return;
     }
     const secToggle = e.target.closest('[data-sec-toggle]');
@@ -7836,6 +8141,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (k === 'completed') state.completedOpen = !state.completedOpen;
       else if (k === 'messenger') state.messengerOpen = !state.messengerOpen;
       else if (k === 'pinned') state.pinnedOpen = !state.pinnedOpen;
+      else if (k === 'projects') {
+        state.projectsOpen = !state.projectsOpen;
+        try { localStorage.setItem('agyhub.projectsOpen', state.projectsOpen ? '1' : '0'); } catch {}
+      }
       else if (k === 'working') state.workingOpen = !state.workingOpen;
       renderSessions();
       return;
@@ -8158,13 +8467,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
   function visibleSessionIds(includeHeaders = false) {
     const sel = includeHeaders
-      ? '#sessList .sec-hdr.collapsible, #sessList .sess-item:not(.preparing)'
+      ? '#sessList .sec-hdr.collapsible, #sessList .proj-sub-hdr, #sessList .sess-item:not(.preparing)'
       : '#sessList .sess-item:not(.preparing)';
     return [...$$(sel)].map(el => el.dataset.pickId || el.dataset.id).filter(Boolean);
   }
   function setPickId(id, scrollInto = true) {
     state.pickId = id || null;
-    $$('#sessList .sess-item, #sessList .sec-hdr.collapsible').forEach(el => {
+    $$('#sessList .sess-item, #sessList .sec-hdr.collapsible, #sessList .proj-sub-hdr').forEach(el => {
       const eid = el.dataset.pickId || el.dataset.id;
       const on = eid === state.pickId;
       el.classList.toggle('pick-focus', on);
@@ -8188,7 +8497,14 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   function setSectionOpen(key, open) {
     if (key === 'messenger') state.messengerOpen = open;
     else if (key === 'pinned') state.pinnedOpen = open;
-    else if (key === 'working') state.workingOpen = open;
+    else if (key === 'projects') {
+      state.projectsOpen = open;
+      try { localStorage.setItem('agyhub.projectsOpen', open ? '1' : '0'); } catch {}
+    } else if (key.startsWith('proj:')) {
+      const pName = key.slice(5);
+      state.projectOpenMap[pName] = open;
+      try { localStorage.setItem('agyhub.projectOpenMap', JSON.stringify(state.projectOpenMap)); } catch {}
+    } else if (key === 'working') state.workingOpen = open;
     else if (key === 'completed') state.completedOpen = open;
     renderSessions();
     if (state.kbPicking && state.pickId) setPickId(state.pickId, true);
@@ -8196,6 +8512,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   function isSectionOpen(key) {
     if (key === 'messenger') return state.messengerOpen;
     if (key === 'pinned') return state.pinnedOpen;
+    if (key === 'projects') return state.projectsOpen;
+    if (key.startsWith('proj:')) return Boolean(state.projectOpenMap[key.slice(5)]);
     if (key === 'working') return state.workingOpen;
     if (key === 'completed') return state.completedOpen;
     return true;

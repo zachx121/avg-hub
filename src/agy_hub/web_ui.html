@@ -9908,7 +9908,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   });
 
   // Desktop keyboard shortcuts:
-  // - Cmd+K (or Ctrl+K outside terminal) -> open Spotlight quick search palette
+  // - Cmd+K -> open Spotlight quick search palette
   // - Ctrl+Shift+N -> open New Session modal defaulted to personal AGY Gemini-4-Neon(medium) (leaves Ctrl+N free for macOS cursor-down)
   // - Ctrl+T -> pin/unpin current session
   // - Ctrl+X -> close current Working session (when no text is selected)
@@ -9917,8 +9917,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   document.addEventListener('keydown', async e => {
     if (e.isComposing) return;
     const isCmdK = (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'k' || e.code === 'KeyK'));
-    const isCtrlK = (!e.metaKey && e.ctrlKey && !e.altKey && !e.shiftKey && !(state.selectedId && state.mode === 'term') && (e.key.toLowerCase() === 'k' || e.code === 'KeyK'));
-    if (isCmdK || isCtrlK) {
+    if (isCmdK) {
       e.preventDefault();
       e.stopPropagation();
       if (cmdkState.open) closeCmdk();

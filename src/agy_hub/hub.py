@@ -1169,8 +1169,32 @@ def available_llmgw_app(app: Optional[str] = None) -> str:
     return ""
 
 
-def parse_agy_model_spec(model: Optional[str]) -> Tuple[Optional[str], str]:
-    """Parse model spec like 'llmgw:neon' or 'llmgw:bric_feed_zt:neon-high' -> (resolved_model, llmgw_app)."""
+def _apply_agy_effort(model_name: str, effort: Optional[str]) -> str:
+    """Combine base AGY model name with reasoning effort (low/medium/high/xhigh)."""
+    m = (model_name or "").strip()
+    ef = (effort or "").strip().lower()
+    if not m or not ef:
+        return m
+    if m.startswith("gemini-4-neon"):
+        ef_ok = ef if ef in ("low", "medium", "high", "xhigh") else "medium"
+        return f"gemini-4-neon-{ef_ok}"
+    if m.startswith("gemini-4-carbon"):
+        ef_ok = "high" if ef == "xhigh" else (ef if ef in ("low", "medium", "high") else "high")
+        return f"gemini-4-carbon-{ef_ok}"
+    if m.startswith("gemini-4-hydrogen"):
+        ef_ok = ef if ef in ("low", "medium", "high", "xhigh") else "high"
+        return f"gemini-4-hydrogen-{ef_ok}"
+    if m.startswith("claude-opus-5-5"):
+        ef_ok = "high" if ef in ("high", "xhigh") else "medium"
+        return f"claude-opus-5-5-{ef_ok}"
+    if m.startswith("claude-sonnet-5-5"):
+        ef_ok = "high" if ef in ("high", "xhigh") else "medium"
+        return f"claude-sonnet-5-5-{ef_ok}"
+    return m
+
+
+def parse_agy_model_spec(model: Optional[str], effort: Optional[str] = None) -> Tuple[Optional[str], str]:
+    """Parse model spec like 'neon' / 'llmgw:neon' + optional effort -> (resolved_model, llmgw_app)."""
     raw = (model or "").strip()
     if not raw:
         return None, ""
@@ -1183,8 +1207,13 @@ def parse_agy_model_spec(model: Optional[str]) -> Tuple[Optional[str], str]:
             if a.strip():
                 app = a.strip()
         resolved = resolve_model_alias("agy", m_part.strip() or "neon")
+        if resolved and effort:
+            resolved = _apply_agy_effort(resolved, effort)
         return resolved, app
-    return resolve_model_alias("agy", raw), ""
+    resolved = resolve_model_alias("agy", raw)
+    if resolved and effort:
+        resolved = _apply_agy_effort(resolved, effort)
+    return resolved, ""
 
 
 def _wrap_agy_cmd(agy_args: List[str], llmgw_app: str = "", model: Optional[str] = None) -> List[str]:
@@ -1317,7 +1346,7 @@ def resolve_model_alias(engine: str, model: Optional[str]) -> Optional[str]:
 def engine_new_cmd(engine: str, prompt: str, model: Optional[str] = None, effort: Optional[str] = None, llmgw_app: str = "") -> List[str]:
     cleaned = prompt.strip()
     if engine == "agy":
-        resolved_model, parsed_app = parse_agy_model_spec(model)
+        resolved_model, parsed_app = parse_agy_model_spec(model, effort=effort)
         eff_app = (llmgw_app or parsed_app or "").strip()
         cmd = ["agy", "--dangerously-skip-permissions"]
         if resolved_model:

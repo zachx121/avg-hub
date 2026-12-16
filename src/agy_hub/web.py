@@ -5948,16 +5948,14 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         if path == "/api/meta":
             llmgw_app = _hub.available_llmgw_app()
             agy_models = [
-                {"id": "neon", "label": "Gemini 4 Neon (Medium)", "desc": "个人额度 · 默认推荐"},
-                {"id": "neon-high", "label": "Gemini 4 Neon (High)", "desc": "个人额度 · 深度思考"},
-                {"id": "carbon", "label": "Gemini 4 Carbon (High)", "desc": "个人额度 · 旗舰"},
+                {"id": "neon", "label": "Gemini 4 Neon", "desc": "个人额度 · 默认推荐"},
+                {"id": "carbon", "label": "Gemini 4 Carbon", "desc": "个人额度 · 旗舰"},
                 {"id": "opus", "label": "Claude Opus 5.5", "desc": "个人额度 · 3P"},
             ]
             if llmgw_app:
-                agy_models.extend([
-                    {"id": "llmgw:neon", "label": "Gemini 4 Neon (Medium)", "desc": f"LLMGateway · {llmgw_app} 额度", "llmgw_app": llmgw_app},
-                    {"id": "llmgw:neon-high", "label": "Gemini 4 Neon (High)", "desc": f"LLMGateway · {llmgw_app} 额度", "llmgw_app": llmgw_app},
-                ])
+                agy_models.append(
+                    {"id": "llmgw:neon", "label": "Gemini 4 Neon", "desc": f"LLMGateway · {llmgw_app} 额度", "llmgw_app": llmgw_app}
+                )
             self._send_json({
                 "ok": True,
                 "default_cwd": server.default_cwd,
@@ -6439,7 +6437,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
 
             llmgw_app = ""
             if engine == "agy":
-                resolved_model, llmgw_app = _hub.parse_agy_model_spec(model)
+                resolved_model, llmgw_app = _hub.parse_agy_model_spec(model, effort=effort)
                 if llmgw_app and not _hub.available_llmgw_app(llmgw_app):
                     self._send_json({"ok": False, "error": f"llmgw_sk_missing: 未配置 ~/.config/llmbox/apps/{llmgw_app}.env"}, status=400)
                     return
@@ -6561,7 +6559,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             was_pinned = bool(conv.pinned if conv else csess.get("pinned"))
             target_llmgw_app = ""
             if target_engine == "agy":
-                resolved_model_opt, target_llmgw_app = _hub.parse_agy_model_spec(target_model)
+                resolved_model_opt, target_llmgw_app = _hub.parse_agy_model_spec(target_model, effort=target_effort or None)
                 resolved_model = resolved_model_opt or ""
                 if target_llmgw_app and not _hub.available_llmgw_app(target_llmgw_app):
                     self._send_json({"ok": False, "error": f"llmgw_sk_missing: 未配置 ~/.config/llmbox/apps/{target_llmgw_app}.env"}, status=400)

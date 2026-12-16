@@ -2023,6 +2023,12 @@ mark.comment-hl:hover {
 .modal-hdr { display: flex; align-items: center; justify-content: space-between; }
 .modal-hdr h3 { margin: 0; font-size: 15.5px; font-weight: 650; }
 .field { display: flex; flex-direction: column; gap: 6px; }
+.field[hidden], [hidden] { display: none !important; }
+.field-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+#newModal .modal { gap: 11px; padding: 15px 18px; max-width: 540px; }
+#newModal .field { gap: 5px; }
+#newModal .field input, #newModal .field textarea { padding: 7px 10px; font-size: 13px; }
+@media (max-width: 640px) { .field-row { grid-template-columns: minmax(0, 1fr); } }
 .field label { font-size: 12px; font-weight: 550; color: var(--ink2); }
 .field input, .field textarea {
   width: 100%; padding: 9px 11px; border-radius: 9px;
@@ -2940,7 +2946,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       <div class="model-grid" id="newModelGrid"></div>
     </div>
 
-    <div class="field" id="newEffortField" hidden>
+    <div class="field" id="newEffortField">
       <label>思考深度 (Effort)</label>
       <div class="seg" id="newEffortSeg" style="width:fit-content">
         <button data-ef="low">low</button>
@@ -2959,19 +2965,20 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </div>
     </div>
 
-    <div class="field">
-      <label>对话标题（可选）</label>
-      <input id="newTitle" type="text" placeholder="例如：sft_v5.2 误差分析">
-    </div>
-
-    <div class="field">
-      <label>工作目录</label>
-      <input id="newCwd" type="text" value="/root/workspace">
+    <div class="field-row">
+      <div class="field">
+        <label>对话标题（可选）</label>
+        <input id="newTitle" type="text" placeholder="例如：sft_v5.2 误差分析">
+      </div>
+      <div class="field">
+        <label>工作目录</label>
+        <input id="newCwd" type="text" value="/root/workspace">
+      </div>
     </div>
 
     <div class="field">
       <label>首条消息（可选）</label>
-      <textarea id="newPrompt" rows="3" placeholder="输入任务说明，留空则打开空白会话…"></textarea>
+      <textarea id="newPrompt" rows="2" placeholder="输入任务说明，留空则打开空白会话…"></textarea>
     </div>
 
     <div class="modal-foot">
@@ -7529,11 +7536,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (/opus/.test(low) && hasId('claude-opus-5-5')) return 'claude-opus-5-5';
       if (/sonnet/.test(low) && hasId('claude-sonnet-5-5')) return 'claude-sonnet-5-5';
     } else if (eng === 'agy') {
-      if (s.llmgw_app) {
-        if (/neon/.test(low) && /high/.test(low) && hasId('llmgw:neon-high')) return 'llmgw:neon-high';
-        if (hasId('llmgw:neon')) return 'llmgw:neon';
-      }
-      if (/neon/.test(low) && /high/.test(low) && hasId('neon-high')) return 'neon-high';
+      if (s.llmgw_app && hasId('llmgw:neon')) return 'llmgw:neon';
       if (/neon/.test(low) && hasId('neon')) return 'neon';
       if (/carbon/.test(low) && hasId('carbon')) return 'carbon';
       if (/opus/.test(low) && hasId('opus')) return 'opus';
@@ -7565,7 +7568,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </button>`;
     }).join('');
     const efField = $('#swEffortField');
-    if (efField) efField.style.display = (swState.engine === 'agy') ? 'none' : '';
+    if (efField) efField.style.display = '';
     const isCross = swState.engine !== swState.origEngine;
     const targetIsGw = (swState.model || '').startsWith('llmgw:');
     const origIsGw = Boolean(swState.origLlmgwApp);
@@ -7582,12 +7585,28 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (okBtn) okBtn.textContent = isCross ? '交接并切换' : (isQuotaSwitch ? '切换额度并重启' : '切换模型');
   }
 
+  function detectSessionEffort(s) {
+    let raw = '';
+    const cached = state.msgCache.get(s.conv_id);
+    const msgs = cached?.data?.messages || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i]?.role === 'assistant' && msgs[i].model) { raw = String(msgs[i].model); break; }
+    }
+    if (!raw && s.model_label) raw = String(s.model_label);
+    const low = raw.toLowerCase();
+    if (/xhigh/.test(low)) return 'xhigh';
+    if (/\bhigh\b|-high|\(high\)/.test(low)) return 'high';
+    if (/\blow\b|-low|\(low\)/.test(low)) return 'low';
+    return 'medium';
+  }
+
   function openSwitchModal() {
     const s = currentSession();
     if (!s || s.is_resident || s._preparing) return;
     closeQuickMenu();
     const eng = (s.engine === 'codex' || s.engine === 'claude') ? s.engine : 'agy';
     const curModelId = detectSessionModelId(s, eng);
+    const curEffort = detectSessionEffort(s);
     swState = {
       convId: s.conv_id,
       origEngine: eng,
@@ -7595,7 +7614,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       origLlmgwApp: s.llmgw_app || '',
       engine: eng,
       model: curModelId,
-      effort: 'medium',
+      effort: curEffort,
     };
     const titleEl = $('#switchModalTitle');
     if (titleEl) titleEl.textContent = `切换 Agent · ${s.title}`;
@@ -7652,7 +7671,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         body: JSON.stringify({
           engine: swState.engine,
           model: swState.model,
-          effort: swState.engine === 'agy' ? '' : swState.effort,
+          effort: swState.effort,
         }),
       });
       closeSwitchModal();
@@ -10051,8 +10070,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   function renderPermSeg() {
     if (!['bypass', 'auto', 'manual'].includes(state.newPerm)) state.newPerm = 'bypass';
     $('#newPermField').hidden = state.newEngine !== 'claude';
-    const efField = $('#newEffortField');
-    if (efField) efField.hidden = state.newEngine === 'agy';
     $$('#newPermSeg button').forEach(x => x.classList.toggle('on', x.dataset.pm === state.newPerm));
   }
   state.newPerm = localStorage.getItem('agyhub.newPerm') || 'bypass';
@@ -10098,7 +10115,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   $('#createSessBtn').onclick = () => {
     const engine = state.newEngine;
     const model = state.newModel;
-    const effort = engine === 'agy' ? '' : state.newEffort;
+    const effort = state.newEffort;
     const title = $('#newTitle').value.trim();
     const cwd = $('#newCwd').value.trim();
     const prompt = $('#newPrompt').value.trim();

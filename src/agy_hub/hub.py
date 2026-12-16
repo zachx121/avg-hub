@@ -1463,7 +1463,7 @@ def get_tmux_windows(session: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]]
                 "-t",
                 session,
                 "-F",
-                "#{window_id}\t#{window_index}\t#{@agy_conv_id}\t#{@agy_hub}\t#{@agy_pending_title}\t#{@agy_pending_ts}\t#{@agy_pending_cwd}\t#{window_name}\t#{@agy_pending_engine}",
+                "#{window_id}\t#{window_index}\t#{@agy_conv_id}\t#{@agy_hub}\t#{@agy_pending_title}\t#{@agy_pending_ts}\t#{@agy_pending_cwd}\t#{window_name}\t#{@agy_pending_engine}\t#{@agy_pending_custom_title}",
             ],
             stderr=subprocess.DEVNULL,
             text=True,
@@ -1479,6 +1479,7 @@ def get_tmux_windows(session: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]]
             continue
         wid, widx, cid, is_hub, p_title, p_ts, p_cwd, wname = [p.strip() for p in parts[:8]]
         p_eng = parts[8].strip() if len(parts) >= 9 and parts[8].strip() else "agy"
+        p_custom_title = parts[9].strip() if len(parts) >= 10 else ""
         if cid:
             mapping[cid] = (wid, widx)
         elif is_hub != "1" and (p_ts or p_title):
@@ -1486,6 +1487,7 @@ def get_tmux_windows(session: Optional[str]) -> Tuple[Dict[str, Tuple[str, str]]
                 "window_id": wid,
                 "window_index": widx,
                 "title": p_title or wname or f"new-{p_eng}",
+                "custom_title": p_custom_title,
                 "ts": p_ts,
                 "cwd": p_cwd,
                 "engine": p_eng,
@@ -1637,10 +1639,18 @@ def load_conversations(tmux_session: Optional[str]) -> List[Conversation]:
                 matched_conv.tmux_window_id = pw["window_id"]
                 matched_conv.tmux_window_index = pw["window_index"]
                 bound_uids.add(matched_conv.uid)
+                p_custom_title = (pw.get("custom_title") or "").strip()
+                if p_custom_title:
+                    try:
+                        save_conv_title(matched_conv, p_custom_title)
+                        matched_conv.title = p_custom_title
+                    except Exception:
+                        pass
                 for opt, val in (
                     ("@agy_conv_id", matched_conv.uid),
                     ("@agy_pending_ts", ""),
                     ("@agy_pending_title", ""),
+                    ("@agy_pending_custom_title", ""),
                     ("@agy_pending_engine", ""),
                 ):
                     subprocess.run(
@@ -2161,8 +2171,10 @@ def launch_new_session_tmux(
         win_idx = parts[1].strip() if len(parts) >= 2 else ""
         if win_id:
             now_s = f"{time.time():.3f}"
+            custom_t = sanitize_one_line(title_override or "")
             for opt, val in (
                 ("@agy_pending_title", clean_title),
+                ("@agy_pending_custom_title", custom_t),
                 ("@agy_pending_ts", now_s),
                 ("@agy_pending_cwd", cwd),
                 ("@agy_pending_engine", engine),

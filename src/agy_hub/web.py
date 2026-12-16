@@ -4092,18 +4092,20 @@ def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[
         ok, res = _paste_text_to_tmux_window(win_id, text)
         if not ok:
             return False, res
-        bound_id = ""
+        bound_conv = None
         deadline = time.time() + 4.0
         while time.time() < deadline:
             for c in _hub.load_conversations(session):
                 if c.tmux_window_id == win_id and not c.conv_id.startswith("pending-"):
-                    bound_id = c.conv_id
+                    bound_conv = c
                     break
-            if bound_id:
+            if bound_conv is not None:
                 break
             time.sleep(0.35)
-        if bound_id:
-            res["new_conv_id"] = bound_id
+        if bound_conv is not None:
+            _invalidate_sessions_cache()
+            res["new_conv_id"] = bound_conv.conv_id
+            res["session"] = _serialize_conv(bound_conv)
         return True, res
 
     # Deliver using agy-hub send --raw --stdin so user sees their exact prompt (no cross-agent envelope)

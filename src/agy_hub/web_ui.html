@@ -3849,7 +3849,19 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   async function loadSessions() {
     try {
       const data = await api(`api/sessions?all_workspaces=${state.allWorkspaces ? 1 : 0}`, { timeoutMs: 12000 });
-      state.sessions = data.sessions || [];
+      let nextSessions = data.sessions || [];
+      // Guard against stale in-flight /api/sessions responses right after pending-@XX -> real conv_id migration
+      const migNow = Date.now();
+      if (state.recentMigrations) {
+        for (const [newId, info] of Object.entries(state.recentMigrations)) {
+          if (migNow - info.ts > 10000 || nextSessions.some(s => s.conv_id === newId)) {
+            delete state.recentMigrations[newId];
+          } else if (state.selectedId === newId && info.stub) {
+            nextSessions = [info.stub, ...nextSessions.filter(s => s.conv_id !== info.oldId)];
+          }
+        }
+      }
+      state.sessions = nextSessions;
       renderNodeBar();
       if (Array.isArray(data.pin_order) && !pinDragActive) {
         state.pinOrder = data.pin_order;
@@ -6951,13 +6963,38 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       });
       savedAtts.forEach(a => { if (a.blobUrl) try { URL.revokeObjectURL(a.blobUrl); } catch {} });
       if (sendRes && sendRes.new_conv_id && (state.selectedId === targetConvId || state.selectedId === convId)) {
+        const newId = sendRes.new_conv_id;
+        const oldStub = state.sessions.find(x => x.conv_id === targetConvId || x.conv_id === convId);
+        const migratedStub = sendRes.session || (oldStub ? {
+          ...oldStub,
+          conv_id: newId,
+          short_id: newId.split(':').pop().slice(0, 8),
+        } : null);
+        if (migratedStub) {
+          state.sessions = [
+            migratedStub,
+            ...state.sessions.filter(x => x.conv_id !== targetConvId && x.conv_id !== convId && x.conv_id !== newId),
+          ];
+          if (!state.recentMigrations) state.recentMigrations = {};
+          state.recentMigrations[newId] = { oldId: targetConvId, ts: Date.now(), stub: migratedStub };
+        }
         if (state.pendingSends[targetConvId]) {
-          state.pendingSends[sendRes.new_conv_id] = (state.pendingSends[sendRes.new_conv_id] || []).concat(state.pendingSends[targetConvId]);
+          state.pendingSends[newId] = (state.pendingSends[newId] || []).concat(state.pendingSends[targetConvId]);
           delete state.pendingSends[targetConvId];
         }
-        state.selectedId = sendRes.new_conv_id;
+        if (state.draftComments[targetConvId]) {
+          state.draftComments[newId] = (state.draftComments[newId] || []).concat(state.draftComments[targetConvId]);
+          delete state.draftComments[targetConvId];
+        }
+        if (state.draftTexts[targetConvId]) {
+          if (!state.draftTexts[newId]) saveDraftText(newId, state.draftTexts[targetConvId]);
+          saveDraftText(targetConvId, '');
+        }
+        state.selectedId = newId;
         state.lastMsgSig = '';
         syncHash();
+        renderSessions();
+        updateHeader();
       }
       if (tuiOnlySlash && !pendingItem) {
         toast('已执行 ' + msg.split(' ')[0]);

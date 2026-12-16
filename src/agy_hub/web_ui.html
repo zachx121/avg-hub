@@ -5586,6 +5586,137 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       .trim();
   }
 
+  function extractQuoteFromRange(range) {
+    if (!range) return '';
+    try {
+      const r = range.cloneRange();
+      const sEl = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
+      const eEl = r.endContainer.nodeType === 1 ? r.endContainer : r.endContainer.parentElement;
+      const sMath = sEl?.closest('.math-block, .katex-display, .katex');
+      if (sMath) r.setStartBefore(sMath);
+      const eMath = eEl?.closest('.math-block, .katex-display, .katex');
+      if (eMath) r.setEndAfter(eMath);
+
+      const frag = r.cloneContents();
+      const BLOCK_TAGS = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'HR']);
+
+      const serializeCell = cell => {
+        const txt = serializeChildren(cell, false)
+          .replace(/\s*\n\s*/g, ' ')
+          .replace(/[ \t]{2,}/g, ' ')
+          .trim();
+        return txt.replace(/\|/g, '\\|');
+      };
+
+      const serializeTr = tr => {
+        const cells = [...tr.children].filter(c => c.tagName === 'TD' || c.tagName === 'TH');
+        if (!cells.length) return '';
+        return `| ${cells.map(serializeCell).join(' | ')} |`;
+      };
+
+      const serializeTableLike = el => {
+        const rows = [];
+        let theadRowCount = 0;
+        const thead = el.tagName === 'THEAD' ? el : el.querySelector(':scope > thead');
+        const trs = el.tagName === 'TR' ? [el] : [...el.querySelectorAll('tr')];
+        if (!trs.length) return '';
+        if (thead) theadRowCount = thead.querySelectorAll('tr').length;
+        trs.forEach((tr, idx) => {
+          const line = serializeTr(tr);
+          if (!line) return;
+          rows.push(line);
+          if (theadRowCount > 0 && idx === theadRowCount - 1 && (trs.length > theadRowCount || el.nextElementSibling?.tagName === 'TBODY')) {
+            const cols = [...tr.children].filter(c => c.tagName === 'TD' || c.tagName === 'TH').length || 1;
+            rows.push(`| ${Array(cols).fill('---').join(' | ')} |`);
+          }
+        });
+        return rows.length ? `\n${rows.join('\n')}\n` : '';
+      };
+
+      const serializeNode = (node, inPre = false) => {
+        if (!node) return '';
+        if (node.nodeType === 3) {
+          const v = node.nodeValue || '';
+          return inPre ? v : v.replace(/[\r\n\t]+/g, ' ');
+        }
+        if (node.nodeType !== 1) return '';
+        const tag = node.tagName;
+        if (
+          tag === 'BUTTON' || tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' ||
+          node.classList.contains('katex-mathml') ||
+          node.classList.contains('msg-meta') ||
+          node.classList.contains('trace') ||
+          node.classList.contains('msg-expand-fade')
+        ) return '';
+
+        // KaTeX display / block math -> $$...$$
+        if (node.classList.contains('math-block') || node.classList.contains('katex-display')) {
+          const ann = node.querySelector('annotation[encoding="application/x-tex"]');
+          if (ann && ann.textContent) return `\n$$${ann.textContent.trim()}$$\n`;
+        }
+        // KaTeX inline math -> $...$
+        if (node.classList.contains('katex')) {
+          const ann = node.querySelector('annotation[encoding="application/x-tex"]');
+          if (ann && ann.textContent) return `$${ann.textContent.trim()}$`;
+        }
+        // Code block (avoid copying button text)
+        if (tag === 'PRE') {
+          const codeEl = node.querySelector('code');
+          const codeTxt = (codeEl ? codeEl.textContent : node.textContent) || '';
+          return `\n\`\`\`\n${codeTxt.replace(/^\n+|\n+$/g, '')}\n\`\`\`\n`;
+        }
+        if (tag === 'CODE' && !inPre) {
+          const t = (node.textContent || '').trim();
+          return t ? `\`${t}\`` : '';
+        }
+        if (tag === 'BR') return '\n';
+        if (tag === 'HR') return '\n---\n';
+        if (tag === 'TABLE' || tag === 'THEAD' || tag === 'TBODY' || tag === 'TFOOT' || tag === 'TR') {
+          return serializeTableLike(node);
+        }
+        if (tag === 'TD' || tag === 'TH') {
+          return serializeCell(node);
+        }
+        if (tag === 'LI') {
+          const body = serializeChildren(node, false).trim();
+          return body ? `\n- ${body}\n` : '';
+        }
+        const inner = serializeChildren(node, inPre);
+        if (BLOCK_TAGS.has(tag)) {
+          const trimmed = inner.trim();
+          return trimmed ? `\n${trimmed}\n` : '';
+        }
+        return inner;
+      };
+
+      const serializeChildren = (parent, inPre) => {
+        const parts = [];
+        const children = [...parent.childNodes];
+        for (let i = 0; i < children.length; i++) {
+          const ch = children[i];
+          // Join adjacent bare TD/TH fragments (partial single-row selection) with " | "
+          if (ch.nodeType === 1 && (ch.tagName === 'TD' || ch.tagName === 'TH')) {
+            const cells = [];
+            while (i < children.length && children[i].nodeType === 1 && (children[i].tagName === 'TD' || children[i].tagName === 'TH')) {
+              cells.push(serializeCell(children[i]));
+              i++;
+            }
+            i--;
+            parts.push(cells.length > 1 ? `| ${cells.join(' | ')} |` : (cells[0] || ''));
+            continue;
+          }
+          parts.push(serializeNode(ch, inPre));
+        }
+        return parts.join('');
+      };
+
+      const raw = serializeChildren(frag, false);
+      return normalizeSelectedText(raw);
+    } catch {
+      return '';
+    }
+  }
+
   function getDraftComments(convId = state.selectedId) {
     return (convId && state.draftComments[convId]) ? state.draftComments[convId] : [];
   }
@@ -5632,7 +5763,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       hideSelCommentBtn();
       return;
     }
-    const quote = normalizeSelectedText(sel.toString());
+    const rawSelText = sel.toString();
+    const hlQuote = String(rawSelText || '').replace(/\s+/g, ' ').trim();
+    const quote = extractQuoteFromRange(range) || normalizeSelectedText(rawSelText);
     if (!quote) {
       hideSelCommentBtn();
       return;
@@ -5671,6 +5804,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
     pendingSel = {
       quote,
+      hlQuote,
       msgFp,
       msgOffset,
       rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
@@ -5745,11 +5879,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     pop.style.top = Math.round(top) + 'px';
   }
 
-  function openCommentPop({ kind = 'quote', quote = '', comment = '', editId = null, anchorRect = null, msgFp = '', msgOffset = -1 }) {
+  function openCommentPop({ kind = 'quote', quote = '', hlQuote = '', comment = '', editId = null, anchorRect = null, msgFp = '', msgOffset = -1 }) {
     const s = currentSession();
     if (!s || s._preparing) return;
     hideSelCommentBtn();
-    commentPopCtx = { convId: s.conv_id, kind, quote, editId, anchorRect, msgFp, msgOffset };
+    commentPopCtx = { convId: s.conv_id, kind, quote, hlQuote, editId, anchorRect, msgFp, msgOffset };
     const pop = $('#commentPop');
     const qEl = $('#commentPopQuote');
     const ta = $('#commentPopInput');
@@ -5783,7 +5917,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       ta.focus();
       return;
     }
-    const { convId, kind, quote, editId, msgFp = '', msgOffset = -1 } = commentPopCtx;
+    const { convId, kind, quote, hlQuote = '', editId, msgFp = '', msgOffset = -1 } = commentPopCtx;
     if (!state.draftComments[convId]) state.draftComments[convId] = [];
     const list = state.draftComments[convId];
     if (editId) {
@@ -5794,6 +5928,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         id: 'c-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
         kind,
         quote,
+        hlQuote,
         comment: text,
         msgFp,
         msgOffset,
@@ -5812,7 +5947,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     e.stopPropagation();
     const sel = pendingSel;
     if (!sel || !sel.quote) return;
-    openCommentPop({ kind: 'quote', quote: sel.quote, anchorRect: sel.rect, msgFp: sel.msgFp || '', msgOffset: typeof sel.msgOffset === 'number' ? sel.msgOffset : -1 });
+    openCommentPop({ kind: 'quote', quote: sel.quote, hlQuote: sel.hlQuote || '', anchorRect: sel.rect, msgFp: sel.msgFp || '', msgOffset: typeof sel.msgOffset === 'number' ? sel.msgOffset : -1 });
   });
   $('#commentPop').addEventListener('click', e => e.stopPropagation());
   $('#commentPopCancel').onclick = closeCommentPop;
@@ -5863,7 +5998,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   }
 
   function highlightQuoteInContainer(container, commentObj) {
-    const needle = String(commentObj.quote || '').replace(/\s+/g, ' ').trim();
+    const needle = String(commentObj.hlQuote || commentObj.quote || '').replace(/\s+/g, ' ').trim();
     if (!needle) return false;
     // Build whitespace-normalized text map across visible text nodes (skip KaTeX mathml, meta, buttons, traces)
     const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
@@ -6670,7 +6805,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const refTag = c.kind === 'subagent' ? '[引用子代理]' : '[引用前文]';
         const qText = String(c.quote || '').trim();
         const cText = String(c.comment || '').trim();
-        return `${prefix}${refTag} ${qText}\n[我的批注] ${cText}`;
+        const sep = (/^(\||```|\$\$)/.test(qText) || qText.includes('\n| ')) ? '\n' : ' ';
+        return `${prefix}${refTag}${sep}${qText}\n[我的批注] ${cText}`;
       };
       const body = draftComments.length === 1
         ? fmtBlock(draftComments[0])

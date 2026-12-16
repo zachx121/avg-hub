@@ -418,14 +418,26 @@ def _set_session_project(conv_id: str, project: str) -> Dict[str, Any]:
         return _save_session_projects_unlocked(projs, assigns)
 
 
-def _manage_project(action: str, name: str, new_name: str = "") -> Dict[str, Any]:
+def _manage_project(action: str, name: str = "", new_name: str = "", order: Optional[List[str]] = None) -> Dict[str, Any]:
     nm = str(name or "").strip()[:60]
     nnm = str(new_name or "").strip()[:60]
     cur = _load_session_projects()
     with _PROJECTS_LOCK:
         projs = list(cur["projects"])
         assigns = dict(cur["assignments"])
-        if action == "create" and nm:
+        if action == "reorder" and isinstance(order, list):
+            ordered: List[str] = []
+            seen: set = set()
+            for p in order:
+                s = str(p).strip()
+                if s and s in projs and s not in seen:
+                    seen.add(s)
+                    ordered.append(s)
+            for p in projs:
+                if p not in seen:
+                    ordered.append(p)
+            projs = ordered
+        elif action == "create" and nm:
             if nm not in projs:
                 projs.append(nm)
         elif action == "rename" and nm and nnm and nm != nnm:
@@ -6197,6 +6209,14 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         if path == "/api/projects":
             body = self._read_json_body()
             act = str(body.get("action") or "create").strip()
+            if act == "reorder":
+                raw_order = body.get("order")
+                if not isinstance(raw_order, list):
+                    self._send_json({"ok": False, "error": "invalid_order"}, status=400)
+                    return
+                saved = _manage_project("reorder", order=[str(x) for x in raw_order])
+                self._send_json({"ok": True, "projects": saved["projects"]})
+                return
             name = str(body.get("name") or "").strip()
             new_name = str(body.get("new_name") or "").strip()
             if not name:

@@ -352,6 +352,19 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   margin: 0 0 4px 10px; padding-left: 6px;
   border-left: 1px solid var(--line);
 }
+.proj-group { border-radius: 8px; transition: background .12s, box-shadow .12s; }
+.proj-group.proj-placeholder { opacity: .28; }
+.proj-group.drop-target {
+  background: color-mix(in srgb, var(--acc) 12%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--acc);
+}
+.proj-sub-hdr.pin-armed { transform: scale(.985); background: var(--hover); }
+.proj-drag-ghost {
+  position: fixed; z-index: 90; pointer-events: none;
+  background: var(--surface); border: 1px solid var(--acc);
+  border-radius: 9px; box-shadow: 0 12px 30px rgba(0, 0, 0, .18);
+  opacity: .95; transform: scale(1.02);
+}
 .proj-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .proj-chip {
   height: 28px; padding: 0 11px; border-radius: 999px;
@@ -3061,6 +3074,24 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   </div>
 </div>
 
+<!-- Confirm Move Session to Project Modal -->
+<div class="modal-bg" id="confirmMoveProjModal">
+  <div class="modal" style="max-width:400px">
+    <div class="sheet-handle"></div>
+    <div class="modal-hdr">
+      <h3>更改项目归属</h3>
+      <button class="icon-btn" id="closeMoveProjModal" title="关闭">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div id="confirmMoveProjMsg" style="font-size:13.5px;color:var(--ink);line-height:1.55"></div>
+    <div class="modal-foot">
+      <button class="btn-ghost" id="cancelMoveProjBtn">取消</button>
+      <button class="btn-primary" id="okMoveProjBtn" style="height:34px;padding:0 18px;font-size:13.5px">确认归属</button>
+    </div>
+  </div>
+</div>
+
 <!-- Cmd+K Spotlight Quick Search Palette -->
 <div class="modal-bg cmdk-bg" id="cmdkModal">
   <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="快速搜索对话与项目">
@@ -3835,7 +3866,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     };
     const messengers = list.filter(s => s.is_resident).sort(byRecent);
     const pinned = list.filter(s => !s.is_resident && s.pinned).sort(byPinOrder);
+    const BUILTIN_MESSENGER_PROJ = '__messenger__';
     const projGroups = new Map();
+    // Always pin Messenger at the top of PROJECTS
+    if (messengers.length) {
+      projGroups.set(BUILTIN_MESSENGER_PROJ, messengers);
+    }
     for (const pName of (state.projects || [])) {
       if (pName) projGroups.set(pName, []);
     }
@@ -3855,10 +3891,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (wa !== wb) return wb - wa;
       return byRecent(a, b);
     };
-    for (const arr of projGroups.values()) arr.sort(byProjectItemOrder);
-    const BUILTIN_MESSENGER_PROJ = '__messenger__';
-    if (messengers.length) {
-      projGroups.set(BUILTIN_MESSENGER_PROJ, messengers);
+    for (const [k, arr] of projGroups.entries()) {
+      if (k !== BUILTIN_MESSENGER_PROJ) arr.sort(byProjectItemOrder);
     }
     const preparingItems = state.launchingSessions
       .filter(p => state.engineFilter === 'all' || p.engine === state.engineFilter)
@@ -4011,12 +4045,14 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             const itemsHtml = subOpen
               ? `<div class="proj-sub-list">${arr.length ? renderItems(arr, `proj:${pName}`) : '<div style="padding:5px 8px;font-size:11.5px;color:var(--ink3)">暂无对话</div>'}</div>`
               : '';
-            return `<div class="proj-sub-hdr${subOpen ? ' open' : ''}${subPick}" data-proj-toggle="${esc(pName)}" data-pick-id="sec:proj:${esc(pName)}">` +
-              `<span class="proj-sub-l">${isBuiltinMsg ? msgSvg : folderSvg}<span class="proj-sub-name" title="${esc(displayName)}">${esc(displayName)}</span></span>` +
-              `<span class="proj-sub-r">` +
-                `${actsHtml}` +
-                `${dotHtml}<span class="sec-cnt">${arr.length}</span><span class="proj-sub-chev">▸</span>` +
-              `</span></div>` + itemsHtml;
+            return `<div class="proj-group" data-proj-group="${esc(pName)}"${isBuiltinMsg ? '' : ' data-proj-draggable="1"'}>` +
+              `<div class="proj-sub-hdr${subOpen ? ' open' : ''}${subPick}" data-proj-toggle="${esc(pName)}" data-pick-id="sec:proj:${esc(pName)}"${isBuiltinMsg ? '' : ' data-proj-hdr-drag="1"'}>` +
+                `<span class="proj-sub-l">${isBuiltinMsg ? msgSvg : folderSvg}<span class="proj-sub-name" title="${esc(displayName)}">${esc(displayName)}</span></span>` +
+                `<span class="proj-sub-r">` +
+                  `${actsHtml}` +
+                  `${dotHtml}<span class="sec-cnt">${arr.length}</span><span class="proj-sub-chev">▸</span>` +
+                `</span>` +
+              `</div>` + itemsHtml + `</div>`;
           }).join('');
         }
       }
@@ -8640,6 +8676,288 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     listEl.addEventListener('contextmenu', e => {
       if (e.target.closest('.sess-item[data-pinned="1"]')) {
         if (pinDragActive || armedEl) e.preventDefault();
+      }
+    });
+  })();
+
+  // --- Long-press Drag for PROJECTS: (1) reorder custom project groups; (2) drag a session across projects with confirmation ---
+  (() => {
+    const listEl = $('#sessList');
+    const LONG_PRESS_MS = 240;
+    const MOVE_CANCEL_PX = 8;
+    let pressTimer = null;
+    let armed = null; // { mode: 'proj' | 'sess', el, kind, startX, startY }
+    let dragOp = null; // active drag state
+    let pendingMove = null; // { convId, title, targetProj }
+
+    function clearArm() {
+      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      if (armed && armed.el) armed.el.classList.remove('pin-armed');
+      armed = null;
+    }
+
+    function openConfirmMoveModal(convId, title, targetProj) {
+      pendingMove = { convId, title, targetProj };
+      const msgEl = $('#confirmMoveProjMsg');
+      if (msgEl) {
+        msgEl.innerHTML = `是否要把 <strong>「${esc(title)}」</strong> 归属到项目 <strong>「${esc(targetProj)}」</strong>？`;
+      }
+      $('#confirmMoveProjModal')?.classList.add('open');
+      setTimeout(() => $('#okMoveProjBtn')?.focus(), 20);
+    }
+
+    function closeConfirmMoveModal() {
+      pendingMove = null;
+      $('#confirmMoveProjModal')?.classList.remove('open');
+    }
+
+    async function doConfirmMoveProj() {
+      const m = pendingMove;
+      if (!m) return;
+      const btn = $('#okMoveProjBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api(`api/sessions/${encodeURIComponent(m.convId)}/project`, {
+          method: 'POST',
+          body: JSON.stringify({ project: m.targetProj }),
+        });
+        if (Array.isArray(res.projects)) state.projects = res.projects;
+        state.projectsOpen = true;
+        state.projectOpenMap[m.targetProj] = true;
+        try {
+          localStorage.setItem('agyhub.projectsOpen', '1');
+          localStorage.setItem('agyhub.projectOpenMap', JSON.stringify(state.projectOpenMap));
+        } catch {}
+        closeConfirmMoveModal();
+        toast(`已将「${m.title}」归属到项目「${m.targetProj}」`);
+        loadSessions();
+      } catch (err) {
+        toast('归属失败: ' + (err?.message || err), true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    $('#closeMoveProjModal')?.addEventListener('click', closeConfirmMoveModal);
+    $('#cancelMoveProjBtn')?.addEventListener('click', closeConfirmMoveModal);
+    $('#okMoveProjBtn')?.addEventListener('click', doConfirmMoveProj);
+    $('#confirmMoveProjModal')?.addEventListener('click', e => { if (e.target === $('#confirmMoveProjModal')) closeConfirmMoveModal(); });
+    document.addEventListener('keydown', e => {
+      if (!$('#confirmMoveProjModal')?.classList.contains('open')) return;
+      if (e.key === 'Escape') { e.preventDefault(); closeConfirmMoveModal(); }
+      else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); doConfirmMoveProj(); }
+    });
+
+    function customProjGroups() {
+      return [...listEl.querySelectorAll('.proj-group[data-proj-draggable="1"]')];
+    }
+
+    function clearDropTargets() {
+      listEl.querySelectorAll('.proj-group.drop-target').forEach(g => g.classList.remove('drop-target'));
+    }
+
+    function activateDrag(info) {
+      if (pinDragActive) return;
+      pinDragActive = true;
+      if (navigator.vibrate) { try { navigator.vibrate(14); } catch {} }
+      if (info.mode === 'proj') {
+        const grp = info.el.closest('.proj-group[data-proj-draggable="1"]');
+        if (!grp) { pinDragActive = false; return; }
+        const rect = info.el.getBoundingClientRect();
+        const ghost = info.el.cloneNode(true);
+        ghost.classList.remove('pin-armed');
+        ghost.classList.add('proj-drag-ghost');
+        ghost.style.left = rect.left + 'px';
+        ghost.style.top = rect.top + 'px';
+        ghost.style.width = rect.width + 'px';
+        document.body.appendChild(ghost);
+        grp.classList.add('proj-placeholder');
+        dragOp = {
+          mode: 'proj',
+          kind: info.kind,
+          grp,
+          ghost,
+          offsetY: info.startY - rect.top,
+          origOrder: customProjGroups().map(g => g.dataset.projGroup),
+        };
+      } else if (info.mode === 'sess') {
+        const item = info.el;
+        const convId = item.dataset.id || '';
+        const sess = state.sessions.find(x => x.conv_id === convId);
+        if (!sess || sess.is_resident) { pinDragActive = false; return; }
+        const rect = item.getBoundingClientRect();
+        const ghost = item.cloneNode(true);
+        ghost.classList.remove('pin-armed');
+        ghost.classList.add('proj-drag-ghost');
+        ghost.style.left = rect.left + 'px';
+        ghost.style.top = rect.top + 'px';
+        ghost.style.width = rect.width + 'px';
+        document.body.appendChild(ghost);
+        item.style.opacity = '.35';
+        dragOp = {
+          mode: 'sess',
+          kind: info.kind,
+          item,
+          sess,
+          origProj: (sess.project || '').trim(),
+          ghost,
+          offsetY: info.startY - rect.top,
+          hoverProj: '',
+        };
+      }
+      if (info.el) info.el.classList.remove('pin-armed');
+    }
+
+    function moveDrag(clientX, clientY) {
+      if (!dragOp) return;
+      const gTop = clientY - dragOp.offsetY;
+      dragOp.ghost.style.top = gTop + 'px';
+      const centerY = gTop + dragOp.ghost.offsetHeight / 2;
+      if (dragOp.mode === 'proj') {
+        const groups = customProjGroups();
+        const curIdx = groups.indexOf(dragOp.grp);
+        if (curIdx < 0) return;
+        let targetIdx = curIdx;
+        for (let i = 0; i < groups.length; i++) {
+          if (i === curIdx) continue;
+          const r = groups[i].getBoundingClientRect();
+          const mid = r.top + r.height / 2;
+          if (i < curIdx && centerY < mid) { targetIdx = i; break; }
+          if (i > curIdx && centerY > mid) targetIdx = i;
+        }
+        if (targetIdx !== curIdx) {
+          const ref = groups[targetIdx];
+          if (targetIdx < curIdx) ref.parentNode.insertBefore(dragOp.grp, ref);
+          else ref.parentNode.insertBefore(dragOp.grp, ref.nextSibling);
+        }
+      } else if (dragOp.mode === 'sess') {
+        clearDropTargets();
+        dragOp.hoverProj = '';
+        const groups = customProjGroups();
+        for (const g of groups) {
+          const r = g.getBoundingClientRect();
+          if (clientX >= r.left - 16 && clientX <= r.right + 16 && clientY >= r.top && clientY <= r.bottom) {
+            const pName = g.dataset.projGroup || '';
+            if (pName && pName !== dragOp.origProj) {
+              g.classList.add('drop-target');
+              dragOp.hoverProj = pName;
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    function finishDrag() {
+      clearArm();
+      if (!dragOp) return;
+      const op = dragOp;
+      dragOp = null;
+      suppressSessClickUntil = Date.now() + 320;
+      clearDropTargets();
+      if (op.ghost && op.ghost.parentNode) op.ghost.parentNode.removeChild(op.ghost);
+      if (op.mode === 'proj') {
+        op.grp.classList.remove('proj-placeholder');
+        const newOrder = customProjGroups().map(g => g.dataset.projGroup);
+        pinDragActive = false;
+        const changed = newOrder.length === op.origOrder.length && newOrder.some((v, i) => v !== op.origOrder[i]);
+        if (changed) {
+          state.projects = newOrder;
+          renderSessions();
+          api('api/projects', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'reorder', order: newOrder }),
+          }).catch(err => toast('保存项目顺序失败: ' + (err?.message || err), true));
+        }
+      } else if (op.mode === 'sess') {
+        op.item.style.opacity = '';
+        pinDragActive = false;
+        if (op.hoverProj && op.hoverProj !== op.origProj) {
+          openConfirmMoveModal(op.sess.conv_id, op.sess.title || op.sess.short_id, op.hoverProj);
+        }
+      }
+    }
+
+    function beginPress(mode, el, clientX, clientY, kind) {
+      if (state.search.trim() || pinDragActive) return;
+      if (mode === 'proj' && customProjGroups().length < 2) return;
+      if (mode === 'sess' && customProjGroups().length < 1) return;
+      clearArm();
+      armed = { mode, el, kind, startX: clientX, startY: clientY };
+      el.classList.add('pin-armed');
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (armed && armed.el === el) activateDrag(armed);
+      }, LONG_PRESS_MS);
+    }
+
+    function findDragTarget(target) {
+      if (target.closest('.si-act, .proj-sub-act, button')) return null;
+      const projHdr = target.closest('.proj-sub-hdr[data-proj-hdr-drag="1"]');
+      if (projHdr) return { mode: 'proj', el: projHdr };
+      const sessEl = target.closest('.sess-item:not(.preparing):not([data-pinned="1"])');
+      if (sessEl && (sessEl.dataset.sec || '') !== 'proj:__messenger__') {
+        return { mode: 'sess', el: sessEl };
+      }
+      return null;
+    }
+
+    listEl.addEventListener('touchstart', e => {
+      if (e.touches.length !== 1) { clearArm(); return; }
+      const hit = findDragTarget(e.target);
+      if (!hit) return;
+      const t = e.touches[0];
+      beginPress(hit.mode, hit.el, t.clientX, t.clientY, 'touch');
+    }, { passive: true });
+
+    window.addEventListener('touchmove', e => {
+      if (dragOp && dragOp.kind === 'touch') {
+        if (e.touches.length !== 1) { finishDrag(); return; }
+        e.preventDefault();
+        moveDrag(e.touches[0].clientX, e.touches[0].clientY);
+        return;
+      }
+      if (armed && armed.kind === 'touch' && e.touches.length === 1) {
+        const t = e.touches[0];
+        if (Math.hypot(t.clientX - armed.startX, t.clientY - armed.startY) > MOVE_CANCEL_PX) clearArm();
+      }
+    }, { passive: false });
+
+    window.addEventListener('touchend', () => {
+      if (dragOp && dragOp.kind === 'touch') finishDrag();
+      else clearArm();
+    }, { passive: true });
+    window.addEventListener('touchcancel', () => {
+      if (dragOp && dragOp.kind === 'touch') finishDrag();
+      else clearArm();
+    }, { passive: true });
+
+    listEl.addEventListener('mousedown', e => {
+      if (e.button !== 0) return;
+      const hit = findDragTarget(e.target);
+      if (!hit) return;
+      beginPress(hit.mode, hit.el, e.clientX, e.clientY, 'mouse');
+    });
+
+    window.addEventListener('mousemove', e => {
+      if (dragOp && dragOp.kind === 'mouse') {
+        e.preventDefault();
+        moveDrag(e.clientX, e.clientY);
+        return;
+      }
+      if (armed && armed.kind === 'mouse') {
+        if (Math.hypot(e.clientX - armed.startX, e.clientY - armed.startY) > MOVE_CANCEL_PX) clearArm();
+      }
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (dragOp && dragOp.kind === 'mouse') finishDrag();
+      else clearArm();
+    });
+
+    listEl.addEventListener('contextmenu', e => {
+      if (e.target.closest('.proj-sub-hdr[data-proj-hdr-drag="1"], .sess-item:not([data-pinned="1"])')) {
+        if (pinDragActive || armed) e.preventDefault();
       }
     });
   })();

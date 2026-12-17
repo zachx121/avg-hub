@@ -640,35 +640,85 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .node-bar .seg { flex-wrap: wrap; }
 .node-bar .seg button .nd { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; background: var(--ink3); vertical-align: 1px; }
 .node-bar .seg button .nd.on { background: var(--ok); }
-.node-caff-row { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.node-caff-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; position: relative; }
 #nodeCaffRow[hidden] { display: none !important; }
-.caff-item { display: flex; align-items: center; gap: 4px; }
-.caff-btn {
-  flex: 1; min-width: 0; height: 28px; padding: 0 9px;
+.caff-pill {
+  display: inline-flex; align-items: stretch; flex-shrink: 0; height: 28px;
   border-radius: 7px; border: 1px solid var(--line2);
   background: var(--surface); color: var(--ink2);
-  font-size: 11.5px; font-weight: 500; cursor: pointer;
-  display: flex; align-items: center; gap: 6px;
   transition: background .15s, border-color .15s, color .15s;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.caff-btn:hover { background: var(--surface2); color: var(--ink); }
-.caff-btn.on {
-  background: color-mix(in srgb, var(--ok) 14%, var(--surface));
-  border-color: color-mix(in srgb, var(--ok) 45%, var(--line2));
+.caff-pill.on {
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--ok) 48%, var(--line2));
   color: var(--ok);
 }
-.caff-btn.busy, .caff-dur.busy { opacity: .55; pointer-events: none; }
-.caff-btn .caff-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
-.caff-btn .caff-rem { font-variant-numeric: tabular-nums; font-size: 11px; opacity: .92; flex-shrink: 0; }
-.caff-dur {
-  height: 28px; padding: 0 8px; flex-shrink: 0;
-  border-radius: 7px; border: 1px solid var(--line2);
-  background: var(--surface); color: var(--ink2);
-  font-size: 11px; font-weight: 500; cursor: pointer;
-  transition: background .15s, color .15s;
+.caff-pill.busy { opacity: .55; pointer-events: none; }
+.caff-hrs-wrap {
+  position: relative; display: inline-flex; align-items: center;
+  padding: 0 3px 0 5px; gap: 1px;
 }
-.caff-dur:hover { background: var(--surface2); color: var(--ink); }
+.caff-hrs-inp {
+  width: 26px; height: 100%; border: none; outline: none; background: transparent;
+  color: inherit; font-size: 11.5px; font-weight: 600; text-align: right;
+  font-variant-numeric: tabular-nums; padding: 0;
+}
+.caff-hrs-unit { font-size: 10.5px; opacity: .8; user-select: none; }
+.caff-hrs-caret {
+  border: none; background: transparent; color: inherit; cursor: pointer;
+  padding: 0 2px; height: 100%; display: inline-flex; align-items: center;
+  font-size: 9px; opacity: .7; line-height: 1;
+}
+.caff-hrs-caret:hover { opacity: 1; }
+.caff-go-btn {
+  border: none; border-left: 1px solid var(--line2); background: transparent;
+  color: inherit; cursor: pointer; padding: 0 8px; height: 100%;
+  font-size: 11.5px; font-weight: 500; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 3px;
+  border-radius: 0 6px 6px 0; transition: background .15s, color .15s;
+}
+.caff-pill.on .caff-go-btn { border-left-color: color-mix(in srgb, var(--ok) 35%, var(--line2)); }
+.caff-go-btn:hover { background: var(--surface2); color: var(--ink); }
+.caff-pill.on .caff-go-btn:hover { background: color-mix(in srgb, var(--ok) 18%, var(--surface)); color: var(--ok); }
+.caff-drop {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 60;
+  width: 144px; padding: 5px; border-radius: 8px;
+  background: var(--surface); border: 1px solid var(--line2);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .24);
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+}
+.caff-drop[hidden] { display: none !important; }
+.caff-drop button {
+  height: 26px; border-radius: 5px; border: 1px solid transparent;
+  background: var(--surface2); color: var(--ink2);
+  font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums;
+  cursor: pointer; transition: background .12s, color .12s, border-color .12s;
+}
+.caff-drop button:hover { background: var(--line2); color: var(--ink); }
+.caff-drop button.sel {
+  background: color-mix(in srgb, var(--acc) 16%, var(--surface));
+  border-color: color-mix(in srgb, var(--acc) 55%, transparent);
+  color: var(--acc);
+}
+.caff-meter {
+  flex: 1; min-width: 68px; display: flex; flex-direction: column;
+  justify-content: center; gap: 4px;
+}
+.caff-timer {
+  font: 600 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums; letter-spacing: .02em;
+  text-align: right; color: var(--ink3);
+}
+.caff-timer.on { color: var(--ok); }
+.caff-prog {
+  width: 100%; height: 3px; border-radius: 99px;
+  background: var(--surface2); overflow: hidden;
+}
+.caff-prog-fill {
+  height: 100%; width: 0%; border-radius: 99px;
+  background: var(--ok); transition: width .35s linear, background .2s;
+}
+.caff-prog-fill.low { background: var(--warn); }
 .node-add { padding: 12px 13px; background: var(--rail); display: flex; flex-direction: column; gap: 6px; }
 #nodeList:not(:empty) + .node-add, .node-add + .node-add { border-top: 1px solid var(--line); }
 .node-add code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 4px; border-radius: 4px; background: var(--surface2); white-space: nowrap; }
@@ -4178,34 +4228,62 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const online = new Set(state.sessions.filter(s => s.node).map(s => s.node));
     return reg.map(n => ({ ...n, online: n.online || online.has(n.node_id) }));
   }
-  const CAFF_DURATIONS = [7200, 14400, 28800, 0];
+  const CAFF_PRESET_HOURS = [1, 2, 4, 8, 12, 24, 36, 48, 72];
   const caffPending = {};
-  function getCaffDuration() {
+  let caffBoundNodeId = '';
+  let caffTickTimer = null;
+
+  function getCaffHours() {
     try {
-      const v = parseInt(localStorage.getItem('agyhub.caffDur') || '7200', 10);
-      if (CAFF_DURATIONS.includes(v)) return v;
+      const v = parseFloat(localStorage.getItem('agyhub.caffHours') || '8');
+      if (Number.isFinite(v) && v > 0 && v <= 168) return v;
     } catch {}
-    return 7200;
+    return 8;
   }
-  function setCaffDuration(sec) {
-    try { localStorage.setItem('agyhub.caffDur', String(sec)); } catch {}
+  function setCaffHours(h) {
+    const val = Math.max(0.1, Math.min(168, Number(h) || 8));
+    try { localStorage.setItem('agyhub.caffHours', String(val)); } catch {}
+    return val;
+  }
+  function getCaffDuration() {
+    return Math.round(getCaffHours() * 3600);
+  }
+  function fmtCaffHoursNum(h) {
+    const n = Math.round(Number(h) * 10) / 10;
+    return Number.isInteger(n) ? String(n) : String(n);
   }
   function fmtCaffDur(sec) {
     if (!sec) return '常驻';
-    return Math.round(sec / 3600) + 'h';
+    return fmtCaffHoursNum(sec / 3600) + 'h';
+  }
+  function calcCaffRemSec(caff) {
+    if (!caff || !caff.active) return 0;
+    if (!caff.duration_s || caff.remaining_s < 0) return -1;
+    if (caff.expires_at) return Math.max(0, Math.round(caff.expires_at - Date.now() / 1000));
+    return Math.max(0, Math.round(caff.remaining_s || 0));
+  }
+  function fmtCaffHMS(sec) {
+    if (sec < 0) return '∞';
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
   }
   function fmtCaffRem(caff) {
     if (!caff || !caff.active) return '';
-    if (!caff.duration_s || caff.remaining_s < 0) return '常驻';
-    const rem = caff.expires_at ? Math.max(0, Math.round(caff.expires_at - Date.now() / 1000)) : Math.max(0, Math.round(caff.remaining_s || 0));
-    if (rem <= 60) return '<1m';
-    const h = Math.floor(rem / 3600);
-    const m = Math.ceil((rem % 3600) / 60);
-    if (h > 0) return m >= 60 ? `${h + 1}h` : `${h}h${String(m).padStart(2, '0')}m`;
-    return `${m}m`;
+    const rem = calcCaffRemSec(caff);
+    if (rem < 0) return '常驻';
+    return fmtCaffHMS(rem);
   }
   function isMacNode(n) {
     return Boolean(n && n.online && ((n.caffeinate && n.caffeinate.supported) || /^darwin/i.test(n.os || '')));
+  }
+  function parseCaffInputHours(inp) {
+    const raw = String(inp ? inp.value : '').replace(/[^0-9.]/g, '');
+    const v = parseFloat(raw);
+    if (!Number.isFinite(v) || v <= 0) return getCaffHours();
+    return setCaffHours(v);
   }
   async function toggleNodeCaffeinate(nodeId, action, durationS) {
     if (caffPending[nodeId]) return;
@@ -4238,49 +4316,155 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       renderNodeList();
     }
   }
+  function syncCaffTicker(active) {
+    if (active && !caffTickTimer) {
+      caffTickTimer = setInterval(() => updateCaffMeter(), 1000);
+    } else if (!active && caffTickTimer) {
+      clearInterval(caffTickTimer);
+      caffTickTimer = null;
+    }
+  }
+  function updateCaffMeter() {
+    const row = $('#nodeCaffRow');
+    if (!row || row.hidden || !caffBoundNodeId) { syncCaffTicker(false); return; }
+    const n = knownNodes().find(x => x.node_id === caffBoundNodeId && isMacNode(x));
+    const c = (n && n.caffeinate) || {};
+    const on = Boolean(c.active);
+    const rem = on ? calcCaffRemSec(c) : 0;
+    const dur = Number(c.duration_s || 0);
+    const timerEl = $('#caffTimerText');
+    const fillEl = $('#caffProgFill');
+    if (timerEl) {
+      timerEl.textContent = on ? fmtCaffHMS(rem) : '00:00:00';
+      timerEl.classList.toggle('on', on);
+    }
+    if (fillEl) {
+      let pct = 0;
+      if (on) {
+        pct = (rem < 0 || dur <= 0) ? 100 : Math.max(0, Math.min(100, (rem / dur) * 100));
+      }
+      fillEl.style.width = pct.toFixed(2) + '%';
+      fillEl.classList.toggle('low', on && rem >= 0 && pct <= 10);
+    }
+    syncCaffTicker(on && rem > 0);
+  }
   function renderNodeCaff() {
     const row = $('#nodeCaffRow');
     if (!row) return;
-    const macNodes = knownNodes().filter(isMacNode);
-    row.hidden = !macNodes.length;
-    if (!macNodes.length) { row.innerHTML = ''; return; }
-    const defaultDur = getCaffDuration();
-    row.innerHTML = macNodes.map(n => {
-      const c = n.caffeinate || {};
-      const on = Boolean(c.active);
-      const busy = Boolean(caffPending[n.node_id]);
-      const name = n.label || n.node_id;
-      const rem = on ? fmtCaffRem(c) : '';
-      const durLabel = on ? fmtCaffDur(c.duration_s) : fmtCaffDur(defaultDur);
-      const title = on
-        ? `${name} 正在运行 caffeinate -ims (点击关闭)`
-        : `点击在 ${name} 上启动 caffeinate -ims (${fmtCaffDur(defaultDur)})`;
-      return `<div class="caff-item">`
-        + `<button type="button" class="caff-btn${on ? ' on' : ''}${busy ? ' busy' : ''}" data-caff-toggle="${esc(n.node_id)}" title="${esc(title)}">`
-        + `<span>☕</span><span class="caff-lbl">${esc(name)} ${on ? '防休眠中' : '防休眠'}</span>`
-        + (rem ? `<span class="caff-rem">${esc(rem)}</span>` : '')
-        + `</button>`
-        + `<button type="button" class="caff-dur${busy ? ' busy' : ''}" data-caff-dur="${esc(n.node_id)}" title="切换防休眠时长 (2h / 4h / 8h / 常驻)">${esc(durLabel)}</button>`
+    const selNode = (state.nodeFilter && state.nodeFilter !== 'all' && state.nodeFilter !== 'abox')
+      ? knownNodes().find(n => n.node_id === state.nodeFilter && isMacNode(n))
+      : null;
+    if (!selNode) {
+      row.hidden = true;
+      caffBoundNodeId = '';
+      syncCaffTicker(false);
+      return;
+    }
+    row.hidden = false;
+    const nid = selNode.node_id;
+    const c = selNode.caffeinate || {};
+    const on = Boolean(c.active);
+    const busy = Boolean(caffPending[nid]);
+    const curHrs = getCaffHours();
+
+    if (caffBoundNodeId !== nid || !$('#caffPill')) {
+      caffBoundNodeId = nid;
+      row.innerHTML =
+        `<div class="caff-pill" id="caffPill">`
+        + `<div class="caff-hrs-wrap" id="caffHrsWrap">`
+        + `<input type="text" inputmode="decimal" class="caff-hrs-inp" id="caffHrsInp" value="${esc(fmtCaffHoursNum(curHrs))}" title="防休眠小时数 (可手填或点右侧展开预设)" aria-label="防休眠小时数">`
+        + `<span class="caff-hrs-unit">h</span>`
+        + `<button type="button" class="caff-hrs-caret" id="caffHrsCaret" title="选择预设时长">▾</button>`
+        + `<div class="caff-drop" id="caffDrop" hidden>`
+        + CAFF_PRESET_HOURS.map(h => `<button type="button" data-caff-h="${h}">${h}h</button>`).join('')
+        + `</div>`
+        + `</div>`
+        + `<button type="button" class="caff-go-btn" id="caffGoBtn" title="点击开启/关闭 macOS 防休眠 (caffeinate -ims)">防休眠☕️</button>`
+        + `</div>`
+        + `<div class="caff-meter">`
+        + `<div class="caff-timer" id="caffTimerText">00:00:00</div>`
+        + `<div class="caff-prog"><div class="caff-prog-fill" id="caffProgFill"></div></div>`
         + `</div>`;
-    }).join('');
-    $$('#nodeCaffRow [data-caff-toggle]').forEach(b => b.onclick = () => {
-      toggleNodeCaffeinate(b.dataset.caffToggle, 'toggle', getCaffDuration());
-    });
-    $$('#nodeCaffRow [data-caff-dur]').forEach(b => b.onclick = () => {
-      const nid = b.dataset.caffDur;
-      const n = knownNodes().find(x => x.node_id === nid);
-      const on = Boolean(n && n.caffeinate && n.caffeinate.active);
-      const cur = on ? (n.caffeinate.duration_s || 0) : getCaffDuration();
-      const idx = CAFF_DURATIONS.indexOf(cur);
-      const next = CAFF_DURATIONS[(idx + 1) % CAFF_DURATIONS.length];
-      setCaffDuration(next);
-      if (on) {
-        toggleNodeCaffeinate(nid, 'start', next);
-      } else {
-        renderNodeCaff();
+
+      const inp = $('#caffHrsInp');
+      const caret = $('#caffHrsCaret');
+      const drop = $('#caffDrop');
+      const goBtn = $('#caffGoBtn');
+
+      const syncDropSel = () => {
+        const cur = parseFloat(inp.value);
+        $$('#caffDrop button').forEach(b => b.classList.toggle('sel', parseFloat(b.dataset.caffH) === cur));
+      };
+      const openDrop = () => { syncDropSel(); drop.hidden = false; };
+      const closeDrop = () => { drop.hidden = true; };
+
+      inp.addEventListener('focus', () => { inp.select(); openDrop(); });
+      inp.addEventListener('click', (e) => { e.stopPropagation(); openDrop(); });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const h = parseCaffInputHours(inp);
+          inp.value = fmtCaffHoursNum(h);
+          closeDrop();
+          inp.blur();
+          toggleNodeCaffeinate(caffBoundNodeId, 'start', Math.round(h * 3600));
+        } else if (e.key === 'Escape') {
+          closeDrop();
+          inp.blur();
+        }
+      });
+      inp.addEventListener('blur', () => {
+        const h = parseCaffInputHours(inp);
+        inp.value = fmtCaffHoursNum(h);
+      });
+      caret.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (drop.hidden) openDrop(); else closeDrop();
+      });
+      $$('#caffDrop button').forEach(b => b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const h = setCaffHours(parseFloat(b.dataset.caffH));
+        inp.value = fmtCaffHoursNum(h);
+        closeDrop();
+        const nodeNow = knownNodes().find(x => x.node_id === caffBoundNodeId);
+        if (nodeNow && nodeNow.caffeinate && nodeNow.caffeinate.active) {
+          toggleNodeCaffeinate(caffBoundNodeId, 'start', Math.round(h * 3600));
+        }
+      }));
+      goBtn.addEventListener('click', () => {
+        closeDrop();
+        const h = parseCaffInputHours(inp);
+        inp.value = fmtCaffHoursNum(h);
+        toggleNodeCaffeinate(caffBoundNodeId, 'toggle', Math.round(h * 3600));
+      });
+    }
+
+    const pill = $('#caffPill');
+    const goBtn = $('#caffGoBtn');
+    const inp = $('#caffHrsInp');
+    if (pill) {
+      pill.classList.toggle('on', on);
+      pill.classList.toggle('busy', busy);
+    }
+    if (goBtn) {
+      const name = selNode.label || selNode.node_id;
+      goBtn.title = on
+        ? `${name} 正在运行 caffeinate -ims (点击关闭)`
+        : `点击在 ${name} 上开启 caffeinate -ims (${fmtCaffHoursNum(getCaffHours())}h)`;
+    }
+    if (inp && document.activeElement !== inp && on && c.duration_s > 0) {
+      // Keep displayed hours in sync with active timer when user isn't editing
+      const activeH = fmtCaffHoursNum(c.duration_s / 3600);
+      if (inp.value !== activeH && !($('#caffDrop') && !$('#caffDrop').hidden)) {
+        inp.value = activeH;
       }
-    });
+    }
+    updateCaffMeter();
   }
+  document.addEventListener('click', (e) => {
+    const drop = $('#caffDrop');
+    if (drop && !drop.hidden && !e.target.closest('#caffHrsWrap')) drop.hidden = true;
+  });
   function renderNodeBar() {
     const nodes = knownNodes();
     const bar = $('#nodeBar');

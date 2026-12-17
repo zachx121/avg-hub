@@ -884,6 +884,28 @@ def _write_all(fd: int, data: bytes) -> None:
         written += n
 
 
+_ATTACH_WAKING_MARKERS = (b"Session is starting", b"Waking session")
+_ATTACH_LIVE_MARKERS = (
+    b"\x1b[?2004h",
+    b"\x1b[2J",
+    b"bypass permissions",
+    b"shift+tab",
+    b"Context ",
+    b"Usage ",
+)
+
+
+def _is_attach_still_waking(seen: bytes) -> bool:
+    """Return True if `claude attach` is still showing the pre-boot waking placeholder
+    (`Waking session ...` / `Session is starting, showing its transcript until then`)
+    and the live Ink TUI has not yet taken over the PTY."""
+    wake_pos = max((seen.rfind(m) for m in _ATTACH_WAKING_MARKERS), default=-1)
+    if wake_pos < 0:
+        return False
+    after = seen[wake_pos:]
+    return not any(m in after for m in _ATTACH_LIVE_MARKERS)
+
+
 def attach_send_bytes(
     bg_id: str,
     payload: bytes,
@@ -892,6 +914,7 @@ def attach_send_bytes(
     quiet_s: float = 0.35,
     min_wait_s: float = 0.45,
     max_wait_s: float = 5.0,
+    wake_max_wait_s: float = 14.0,
     wait_after: float = 0.5,
     log_dir: Optional[pathlib.Path] = None,
 ) -> Tuple[bool, str]:
@@ -941,7 +964,15 @@ def attach_send_bytes(
 
             t0 = time.time()
             last_out = 0.0
-            while (time.time() - t0) < max_wait_s:
+            saw_waking = False
+            while True:
+                elapsed = time.time() - t0
+                still_waking = _is_attach_still_waking(seen)
+                if still_waking:
+                    saw_waking = True
+                limit = max(max_wait_s, wake_max_wait_s) if (saw_waking or still_waking) else max_wait_s
+                if elapsed >= limit:
+                    break
                 if proc.poll() is not None:
                     return False, "claude attach exited early"
                 r, _, _ = select.select([master_fd], [], [], 0.08)
@@ -951,12 +982,15 @@ def attach_send_bytes(
                     except OSError:
                         break
                     if chunk:
-                        if len(seen) < 131072:
+                        if len(seen) < 262144:
                             seen.extend(chunk)
                         last_out = time.time()
-                elif last_out and (time.time() - last_out) >= quiet_s and (time.time() - t0) >= min_wait_s:
+                elif still_waking:
+                    # Do NOT send while `Session is starting` is still up; wait for the live TUI to take over
+                    continue
+                elif last_out and (time.time() - last_out) >= quiet_s and elapsed >= min_wait_s:
                     break
-                elif (not last_out) and (time.time() - t0) >= min_wait_s:
+                elif (not last_out) and elapsed >= min_wait_s:
                     break
 
             t_ready = time.time() - t0
@@ -971,7 +1005,7 @@ def attach_send_bytes(
                     plain = _ANSI_STRIP_RE.sub("", seen.decode("utf-8", "replace"))
                     log_dir.mkdir(parents=True, exist_ok=True)
                     (log_dir / "attach-last.log").write_text(
-                        f"{time.strftime('%F %T')} bg={bg_id} ready_after={t_ready:.2f}s bytes={len(seen)}\n{plain[-4000:]}\n",
+                        f"{time.strftime('%F %T')} bg={bg_id} ready_after={t_ready:.2f}s waking={int(saw_waking)} still_waking={int(_is_attach_still_waking(seen))} bytes={len(seen)}\n{plain[-4000:]}\n",
                         encoding="utf-8",
                     )
                 except OSError:

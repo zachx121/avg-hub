@@ -272,6 +272,23 @@ class TestCCStateMachine(unittest.TestCase):
         finally:
             p.unlink(missing_ok=True)
 
+    def test_attach_waking_detection(self):
+        """休眠 CC 会话 attach 处于 Waking / Session is starting 时必须等待 live TUI 接管."""
+        awake = b"\x1b[2J\x1b[?2004h\n> \nbypass permissions on (shift+tab to cycle)\n"
+        self.assertFalse(cc_state._is_attach_still_waking(awake))
+
+        waking_only = (
+            b"Waking session 371cb2f9...\n  Attaching...\n"
+            b"  Session is starting, showing its transcript until then - ctrl+z to detach"
+        )
+        self.assertTrue(cc_state._is_attach_still_waking(waking_only))
+
+        woke_with_bp = waking_only + b"\x1b[?2004h> "
+        self.assertFalse(cc_state._is_attach_still_waking(woke_with_bp))
+
+        woke_with_bar = waking_only + b"\nContext 51%\nbypass permissions on (shift+tab to cycle)"
+        self.assertFalse(cc_state._is_attach_still_waking(woke_with_bar))
+
 
 if __name__ == "__main__":
     unittest.main()

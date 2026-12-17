@@ -46,6 +46,7 @@ if str(_THIS_DIR.parent) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR.parent))
 
 from agy_hub import hub as _hub  # noqa: E402
+from agy_hub import cc_state as _cc_state  # noqa: E402
 from agy_hub import statusline as _statusline  # noqa: E402
 from agy_hub import webpush as _webpush  # noqa: E402
 from agy_hub import relay as _relay  # noqa: E402
@@ -834,7 +835,7 @@ def _queue_dispatcher_loop(tmux_session: str) -> None:
                     elif not csess_obj.get("has_tmux"):
                         target_unavail_reason = "目标 Claude 会话已离线，请点击重试唤醒"
                     else:
-                        live_cc = _inspect_claude_live_state(csess_obj)
+                        live_cc = _inspect_claude_live_state(csess_obj, force_fg=True)
                         can_send = (not live_cc["busy"]) and (not live_cc["pending_prompt"])
                 else:
                     conv_obj = _find_conv_by_id(cid, tmux_session)
@@ -2498,11 +2499,11 @@ _CLAUDE_TOOL_LABELS: Dict[str, str] = {
 }
 
 _CLAUDE_SPINNER_RE = re.compile(
-    r"(?:esc\s+to\s+interrupt|\(running\b|[↓↑]\s*\d+\s*tokens?|[·✢✶✻✽✳∗*]\s*[A-Za-z][A-Za-z0-9_-]{2,24}(?:…|\.\.\.))",
+    r"(?:esc\s+to\s+interrupt|[·✢✶✻✽✳∗*]\s*[A-Za-z][A-Za-z0-9_-]{2,24}(?:…|\.\.\.))",
     re.I,
 )
 _CLAUDE_DONE_RE = re.compile(
-    r"(?:·\s*done\s+\d{1,2}:\d{2}\s*(?:AM|PM)?|Interrupted\s*·\s*What should Claude do instead)",
+    r"(?:·\s*done\s+\d{1,2}:\d{2}\s*(?:AM|PM)?|Interrupted\s*·\s*What should Claude do instead|Waiting for \d+ background)",
     re.I,
 )
 
@@ -2649,10 +2650,11 @@ def _inspect_claude_live_state(
     raw_busy_override: Optional[bool] = None,
     force_fg: bool = False,
 ) -> Dict[str, Any]:
-    """Single source of truth for Claude Code live running/prompt/idle state.
+    """Single source of truth for Claude Code live running/waiting_bg/prompt/idle state.
 
-    Combines `claude agents --json` status, JSONL structured turn lifecycle, recent send
-    grace window, and `claude logs` tail (interactive choice prompts + spinner/done state).
+    Delegates to `cc_state.inspect()` which combines `~/.claude/sessions/<pid>.json`,
+    `~/.claude/jobs/<short_id>/state.json`, and structured JSONL turn boundaries,
+    invoking `claude logs` TUI fallback ONLY when signals are genuinely ambiguous.
     """
     is_resident = bool(csess.get("is_resident"))
     is_alive = bool(csess.get("has_tmux")) and not is_resident
@@ -2666,39 +2668,8 @@ def _inspect_claude_live_state(
         }
 
     conv_id = str(csess.get("conv_id") or "")
-    bg_id = str(csess.get("claude_bg_id") or "")
-    if raw_busy_override is not None:
-        raw_busy = bool(raw_busy_override)
-    else:
-        cstatus = str(csess.get("claude_status") or "")
-        cstate = str(csess.get("claude_state") or "")
-        raw_busy = bool(csess.get("claude_raw_busy")) or (cstate == "working" and cstatus != "idle")
-
-    fg_busy, fg_explicit_idle, cc_prompt = _inspect_claude_fg_tail(bg_id, force=force_fg)
-    if cc_prompt:
-        return {
-            "busy": False,
-            "label": "",
-            "pending_prompt": cc_prompt,
-            "ui_state": "prompt",
-            "ui_summary": str(cc_prompt.get("title") or "等待确认"),
-        }
-
-    cc_conv_stub = _hub.Conversation(
-        conv_id=conv_id,
-        title=str(csess.get("title") or ""),
-        summary="",
-        workspace=str(csess.get("workspace") or ""),
-        workspace_short="",
-        status="idle",
-        step_count=1,
-        last_modified=None,
-        engine="claude",
-    )
-    turn_state = _inspect_structured_turn_state(cc_conv_stub)
-    phase = str(turn_state.get("phase") or "unknown")
-    last_ts = float(turn_state.get("last_event_ts") or 0.0)
-    active_tool = str(turn_state.get("active_tool") or "")
+    bg_id = str(csess.get("claude_bg_id") or conv_id[:8])
+    cwd = str(csess.get("workspace") or "")
     now = time.time()
 
     with _CLAUDE_RECENT_SEND_LOCK:
@@ -2706,43 +2677,41 @@ def _inspect_claude_live_state(
         if recent_send_ts and (now - recent_send_ts) > 12.0:
             _CLAUDE_RECENT_SEND.pop(conv_id, None)
             recent_send_ts = 0.0
-    # Clear grace flag once a reply finished after the send
-    if recent_send_ts and phase == "idle" and last_ts > (recent_send_ts + 0.2):
+
+    tpath = _find_claude_transcript(conv_id, cwd)
+
+    def _probe_tui() -> _cc_state.TuiInfo:
+        fg_b, fg_idle, cc_prompt = _inspect_claude_fg_tail(bg_id, force=force_fg)
+        return _cc_state.TuiInfo(
+            fg_busy=fg_b,
+            fg_explicit_idle=fg_idle,
+            pending_prompt=cc_prompt,
+        )
+
+    verdict = _cc_state.inspect(
+        conv_id=conv_id,
+        short_id=bg_id,
+        transcript_path=tpath,
+        is_alive_hint=is_alive,
+        proc_status_hint=str(csess.get("claude_status") or ""),
+        recent_send_ts=recent_send_ts,
+        tui_probe=_probe_tui,
+        force_proc=force_fg,
+        always_probe_tui=False,
+    )
+
+    if recent_send_ts and not verdict.busy:
         with _CLAUDE_RECENT_SEND_LOCK:
             _CLAUDE_RECENT_SEND.pop(conv_id, None)
-        recent_send_ts = 0.0
 
-    is_busy = False
-    label = ""
-    if phase == "running" and not (fg_explicit_idle and not raw_busy):
-        is_busy = True
-        if active_tool:
-            label = _CLAUDE_TOOL_LABELS.get(active_tool, f"执行 {active_tool}…")
-        else:
-            label = "运行中…"
-    elif phase == "awaiting_reply":
-        # User prompt written to JSONL; CC is thinking / calling model before first assistant chunk.
-        # If terminal explicitly shows idle input bar and no spinner, don't stay stuck in "思考中…".
-        if fg_busy or (not fg_explicit_idle and (raw_busy or (last_ts > 0 and (now - last_ts) < 30.0))):
-            is_busy = True
-            label = "思考中…"
-    elif raw_busy and not fg_explicit_idle:
-        is_busy = True
-        label = "运行中…"
-    elif fg_busy:
-        is_busy = True
-        label = "运行中…"
-    elif recent_send_ts and (now - recent_send_ts) < 8.0 and not fg_explicit_idle:
-        is_busy = True
-        label = "思考中…"
-
-    has_bg_only = (not is_busy) and bool(csess.get("claude_bg_only"))
     return {
-        "busy": is_busy,
-        "label": label if is_busy else "",
-        "pending_prompt": None,
-        "ui_state": "running" if is_busy else ("waiting_bg" if has_bg_only else "idle"),
-        "ui_summary": (label.rstrip("…") or "运行中") if is_busy else ("后台任务运行中" if has_bg_only else ""),
+        "busy": verdict.busy,
+        "label": verdict.label,
+        "pending_prompt": verdict.pending_prompt,
+        "ui_state": verdict.ui_state,
+        "ui_summary": verdict.ui_summary,
+        "bg_tasks": verdict.bg_tasks,
+        "has_draft": verdict.has_draft,
     }
 
 
@@ -2786,11 +2755,6 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
             state_str = str(it.get("state") or "")
             status_str = str(it.get("status") or "")
             is_alive = (not is_resident) and (bool(it.get("pid")) or state_str in ("working", "blocked"))
-            # In Claude Code, `status=busy` with `state=done/idle/stopped` means the foreground turn has finished
-            # and only background tasks/shells remain attached (not foreground running).
-            # Conversely, `status=idle` with stale `state=working` means the foreground turn was interrupted/returned to input.
-            bg_only_busy = (status_str == "busy") and (state_str in ("done", "idle", "stopped"))
-            raw_busy = (status_str == "busy" and not bg_only_busy) or (state_str == "working" and status_str != "idle")
             live_state = _inspect_claude_live_state(
                 {
                     "conv_id": conv_id,
@@ -2800,9 +2764,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                     "is_resident": is_resident,
                     "claude_status": status_str,
                     "claude_state": state_str,
-                    "claude_bg_only": bg_only_busy,
                 },
-                raw_busy_override=raw_busy,
             ) if is_alive else {
                 "busy": False,
                 "label": "",
@@ -2811,6 +2773,8 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "ui_summary": "",
             }
             is_busy = bool(live_state["busy"])
+            bg_only_busy = (live_state.get("ui_state") == "waiting_bg")
+            raw_busy = is_busy
 
             uid = f"claude:{conv_id}"
             ov = ext_meta.get(uid) if isinstance(ext_meta.get(uid), dict) else {}

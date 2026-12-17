@@ -5090,7 +5090,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const recentMsgs = msgs.slice(-16);
         const recentUsers = recentMsgs
           .filter(m => m.role === 'user')
-          .map(m => ({ text: normForMatch(m.text || ''), tsMs: m.ts ? Date.parse(m.ts) : NaN, used: false }));
+          .map(m => {
+            const txt = normForMatch(m.text || '');
+            return { text: txt, rem: txt, tsMs: m.ts ? Date.parse(m.ts) : NaN };
+          });
         const recentSysTs = recentMsgs
           .filter(m => m.role === 'system' && m.ts)
           .map(m => Date.parse(m.ts))
@@ -5115,14 +5118,20 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             }
           }
           const needle = trimmed.slice(0, 60);
-          // Require time-anchored match (when transcript has timestamps) and consume each transcript message at most once
+          // Require time-anchored match and consume only the matched segment from u.rem:
+          // - duplicate identical sends still need distinct occurrences
+          // - merged multi-queued batches in a single user message can confirm all constituent items
           const matchObj = recentUsers.find(u => {
-            if (u.used) return false;
+            if (!u.rem) return false;
             if (!Number.isNaN(u.tsMs) && u.tsMs < (p.ts - 30000)) return false;
-            return u.text === trimmed || (needle.length >= 4 && u.text.includes(needle));
+            return u.rem === trimmed || (trimmed && u.rem.includes(trimmed)) || (needle.length >= 4 && u.rem.includes(needle));
           });
           if (matchObj) {
-            matchObj.used = true;
+            const cut = (trimmed && matchObj.rem.includes(trimmed)) ? trimmed : needle;
+            const idxHit = cut ? matchObj.rem.indexOf(cut) : -1;
+            matchObj.rem = idxHit >= 0
+              ? (matchObj.rem.slice(0, idxHit) + ' ' + matchObj.rem.slice(idxHit + cut.length)).trim()
+              : '';
             return false;
           }
           // Never silently drop unconfirmed sends after 120s: convert to failed state with Retry / Edit / Cancel
@@ -7981,6 +7990,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (!s || s.is_resident) return;
     $('#stopBtn').disabled = true;
     const pendingList = (state.pendingSends[s.conv_id] || []).filter(p => Date.now() - p.ts < 120000);
+    const serverQueuedCount = (state.lastServerQueued[s.conv_id] || []).length;
     const payload = pendingList.length
       ? { key: 'esc', flush_queued: true, queued_hint: pendingList[0].text.slice(0, 32) }
       : { key: 'esc' };
@@ -7993,6 +8003,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         toast('已打断当前步骤，并立即发送排队消息');
         setTimeout(() => loadMessages(false), 450);
         setTimeout(() => loadMessages(false), 1200);
+      } else if (serverQueuedCount > 0) {
+        toast(serverQueuedCount > 1 ? `已打断当前步骤，将合并发送 ${serverQueuedCount} 条排队消息` : '已打断当前步骤，将立即发送排队消息');
+        setTimeout(() => loadMessages(false), 500);
+        setTimeout(() => loadMessages(false), 1500);
       } else {
         toast('已发送中断信号 (Esc)');
         setTimeout(() => loadMessages(false), 500);

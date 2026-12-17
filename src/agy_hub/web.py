@@ -782,6 +782,15 @@ def _retry_queued_message(conv_id: str, qid: str) -> bool:
     return False
 
 
+def _wake_queue_dispatcher(conv_id: str) -> None:
+    """Clear per-session dispatch cooldown and wake the queue dispatcher immediately."""
+    if not conv_id:
+        return
+    with _MSG_QUEUE_COND:
+        _MSG_QUEUE_LAST_DISPATCH.pop(conv_id, None)
+        _MSG_QUEUE_COND.notify_all()
+
+
 def _queue_dispatcher_loop(tmux_session: str) -> None:
     """Background daemon that flushes server-queued messages as soon as a session becomes idle."""
     unavail_since: Dict[str, float] = {}
@@ -855,38 +864,58 @@ def _queue_dispatcher_loop(tmux_session: str) -> None:
                 if not can_send:
                     continue
 
-                # Pop head atomically right before sending so user cancel wins if raced
-                popped: Optional[Dict[str, Any]] = None
+                # Atomically pop all consecutive non-error plain messages as a single batch
+                # so the model receives them together instead of one-by-one across turns.
+                # Slash commands (starting with '/') are always dispatched individually.
+                batch: List[Dict[str, Any]] = []
                 with _MSG_QUEUE_LOCK:
                     arr = _MSG_QUEUE.get(cid)
                     if arr and arr[0].get("id") == qid and not arr[0].get("error"):
-                        popped = arr.pop(0)
+                        first_txt = str(arr[0].get("text") or "").lstrip()
+                        if first_txt.startswith("/"):
+                            batch = [arr.pop(0)]
+                        else:
+                            take = 0
+                            for item in arr:
+                                if item.get("error"):
+                                    break
+                                if take > 0 and str(item.get("text") or "").lstrip().startswith("/"):
+                                    break
+                                take += 1
+                            batch = arr[:take]
+                            del arr[:take]
                         if not arr:
                             _MSG_QUEUE.pop(cid, None)
                         _MSG_QUEUE_LAST_DISPATCH[cid] = time.time()
                         _save_msg_queue_unlocked()
-                if not popped:
+                if not batch:
                     continue
 
+                combined_text = "\n\n".join(
+                    str(x.get("text") or "").strip()
+                    for x in batch
+                    if str(x.get("text") or "").strip()
+                )
                 try:
                     if is_claude and csess_obj:
-                        ok, res = _send_to_claude(csess_obj, popped["text"])
+                        ok, res = _send_to_claude(csess_obj, combined_text)
                     elif conv_obj:
-                        ok, res = _send_to_conv(conv_obj, popped["text"], tmux_session)
+                        ok, res = _send_to_conv(conv_obj, combined_text, tmux_session)
                     else:
                         ok, res = False, {"error": "session_not_found"}
                 except Exception as send_exc:
                     ok, res = False, {"error": "send_exception", "detail": str(send_exc)[:200]}
 
                 if not ok:
-                    popped["error"] = str(res.get("detail") or res.get("error") or "send_failed")
+                    batch[0]["error"] = str(res.get("detail") or res.get("error") or "send_failed")
                     with _MSG_QUEUE_LOCK:
-                        _MSG_QUEUE.setdefault(cid, []).insert(0, popped)
+                        _MSG_QUEUE[cid] = batch + _MSG_QUEUE.get(cid, [])
                         _save_msg_queue_unlocked()
             except Exception:
                 pass
 
-        time.sleep(1.2)
+        with _MSG_QUEUE_COND:
+            _MSG_QUEUE_COND.wait(timeout=1.0)
 
 
 def _conv_transcript_path(conv: _hub.Conversation) -> Optional[pathlib.Path]:
@@ -6957,6 +6986,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         return
                     ok, err = _claude_attach_send_bytes(csess["claude_bg_id"], key_bytes, wait_before=0.45, wait_after=0.25)
                     _invalidate_claude_cache()
+                    if ok and key in ("esc", "ctrl_c"):
+                        _wake_queue_dispatcher(csess["conv_id"])
                     self._send_json({"ok": ok, "detail": err}, status=200 if ok else 400)
                     return
                 if action == "ensure-tmux":
@@ -7128,6 +7159,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     stderr=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                 )
+                if key in ("esc", "ctrl_c"):
+                    _wake_queue_dispatcher(conv.conv_id)
                 flushed_queued = False
                 if key in ("esc", "ctrl_c") and body.get("flush_queued"):
                     hint_raw = str(body.get("queued_hint") or "").strip()

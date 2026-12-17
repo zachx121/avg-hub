@@ -464,8 +464,8 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   font-size: 11px; color: var(--ink3); background: var(--rail);
 }
 @media (max-width: 640px) {
-  .cmdk-bg { padding: 12px 10px 0 !important; }
-  .cmdk-box { max-height: 72dvh; }
+  .cmdk-bg { padding: calc(12px + env(safe-area-inset-top, 0px)) 10px 0 !important; }
+  .cmdk-box { max-height: calc(100% - 16px); }
   .cmdk-in { font-size: 16px; }
 }
 
@@ -2022,7 +2022,8 @@ mark.comment-hl:hover {
 
 /* Modal (Desktop centered, Mobile Bottom Sheet) */
 .modal-bg {
-  position: fixed; inset: 0; background: rgba(0, 0, 0, .48);
+  position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100dvh);
+  background: rgba(0, 0, 0, .48);
   backdrop-filter: blur(3px);
   display: none; align-items: center; justify-content: center;
   padding: 16px; z-index: 50;
@@ -2034,7 +2035,8 @@ mark.comment-hl:hover {
   border-radius: 14px; box-shadow: var(--shadow);
   padding: 18px 20px;
   display: flex; flex-direction: column; gap: 14px;
-  max-height: 90dvh; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  max-height: min(90dvh, calc(var(--vvh, 100dvh) - 32px));
+  overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
 }
 .sheet-handle {
   display: none; width: 36px; height: 4px; border-radius: 99px;
@@ -2616,7 +2618,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   .modal {
     max-width: 100%; border-radius: 18px 18px 0 0; border-bottom: none;
     padding: 14px 16px calc(18px + env(safe-area-inset-bottom));
-    max-height: 88dvh;
+    max-height: calc(100% - env(safe-area-inset-top, 0px) - 8px);
+  }
+  :root.kb-open .modal {
+    padding-bottom: 12px;
   }
   .sheet-handle { display: block; }
   .model-grid { grid-template-columns: minmax(0, 1fr); }
@@ -3245,15 +3250,37 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const sc = $('#chatScroll');
     if (sc) sc.scrollTop = sc.scrollHeight;
   }
+  function scrollModalFieldIntoView(el) {
+    if (!el || !el.closest) return;
+    const modal = el.closest('.modal-bg.open .modal');
+    if (!modal) return;
+    const target = el.closest('.field') || el;
+    const mRect = modal.getBoundingClientRect();
+    const tRect = target.getBoundingClientRect();
+    const pad = 12;
+    if (tRect.bottom > mRect.bottom - pad) {
+      modal.scrollTop += (tRect.bottom - mRect.bottom) + pad;
+    } else if (tRect.top < mRect.top + pad) {
+      modal.scrollTop -= (mRect.top + pad - tRect.top);
+    }
+  }
   function syncViewportHeight() {
     if (!IN_IFRAME && window.visualViewport) {
       const vv = window.visualViewport;
-      document.body.style.height = Math.round(vv.height) + 'px';
-      document.body.style.top = Math.round(vv.offsetTop) + 'px';
+      const vvh = Math.round(vv.height);
+      const vvt = Math.round(vv.offsetTop);
+      document.body.style.height = vvh + 'px';
+      document.body.style.top = vvt + 'px';
+      document.documentElement.style.setProperty('--vvh', vvh + 'px');
+      document.documentElement.style.setProperty('--vvt', vvt + 'px');
+      const kbOpen = (window.innerHeight - vvh) > 120;
+      document.documentElement.classList.toggle('kb-open', kbOpen);
       window.scrollTo(0, 0);
     }
     if (document.activeElement === $('#msgInput')) {
       scrollChatToBottom();
+    } else if (document.activeElement && document.activeElement.closest && document.activeElement.closest('.modal-bg.open .modal')) {
+      requestAnimationFrame(() => scrollModalFieldIntoView(document.activeElement));
     }
     if (typeof repositionCommentPop === 'function') {
       repositionCommentPop();
@@ -3272,6 +3299,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     window.visualViewport.addEventListener('scroll', syncViewportHeight);
   }
   window.addEventListener('resize', syncViewportHeight);
+  document.addEventListener('focusin', e => {
+    const t = e.target;
+    if (!t || !t.matches || !t.matches('input, textarea, select')) return;
+    if (!t.closest('.modal-bg.open .modal')) return;
+    requestAnimationFrame(() => scrollModalFieldIntoView(t));
+    setTimeout(() => { syncViewportHeight(); scrollModalFieldIntoView(t); }, 140);
+    setTimeout(() => { syncViewportHeight(); scrollModalFieldIntoView(t); }, 340);
+  });
+  syncViewportHeight();
 
   const MSG_PAGE_SIZE = 10;
   const state = {

@@ -842,8 +842,8 @@ body.pin-reordering, body.pin-reordering * {
 }
 .hdr-qstack[data-tip]::after {
   content: attr(data-tip);
-  position: absolute; left: 50%; top: calc(100% + 7px);
-  transform: translateX(-50%) translateY(-2px);
+  position: absolute; left: 0; top: calc(100% + 7px);
+  transform: translateY(-2px);
   padding: 4px 8px; border-radius: 6px;
   background: var(--ink); color: var(--bg);
   font-family: var(--font); font-size: 11px; font-weight: 500;
@@ -852,7 +852,7 @@ body.pin-reordering, body.pin-reordering * {
   box-shadow: 0 4px 12px rgba(0, 0, 0, .18);
 }
 .hdr-qstack[data-tip]:hover::after {
-  opacity: 1; transform: translateX(-50%) translateY(0);
+  opacity: 1; transform: translateY(0);
 }
 .ctx-ring.warn .arc { stroke: var(--warn); }
 .ctx-ring.err .arc { stroke: var(--err); }
@@ -4457,9 +4457,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const w7 = p7 > 0 ? Math.max(6, p7) : 0;
         qBars.push(`<div class="hdr-qbar"><div class="hdr-qfill ${cls7}" style="width:${w7}%"></div></div>`);
         qTips.push(`7d ${Math.round(p7)}%${c7.reset_label ? ' ↺' + c7.reset_label : ''}`);
-      }
-      if (cq?.extra_usage?.enabled && cq.extra_usage.label) {
-        qTips.push(`Extra ${cq.extra_usage.label}`);
       }
     }
     const qSummary = qTips.join(' · ');

@@ -246,6 +246,32 @@ class TestCCStateMachine(unittest.TestCase):
         self.assertFalse(v.busy)
         self.assertEqual(v.ui_state, "idle")
 
+    def test_reentrant_session_lock(self):
+        with tempfile.TemporaryDirectory() as td:
+            locks_dir = pathlib.Path(td)
+            with cc_state.cc_session_lock("371cb2f9", locks_dir=locks_dir):
+                with cc_state.cc_session_lock("371cb2f9", locks_dir=locks_dir):
+                    self.assertTrue((locks_dir / "cc-371cb2f9.lock").is_file())
+
+    def test_verify_jsonl_delivery_user_and_enqueue_and_timeout(self):
+        now = 1797488000.0
+        p = _write_jsonl([
+            {"type": "user", "timestamp": now - 100.0, "message": {"role": "user", "content": "旧消息"}},
+            {"type": "queue-operation", "operation": "enqueue", "timestamp": now + 0.5, "content": "这是排队吸收的新消息内容"},
+            {"type": "user", "timestamp": now + 1.0, "message": {"role": "user", "content": "第一段\n\n第二段合并消息"}},
+        ])
+        try:
+            self.assertTrue(cc_state.verify_jsonl_delivery(p, "这是排队吸收的新消息内容", now, timeout_s=0.1))
+            self.assertTrue(cc_state.verify_jsonl_delivery(p, "第一段\n\n第二段合并消息", now, timeout_s=0.1))
+            # Old message before sent_at should not match
+            self.assertFalse(cc_state.verify_jsonl_delivery(p, "旧消息", now, timeout_s=0.05, poll_interval=0.02))
+            # Missing message should return False
+            self.assertFalse(cc_state.verify_jsonl_delivery(p, "从未落盘的消息", now, timeout_s=0.05, poll_interval=0.02))
+            # Slash command skips JSONL delivery check
+            self.assertTrue(cc_state.verify_jsonl_delivery(p, "/compact", now, timeout_s=0.05))
+        finally:
+            p.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -899,7 +899,17 @@ def _queue_dispatcher_loop(tmux_session: str) -> None:
                 )
                 try:
                     if is_claude and csess_obj:
-                        ok, res = _send_to_claude(csess_obj, combined_text)
+                        bg_lock_key = str(csess_obj.get("claude_bg_id") or cid)[:8]
+                        with _cc_state.cc_session_lock(bg_lock_key):
+                            # Re-verify live state inside cross-process lock right before delivering
+                            live_cc2 = _inspect_claude_live_state(csess_obj, force_fg=True)
+                            if live_cc2["busy"] or live_cc2["pending_prompt"]:
+                                # Session became busy again between poll and lock acquisition: put batch back silently
+                                with _MSG_QUEUE_LOCK:
+                                    _MSG_QUEUE[cid] = batch + _MSG_QUEUE.get(cid, [])
+                                    _save_msg_queue_unlocked()
+                                continue
+                            ok, res = _send_to_claude(csess_obj, combined_text, verify_delivery=True)
                     elif conv_obj:
                         ok, res = _send_to_conv(conv_obj, combined_text, tmux_session)
                     else:
@@ -2841,73 +2851,29 @@ def _find_claude_session(conv_id: str, force: bool = False) -> Optional[Dict[str
 def _claude_attach_send_bytes(
     bg_id: str,
     payload: bytes,
-    wait_before: float = 0.65,
-    wait_after: float = 0.4,
+    wait_before: float = 0.45,
+    wait_after: float = 0.45,
     trailing_enter: bool = False,
 ) -> Tuple[bool, str]:
-    """Briefly attach to a running `claude agents` background session PTY, send bytes, and detach cleanly."""
-    claude_bin = shutil.which("claude")
-    if not claude_bin:
-        return False, "claude CLI not found"
-    master_fd, slave_fd = pty.openpty()
-    _set_pty_winsize(slave_fd, 160, 40)
-    env = dict(os.environ)
-    env["TERM"] = "xterm-256color"
-    env.pop("TMUX", None)
-    proc: Optional[subprocess.Popen[bytes]] = None
-    try:
-        proc = subprocess.Popen(
-            [claude_bin, "attach", bg_id],
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            env=env,
-            start_new_session=True,
-            close_fds=True,
-        )
-        os.close(slave_fd)
-        slave_fd = -1
-        # Drain initial attach output briefly so the PTY is settled before writing
-        end_wait = time.time() + wait_before
-        while time.time() < end_wait:
-            if proc.poll() is not None:
-                return False, "claude attach exited early"
-            r, _, _ = select.select([master_fd], [], [], 0.1)
-            if r:
-                try:
-                    os.read(master_fd, 8192)
-                except OSError:
-                    break
-        os.write(master_fd, payload)
-        if trailing_enter:
-            time.sleep(0.22)
-            os.write(master_fd, b"\r")
-        time.sleep(wait_after)
-        return True, ""
-    except Exception as e:
-        return False, str(e)
-    finally:
-        if slave_fd >= 0:
-            try:
-                os.close(slave_fd)
-            except OSError:
-                pass
-        try:
-            os.close(master_fd)
-        except OSError:
-            pass
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=1.0)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+    """Briefly attach to a running `claude agents` background session PTY via unified cc_state sender."""
+    return _cc_state.attach_send_bytes(
+        bg_id,
+        payload,
+        trailing_enter=trailing_enter,
+        quiet_s=0.35 if trailing_enter else 0.25,
+        min_wait_s=wait_before,
+        max_wait_s=5.0 if trailing_enter else 2.8,
+        wait_after=wait_after,
+        log_dir=_hub.HUB_DATA_DIR,
+    )
 
 
-def _send_to_claude(csess: Dict[str, Any], message: str) -> Tuple[bool, Dict[str, Any]]:
+def _send_to_claude(
+    csess: Dict[str, Any],
+    message: str,
+    *,
+    verify_delivery: bool = False,
+) -> Tuple[bool, Dict[str, Any]]:
     text = message.strip()
     if not text:
         return False, {"ok": False, "error": "empty_message", "detail": "Message cannot be empty"}
@@ -2962,14 +2928,28 @@ def _send_to_claude(csess: Dict[str, Any], message: str) -> Tuple[bool, Dict[str
         payload = text.encode("utf-8")
     else:
         payload = b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~"
+    sent_at = time.time()
     ok, err = _claude_attach_send_bytes(bg_id, payload, trailing_enter=True)
-    if ok and not text.startswith("/"):
+    if not ok:
+        _invalidate_claude_cache()
+        return False, {"ok": False, "error": "claude_send_failed", "detail": err}
+
+    confirmed = True
+    if verify_delivery and not text.startswith("/") and not text.startswith("!"):
+        tpath = _find_claude_transcript(csess["conv_id"], cwd)
+        confirmed = _cc_state.verify_jsonl_delivery(tpath, text, sent_at, timeout_s=4.5)
+
+    if confirmed and not text.startswith("/"):
         with _CLAUDE_RECENT_SEND_LOCK:
             _CLAUDE_RECENT_SEND[csess["conv_id"]] = time.time()
     _invalidate_claude_cache()
-    if ok:
-        return True, {"ok": True, "mode": "claude-attach-pty"}
-    return False, {"ok": False, "error": "claude_send_failed", "detail": err}
+    if verify_delivery and not confirmed:
+        return False, {
+            "ok": False,
+            "error": "unconfirmed_delivery",
+            "detail": "消息已写入终端但 4.5s 内未在转录中确认送达，请核对或点击重试",
+        }
+    return True, {"ok": True, "mode": "claude-attach-pty", "confirmed": confirmed}
 
 
 # ---------------------------------------------------------------------------
@@ -6918,11 +6898,6 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         return
                     bid = str(csess["claude_bg_id"])
                     expected_sig = str(body.get("prompt_sig") or "").strip()
-                    if expected_sig:
-                        _, cur_pp = _inspect_claude_fg_state(bid, force=True)
-                        if _prompt_signature(cur_pp) != expected_sig:
-                            self._send_json({"ok": False, "error": "prompt_stale", "detail": "该确认弹窗已变化或已关闭，请刷新后重试"}, status=409)
-                            return
                     key_raw = str(body.get("key") or "").strip().lower()
                     custom_txt = str(body.get("custom_text") or "").strip()
                     opt_idx = body.get("option_index")
@@ -6935,7 +6910,16 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         payload_b = (b"\x1b[B" * (idx_i - 1)) + b"\r"
                     else:
                         payload_b = b"\r"
-                    ok, err = _claude_attach_send_bytes(bid, payload_b, wait_before=0.4, wait_after=0.3)
+                    with _cc_state.cc_session_lock(bid[:8]):
+                        if expected_sig:
+                            cur_live = _inspect_claude_live_state(csess, force_fg=True)
+                            cur_pp = cur_live.get("pending_prompt")
+                            if not cur_pp:
+                                _, cur_pp = _inspect_claude_fg_state(bid, force=True)
+                            if _prompt_signature(cur_pp) != expected_sig:
+                                self._send_json({"ok": False, "error": "prompt_stale", "detail": "该确认弹窗已变化或已关闭，请刷新后重试"}, status=409)
+                                return
+                        ok, err = _claude_attach_send_bytes(bid, payload_b, wait_before=0.35, wait_after=0.3)
                     _inspect_claude_fg_state(bid, force=True)
                     _invalidate_claude_cache()
                     self._send_json({"ok": ok, "detail": err}, status=200 if ok else 400)
@@ -6957,7 +6941,17 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     if not key_bytes:
                         self._send_json({"ok": False, "error": "invalid_key"}, status=400)
                         return
-                    ok, err = _claude_attach_send_bytes(csess["claude_bg_id"], key_bytes, wait_before=0.45, wait_after=0.25)
+                    bid = str(csess["claude_bg_id"])
+                    with _cc_state.cc_session_lock(bid[:8]):
+                        if key == "esc" and not body.get("force"):
+                            cur_live = _inspect_claude_live_state(csess, force_fg=True)
+                            if not cur_live.get("busy") and not cur_live.get("pending_prompt"):
+                                self._send_json(
+                                    {"ok": False, "error": "not_running", "detail": "当前无正在运行的前台步骤，已忽略 Esc 以防误触 rewind"},
+                                    status=409,
+                                )
+                                return
+                        ok, err = _claude_attach_send_bytes(bid, key_bytes, wait_before=0.35, wait_after=0.25)
                     _invalidate_claude_cache()
                     if ok and key in ("esc", "ctrl_c"):
                         _wake_queue_dispatcher(csess["conv_id"])

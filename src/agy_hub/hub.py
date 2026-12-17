@@ -3649,100 +3649,22 @@ def _list_claude_communicable_sessions() -> List[Dict[str, Any]]:
 
 def _deliver_claude_bg_message(bg_id: str, text: str) -> Tuple[bool, str]:
     """Briefly attach a PTY to `claude attach <bg_id>`, deliver bracketed-pasted text + Enter, and detach cleanly."""
-    import fcntl
-    import pty as _pty
-    import select as _select
-    import struct
-    import termios
+    from agy_hub import cc_state as _cc_state
 
-    claude_bin = shutil.which("claude")
-    if not claude_bin:
-        return False, "claude CLI not found"
-    master_fd, slave_fd = _pty.openpty()
-    try:
-        fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
-    except OSError:
-        pass
-    env = dict(os.environ)
-    env["TERM"] = "xterm-256color"
-    env.pop("TMUX", None)
-    proc: Optional[subprocess.Popen[bytes]] = None
-    try:
-        proc = subprocess.Popen(
-            [claude_bin, "attach", bg_id],
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            env=env,
-            start_new_session=True,
-            close_fds=True,
-        )
-        os.close(slave_fd)
-        slave_fd = -1
-        # Wait until the attach TUI has drawn and gone quiet: a fixed short sleep loses the paste on slower
-        # machines (e.g. a Mac node under launchd, where `claude attach` needs >1s to take over the PTY).
-        t0 = time.time()
-        last_out = 0.0
-        seen = bytearray()  # raw PTY output, kept for ~/.agy-hub/attach-last.log when delivery misbehaves
-
-        def _drain(until: float) -> None:
-            while time.time() < until:
-                r, _, _ = _select.select([master_fd], [], [], 0.1)
-                if r:
-                    try:
-                        seen.extend(os.read(master_fd, 65536))
-                    except OSError:
-                        return
-
-        while time.time() - t0 < 8.0:
-            if proc.poll() is not None:
-                return False, "claude attach exited early"
-            r, _, _ = _select.select([master_fd], [], [], 0.1)
-            if r:
-                try:
-                    chunk = os.read(master_fd, 65536)
-                except OSError:
-                    break
-                if chunk:
-                    seen.extend(chunk)
-                    last_out = time.time()
-            elif last_out and time.time() - last_out >= 0.5 and time.time() - t0 >= 0.65:
-                break
-        t_ready = time.time() - t0
-        os.write(master_fd, b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~")
-        _drain(time.time() + 0.3)
-        os.write(master_fd, b"\r")
-        _drain(time.time() + 1.0)
-        try:
-            plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][0-9A-B]|[\x00-\x08\x0b-\x1f]", "",
-                           seen.decode("utf-8", "replace"))
-            (HUB_DATA_DIR / "attach-last.log").write_text(
-                f"{time.strftime('%F %T')} bg={bg_id} ready_after={t_ready:.2f}s bytes={len(seen)}\n{plain[-4000:]}\n",
-                encoding="utf-8")
-        except Exception:
-            pass
-        return True, ""
-    except Exception as e:
-        return False, str(e)
-    finally:
-        if slave_fd >= 0:
-            try:
-                os.close(slave_fd)
-            except OSError:
-                pass
-        try:
-            os.close(master_fd)
-        except OSError:
-            pass
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=1.0)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+    if "\n" not in text and (text.startswith("/") or text.startswith("!")):
+        payload = text.encode("utf-8")
+    else:
+        payload = b"\x1b[200~" + text.encode("utf-8") + b"\x1b[201~"
+    return _cc_state.attach_send_bytes(
+        bg_id,
+        payload,
+        trailing_enter=True,
+        quiet_s=0.5,
+        min_wait_s=0.65,
+        max_wait_s=8.0,
+        wait_after=1.0,
+        log_dir=HUB_DATA_DIR,
+    )
 
 
 def list_communicable_sessions(session: str) -> List[Dict[str, Any]]:

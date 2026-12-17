@@ -12,14 +12,23 @@ Zero external dependencies (Python 3.9+ stdlib only).
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime
+import fcntl
 import json
 import os
 import pathlib
+import pty
+import re
+import select
+import shutil
+import struct
+import subprocess
+import termios
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 
 CLAUDE_HOME = pathlib.Path.home() / ".claude"
@@ -812,3 +821,239 @@ def inspect(
         except Exception:
             pass
     return decide(sig, recent_send_ts=recent_send_ts)
+
+
+# ---------------------------------------------------------------------------
+# Cross-process session lock + unified adaptive PTY delivery + JSONL verify
+# ---------------------------------------------------------------------------
+
+HUB_LOCKS_DIR = pathlib.Path.home() / ".agy-hub" / "locks"
+_LOCAL_LOCK_DEPTH = threading.local()
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-B]|[\x00-\x08\x0b-\x1f]")
+
+
+@contextlib.contextmanager
+def cc_session_lock(session_key: str, *, locks_dir: pathlib.Path = HUB_LOCKS_DIR) -> Iterator[None]:
+    """Cross-process reentrant (per-thread) flock for serializing CC inspect/send/keys."""
+    clean = re.sub(r"[^a-zA-Z0-9._-]", "_", str(session_key or "").strip())[:32]
+    if not clean:
+        yield
+        return
+    held: Dict[str, int] = getattr(_LOCAL_LOCK_DEPTH, "held", None)
+    if held is None:
+        held = {}
+        _LOCAL_LOCK_DEPTH.held = held
+    if held.get(clean, 0) > 0:
+        held[clean] += 1
+        try:
+            yield
+        finally:
+            held[clean] -= 1
+        return
+
+    locks_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = locks_dir / f"cc-{clean}.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        held[clean] = 1
+        try:
+            yield
+        finally:
+            held[clean] = 0
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    """Write all bytes to a PTY fd, handling partial writes."""
+    view = memoryview(data)
+    written = 0
+    total = len(view)
+    while written < total:
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError("short write to PTY")
+        written += n
+
+
+def attach_send_bytes(
+    bg_id: str,
+    payload: bytes,
+    *,
+    trailing_enter: bool = False,
+    quiet_s: float = 0.35,
+    min_wait_s: float = 0.45,
+    max_wait_s: float = 5.0,
+    wait_after: float = 0.5,
+    log_dir: Optional[pathlib.Path] = None,
+) -> Tuple[bool, str]:
+    """Unified adaptive `claude attach` PTY sender with cross-process lock and full-write loop."""
+    claude_bin = shutil.which("claude")
+    if not claude_bin:
+        return False, "claude CLI not found"
+    if not bg_id:
+        return False, "missing claude_bg_id"
+
+    with cc_session_lock(bg_id[:8]):
+        master_fd, slave_fd = pty.openpty()
+        try:
+            fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+        except OSError:
+            pass
+        env = dict(os.environ)
+        env["TERM"] = "xterm-256color"
+        env.pop("TMUX", None)
+        proc: Optional[subprocess.Popen[bytes]] = None
+        seen = bytearray()
+        try:
+            proc = subprocess.Popen(
+                [claude_bin, "attach", bg_id],
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                env=env,
+                start_new_session=True,
+                close_fds=True,
+            )
+            os.close(slave_fd)
+            slave_fd = -1
+
+            def _drain(until: float) -> None:
+                while time.time() < until:
+                    r, _, _ = select.select([master_fd], [], [], 0.08)
+                    if r:
+                        try:
+                            chunk = os.read(master_fd, 65536)
+                        except OSError:
+                            return
+                        if not chunk:
+                            return
+                        if len(seen) < 131072:
+                            seen.extend(chunk)
+
+            t0 = time.time()
+            last_out = 0.0
+            while (time.time() - t0) < max_wait_s:
+                if proc.poll() is not None:
+                    return False, "claude attach exited early"
+                r, _, _ = select.select([master_fd], [], [], 0.08)
+                if r:
+                    try:
+                        chunk = os.read(master_fd, 65536)
+                    except OSError:
+                        break
+                    if chunk:
+                        if len(seen) < 131072:
+                            seen.extend(chunk)
+                        last_out = time.time()
+                elif last_out and (time.time() - last_out) >= quiet_s and (time.time() - t0) >= min_wait_s:
+                    break
+                elif (not last_out) and (time.time() - t0) >= min_wait_s:
+                    break
+
+            t_ready = time.time() - t0
+            _write_all(master_fd, payload)
+            if trailing_enter:
+                _drain(time.time() + 0.28)
+                _write_all(master_fd, b"\r")
+            _drain(time.time() + wait_after)
+
+            if log_dir is not None:
+                try:
+                    plain = _ANSI_STRIP_RE.sub("", seen.decode("utf-8", "replace"))
+                    log_dir.mkdir(parents=True, exist_ok=True)
+                    (log_dir / "attach-last.log").write_text(
+                        f"{time.strftime('%F %T')} bg={bg_id} ready_after={t_ready:.2f}s bytes={len(seen)}\n{plain[-4000:]}\n",
+                        encoding="utf-8",
+                    )
+                except OSError:
+                    pass
+            return True, ""
+        except Exception as e:
+            return False, str(e)
+        finally:
+            if slave_fd >= 0:
+                try:
+                    os.close(slave_fd)
+                except OSError:
+                    pass
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+
+def _norm_delivery_text(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _jsonl_contains_delivery(objs: List[Dict[str, Any]], needle: str, min_ts: float) -> bool:
+    for obj in reversed(objs):
+        ts = _parse_iso_ts(obj.get("timestamp"))
+        if ts > 0 and ts < min_ts:
+            continue
+        otype = str(obj.get("type") or "")
+        if otype == "user":
+            msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+            content = msg.get("content")
+            if isinstance(content, str):
+                if needle in _norm_delivery_text(content):
+                    return True
+            elif isinstance(content, list):
+                for blk in content:
+                    if isinstance(blk, dict) and blk.get("type") == "text":
+                        if needle in _norm_delivery_text(str(blk.get("text") or "")):
+                            return True
+        elif otype == "queue-operation":
+            if str(obj.get("operation") or "") == "enqueue":
+                if needle in _norm_delivery_text(str(obj.get("content") or "")):
+                    return True
+        elif otype == "attachment":
+            att = obj.get("attachment") if isinstance(obj.get("attachment"), dict) else {}
+            if str(att.get("type") or "") == "queued_command":
+                if needle in _norm_delivery_text(str(att.get("prompt") or att.get("content") or "")):
+                    return True
+    return False
+
+
+def verify_jsonl_delivery(
+    transcript_path: Optional[pathlib.Path],
+    text: str,
+    sent_at: float,
+    *,
+    timeout_s: float = 4.5,
+    poll_interval: float = 0.25,
+) -> bool:
+    """Confirm that a plain message appeared in CC JSONL (user / enqueue / queued_command)."""
+    norm = _norm_delivery_text(text)
+    if not norm or norm.startswith("/") or norm.startswith("!"):
+        return True
+    if not transcript_path or not transcript_path.is_file():
+        return True
+    needle = norm[:32]
+    min_ts = sent_at - 2.0
+    deadline = time.time() + max(0.0, timeout_s)
+    while True:
+        objs, _ = _read_tail_jsonl_objects(transcript_path, 65536)
+        if _jsonl_contains_delivery(objs, needle, min_ts):
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(poll_interval)

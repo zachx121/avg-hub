@@ -2578,15 +2578,19 @@ def _parse_claude_tail_state(raw_out: str) -> Tuple[bool, bool, Optional[Dict[st
     if pending_prompt:
         return False, False, pending_prompt
 
-    # Compare the latest busy marker vs latest explicit done/idle marker in tail[-8:]
-    scan = tail[-8:]
+    # Compare the latest busy marker vs latest explicit done/idle marker in tail[-12:]
+    scan = tail[-12:]
     last_busy_idx = -1
     last_idle_idx = -1
     for idx, ln in enumerate(scan):
-        if _CLAUDE_DONE_RE.search(ln) or ln in ("❯", "›", ">"):
-            last_idle_idx = idx
-        elif _CLAUDE_SPINNER_RE.search(ln):
+        if _CLAUDE_SPINNER_RE.search(ln):
             last_busy_idx = idx
+        elif (
+            _CLAUDE_DONE_RE.search(ln)
+            or ln in ("❯", "›", ">")
+            or ln.startswith(("❯ ", "❯\u00a0", "› ", "> "))
+        ):
+            last_idle_idx = idx
     fg_busy = last_busy_idx > last_idle_idx
     fg_explicit_idle = (last_idle_idx >= 0) and (last_idle_idx > last_busy_idx)
     return fg_busy, fg_explicit_idle, None
@@ -2666,8 +2670,9 @@ def _inspect_claude_live_state(
     if raw_busy_override is not None:
         raw_busy = bool(raw_busy_override)
     else:
+        cstatus = str(csess.get("claude_status") or "")
         cstate = str(csess.get("claude_state") or "")
-        raw_busy = bool(csess.get("claude_raw_busy")) or (cstate == "working")
+        raw_busy = bool(csess.get("claude_raw_busy")) or (cstate == "working" and cstatus != "idle")
 
     fg_busy, fg_explicit_idle, cc_prompt = _inspect_claude_fg_tail(bg_id, force=force_fg)
     if cc_prompt:
@@ -2716,8 +2721,9 @@ def _inspect_claude_live_state(
         else:
             label = "运行中…"
     elif phase == "awaiting_reply":
-        # User prompt written to JSONL; CC is thinking / calling model before first assistant chunk
-        if raw_busy or fg_busy or (not fg_explicit_idle and last_ts > 0 and (now - last_ts) < 30.0):
+        # User prompt written to JSONL; CC is thinking / calling model before first assistant chunk.
+        # If terminal explicitly shows idle input bar and no spinner, don't stay stuck in "思考中…".
+        if fg_busy or (not fg_explicit_idle and (raw_busy or (last_ts > 0 and (now - last_ts) < 30.0))):
             is_busy = True
             label = "思考中…"
     elif raw_busy and not fg_explicit_idle:
@@ -2782,8 +2788,9 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
             is_alive = (not is_resident) and (bool(it.get("pid")) or state_str in ("working", "blocked"))
             # In Claude Code, `status=busy` with `state=done/idle/stopped` means the foreground turn has finished
             # and only background tasks/shells remain attached (not foreground running).
+            # Conversely, `status=idle` with stale `state=working` means the foreground turn was interrupted/returned to input.
             bg_only_busy = (status_str == "busy") and (state_str in ("done", "idle", "stopped"))
-            raw_busy = (state_str == "working") or (status_str == "busy" and not bg_only_busy)
+            raw_busy = (status_str == "busy" and not bg_only_busy) or (state_str == "working" and status_str != "idle")
             live_state = _inspect_claude_live_state(
                 {
                     "conv_id": conv_id,
@@ -2791,6 +2798,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                     "workspace": cwd,
                     "has_tmux": is_alive,
                     "is_resident": is_resident,
+                    "claude_status": status_str,
                     "claude_state": state_str,
                     "claude_bg_only": bg_only_busy,
                 },
@@ -2835,6 +2843,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "claude_busy": is_busy,
                 "claude_raw_busy": raw_busy,
                 "claude_bg_only": bg_only_busy,
+                "claude_status": status_str,
                 "claude_state": state_str,
                 "pinned": pinned,
                 "archived": archived,

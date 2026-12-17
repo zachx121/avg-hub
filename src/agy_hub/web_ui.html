@@ -640,6 +640,35 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .node-bar .seg { flex-wrap: wrap; }
 .node-bar .seg button .nd { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; background: var(--ink3); vertical-align: 1px; }
 .node-bar .seg button .nd.on { background: var(--ok); }
+.node-caff-row { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+#nodeCaffRow[hidden] { display: none !important; }
+.caff-item { display: flex; align-items: center; gap: 4px; }
+.caff-btn {
+  flex: 1; min-width: 0; height: 28px; padding: 0 9px;
+  border-radius: 7px; border: 1px solid var(--line2);
+  background: var(--surface); color: var(--ink2);
+  font-size: 11.5px; font-weight: 500; cursor: pointer;
+  display: flex; align-items: center; gap: 6px;
+  transition: background .15s, border-color .15s, color .15s;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.caff-btn:hover { background: var(--surface2); color: var(--ink); }
+.caff-btn.on {
+  background: color-mix(in srgb, var(--ok) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--line2));
+  color: var(--ok);
+}
+.caff-btn.busy, .caff-dur.busy { opacity: .55; pointer-events: none; }
+.caff-btn .caff-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.caff-btn .caff-rem { font-variant-numeric: tabular-nums; font-size: 11px; opacity: .92; flex-shrink: 0; }
+.caff-dur {
+  height: 28px; padding: 0 8px; flex-shrink: 0;
+  border-radius: 7px; border: 1px solid var(--line2);
+  background: var(--surface); color: var(--ink2);
+  font-size: 11px; font-weight: 500; cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.caff-dur:hover { background: var(--surface2); color: var(--ink); }
 .node-add { padding: 12px 13px; background: var(--rail); display: flex; flex-direction: column; gap: 6px; }
 #nodeList:not(:empty) + .node-add, .node-add + .node-add { border-top: 1px solid var(--line); }
 .node-add code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 0 4px; border-radius: 4px; background: var(--surface2); white-space: nowrap; }
@@ -2662,7 +2691,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </div>
     </div>
 
-    <div class="node-bar" id="nodeBar" hidden><div class="seg" id="nodeSeg"></div></div>
+    <div class="node-bar" id="nodeBar" hidden><div class="seg" id="nodeSeg"></div><div class="node-caff-row" id="nodeCaffRow" hidden></div></div>
 
     <div class="sess-list" id="sessList">
       <div class="sk-sess-list" aria-hidden="true">
@@ -4149,6 +4178,109 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const online = new Set(state.sessions.filter(s => s.node).map(s => s.node));
     return reg.map(n => ({ ...n, online: n.online || online.has(n.node_id) }));
   }
+  const CAFF_DURATIONS = [7200, 14400, 28800, 0];
+  const caffPending = {};
+  function getCaffDuration() {
+    try {
+      const v = parseInt(localStorage.getItem('agyhub.caffDur') || '7200', 10);
+      if (CAFF_DURATIONS.includes(v)) return v;
+    } catch {}
+    return 7200;
+  }
+  function setCaffDuration(sec) {
+    try { localStorage.setItem('agyhub.caffDur', String(sec)); } catch {}
+  }
+  function fmtCaffDur(sec) {
+    if (!sec) return '常驻';
+    return Math.round(sec / 3600) + 'h';
+  }
+  function fmtCaffRem(caff) {
+    if (!caff || !caff.active) return '';
+    if (!caff.duration_s || caff.remaining_s < 0) return '常驻';
+    const rem = caff.expires_at ? Math.max(0, Math.round(caff.expires_at - Date.now() / 1000)) : Math.max(0, Math.round(caff.remaining_s || 0));
+    if (rem <= 60) return '<1m';
+    const h = Math.floor(rem / 3600);
+    const m = Math.ceil((rem % 3600) / 60);
+    if (h > 0) return m >= 60 ? `${h + 1}h` : `${h}h${String(m).padStart(2, '0')}m`;
+    return `${m}m`;
+  }
+  function isMacNode(n) {
+    return Boolean(n && n.online && ((n.caffeinate && n.caffeinate.supported) || /^darwin/i.test(n.os || '')));
+  }
+  async function toggleNodeCaffeinate(nodeId, action, durationS) {
+    if (caffPending[nodeId]) return;
+    caffPending[nodeId] = true;
+    renderNodeCaff();
+    renderNodeList();
+    try {
+      const dur = durationS !== undefined ? durationS : getCaffDuration();
+      const d = await api(`api/nodes/${encodeURIComponent(nodeId)}/caffeinate`, {
+        method: 'POST',
+        body: JSON.stringify({ action: action || 'toggle', duration_s: dur }),
+        timeoutMs: 15000,
+      });
+      if (state.meta && Array.isArray(state.meta.nodes)) {
+        const hit = state.meta.nodes.find(x => x.node_id === nodeId);
+        if (hit) hit.caffeinate = d;
+      }
+      const nodeObj = knownNodes().find(x => x.node_id === nodeId);
+      const name = (nodeObj && (nodeObj.label || nodeObj.node_id)) || nodeId;
+      if (d.active) {
+        toast(`☕ 已开启 ${name} 防休眠 (${fmtCaffDur(d.duration_s)})`);
+      } else {
+        toast(`已关闭 ${name} 防休眠`);
+      }
+    } catch (e) {
+      toast('防休眠操作失败: ' + String(e.message || e), true);
+    } finally {
+      delete caffPending[nodeId];
+      renderNodeCaff();
+      renderNodeList();
+    }
+  }
+  function renderNodeCaff() {
+    const row = $('#nodeCaffRow');
+    if (!row) return;
+    const macNodes = knownNodes().filter(isMacNode);
+    row.hidden = !macNodes.length;
+    if (!macNodes.length) { row.innerHTML = ''; return; }
+    const defaultDur = getCaffDuration();
+    row.innerHTML = macNodes.map(n => {
+      const c = n.caffeinate || {};
+      const on = Boolean(c.active);
+      const busy = Boolean(caffPending[n.node_id]);
+      const name = n.label || n.node_id;
+      const rem = on ? fmtCaffRem(c) : '';
+      const durLabel = on ? fmtCaffDur(c.duration_s) : fmtCaffDur(defaultDur);
+      const title = on
+        ? `${name} 正在运行 caffeinate -ims (点击关闭)`
+        : `点击在 ${name} 上启动 caffeinate -ims (${fmtCaffDur(defaultDur)})`;
+      return `<div class="caff-item">`
+        + `<button type="button" class="caff-btn${on ? ' on' : ''}${busy ? ' busy' : ''}" data-caff-toggle="${esc(n.node_id)}" title="${esc(title)}">`
+        + `<span>☕</span><span class="caff-lbl">${esc(name)} ${on ? '防休眠中' : '防休眠'}</span>`
+        + (rem ? `<span class="caff-rem">${esc(rem)}</span>` : '')
+        + `</button>`
+        + `<button type="button" class="caff-dur${busy ? ' busy' : ''}" data-caff-dur="${esc(n.node_id)}" title="切换防休眠时长 (2h / 4h / 8h / 常驻)">${esc(durLabel)}</button>`
+        + `</div>`;
+    }).join('');
+    $$('#nodeCaffRow [data-caff-toggle]').forEach(b => b.onclick = () => {
+      toggleNodeCaffeinate(b.dataset.caffToggle, 'toggle', getCaffDuration());
+    });
+    $$('#nodeCaffRow [data-caff-dur]').forEach(b => b.onclick = () => {
+      const nid = b.dataset.caffDur;
+      const n = knownNodes().find(x => x.node_id === nid);
+      const on = Boolean(n && n.caffeinate && n.caffeinate.active);
+      const cur = on ? (n.caffeinate.duration_s || 0) : getCaffDuration();
+      const idx = CAFF_DURATIONS.indexOf(cur);
+      const next = CAFF_DURATIONS[(idx + 1) % CAFF_DURATIONS.length];
+      setCaffDuration(next);
+      if (on) {
+        toggleNodeCaffeinate(nid, 'start', next);
+      } else {
+        renderNodeCaff();
+      }
+    });
+  }
   function renderNodeBar() {
     const nodes = knownNodes();
     const bar = $('#nodeBar');
@@ -4164,6 +4296,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       renderNodeBar();
       renderSessions();
     });
+    renderNodeCaff();
   }
   async function refreshNodes() {
     try {
@@ -4192,15 +4325,31 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   }
 
   function renderNodeList() {
+    const el = $('#nodeList');
+    if (!el) return;
     const nodes = knownNodes();
-    $('#nodeList').innerHTML = nodes.map(n => `
+    el.innerHTML = nodes.map(n => {
+      const mac = isMacNode(n);
+      const c = n.caffeinate || {};
+      const cOn = Boolean(c.active);
+      const cRem = cOn ? fmtCaffRem(c) : '';
+      const cText = mac && cOn ? ` · ☕ 防休眠中 (${cRem})` : '';
+      const cBtn = mac ? `<button class="btn-ghost" data-node-caff="${esc(n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0${cOn ? ';color:var(--ok);border-color:var(--ok)' : ''}" ${caffPending[n.node_id] ? 'disabled' : ''}>${cOn ? '☕ 关闭防休眠' : '☕ 防休眠'}</button>` : '';
+      return `
       <div class="push-row">
         <div class="push-row-info">
           <div class="push-row-title"><span class="badge node" style="margin-right:6px">${esc(n.node_id.toUpperCase())}</span>${esc(n.label || n.node_id)}</div>
-          <div class="push-row-sub ${n.online ? 'ok' : ''}">${n.online ? `在线 · ${esc(n.hostname || '')} · ${n.session_count || 0} 个对话 · 引擎 ${esc((n.engines || []).join('/') || '-')}${n.tmux === false ? ' · 无 tmux (仅 CC 可用)' : ''}` : (n.last_seen ? `离线 · 最后在线 ${esc(relTime(n.last_seen))}` : '未连接 · 等待在该机器运行安装命令')}</div>
+          <div class="push-row-sub ${n.online ? 'ok' : ''}">${n.online ? `在线 · ${esc(n.hostname || '')} · ${n.session_count || 0} 个对话 · 引擎 ${esc((n.engines || []).join('/') || '-')}${n.tmux === false ? ' · 无 tmux (仅 CC 可用)' : ''}${esc(cText)}` : (n.last_seen ? `离线 · 最后在线 ${esc(relTime(n.last_seen))}` : '未连接 · 等待在该机器运行安装命令')}</div>
         </div>
-        <button class="btn-ghost" data-node-rm="${esc(n.node_id)}" style="height:28px;padding:0 11px;font-size:12px;flex-shrink:0">移除</button>
-      </div>`).join('');
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          ${cBtn}
+          <button class="btn-ghost" data-node-rm="${esc(n.node_id)}" style="height:28px;padding:0 11px;font-size:12px;flex-shrink:0">移除</button>
+        </div>
+      </div>`;
+    }).join('');
+    $$('#nodeList [data-node-caff]').forEach(b => b.onclick = () => {
+      toggleNodeCaffeinate(b.dataset.nodeCaff, 'toggle', getCaffDuration());
+    });
     $$('#nodeList [data-node-rm]').forEach(b => b.onclick = async () => {
       if (!confirm(`移除节点 ${b.dataset.nodeRm}? 其密钥立即失效, 该机器需重新安装才能接入`)) return;
       await api('api/nodes/remove', { method: 'POST', body: JSON.stringify({ node_id: b.dataset.nodeRm }) }).catch(e => toast(String(e.message || e), true));
@@ -4278,6 +4427,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         }
       }
       state.sessions = nextSessions;
+      if (Array.isArray(data.nodes)) {
+        if (!state.meta) state.meta = {};
+        state.meta.nodes = data.nodes;
+      }
       renderNodeBar();
       if (Array.isArray(data.pin_order) && !pinDragActive) {
         state.pinOrder = data.pin_order;

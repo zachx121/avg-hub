@@ -137,6 +137,7 @@ class _Node:
     def __init__(self, node_id: str):
         self.node_id = node_id
         self.info: Dict[str, Any] = {}
+        self.caffeinate: Dict[str, Any] = {}
         self.sessions: List[Dict[str, Any]] = []
         self.sessions_ts = 0.0
         self.last_seen = 0.0
@@ -210,13 +211,22 @@ class NodeRelay:
     def register(self, node_id: str, info: Dict[str, Any]) -> None:
         n = self._node(node_id)
         n.info = info
+        if isinstance(info.get("caffeinate"), dict):
+            n.caffeinate = info["caffeinate"]
         n.last_seen = time.time()
 
-    def snapshot(self, node_id: str, sessions: List[Dict[str, Any]]) -> None:
+    def snapshot(self, node_id: str, sessions: List[Dict[str, Any]], caffeinate: Optional[Dict[str, Any]] = None) -> None:
         n = self._node(node_id)
         n.sessions = sessions
+        if isinstance(caffeinate, dict):
+            n.caffeinate = caffeinate
         n.sessions_ts = n.last_seen = time.time()
         n.need_resync = False
+
+    def set_caffeinate(self, node_id: str, status: Dict[str, Any]) -> None:
+        if isinstance(status, dict):
+            n = self._node(node_id)
+            n.caffeinate = status
 
     def poll(self, node_id: str, wait: float = POLL_WAIT_S) -> Tuple[List[Dict[str, Any]], bool]:
         n = self._node(node_id)
@@ -287,6 +297,7 @@ class NodeRelay:
                 "last_seen": n.last_seen if n else 0.0,
                 "session_count": len(n.sessions) if n else 0,
                 "recent_calls": list(n.stats)[-10:] if n else [],
+                **({"caffeinate": n.caffeinate} if (n and n.caffeinate) else {}),
                 **{k: info.get(k) for k in ("hostname", "os", "version", "engines", "default_cwd", "tmux") if k in info},
             })
         return out

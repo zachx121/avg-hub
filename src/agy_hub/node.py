@@ -105,6 +105,7 @@ class EdgeNode:
         return f"HTTP {status}: {str(detail)[:200]}"
 
     def _register(self) -> None:
+        from agy_hub import web as _web
         info = {
             "hostname": socket.gethostname(),
             "os": f"{platform.system()} {platform.release()}",
@@ -113,6 +114,7 @@ class EdgeNode:
             "tmux": bool(shutil.which("tmux")),
             "engines": [e for e in ("agy", "codex", "claude") if shutil.which(e)],
             "python": platform.python_version(),
+            "caffeinate": _web.get_caffeinate_status(),
         }
         status, res = self.hub.request("POST", "api/node/register", {"info": info}, timeout=20)
         if status != 200:
@@ -177,6 +179,7 @@ class EdgeNode:
             self._force_snapshot.set()  # new / rename / archive ... show up immediately
 
     def _snapshot_loop(self) -> None:
+        from agy_hub import web as _web
         while True:
             forced = self._force_snapshot.wait(SNAPSHOT_EVERY_S)
             self._force_snapshot.clear()
@@ -187,9 +190,11 @@ class EdgeNode:
                 if status != 200:
                     continue
                 sessions = res.get("sessions") or []
-                digest = hashlib.sha1(json.dumps(sessions, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                caff = _web.get_caffeinate_status()
+                caff_sig = (bool(caff.get("active")), int(caff.get("pid") or 0), round(float(caff.get("expires_at") or 0)))
+                digest = hashlib.sha1(json.dumps([sessions, caff_sig], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
                 if forced or digest != self._snap_hash or time.time() - self._snap_ts > SNAPSHOT_KEEPALIVE_S:
-                    st, _ = self.hub.request("POST", "api/node/snapshot", {"sessions": sessions}, timeout=30)
+                    st, _ = self.hub.request("POST", "api/node/snapshot", {"sessions": sessions, "caffeinate": caff}, timeout=30)
                     if st == 200:
                         self._snap_hash, self._snap_ts = digest, time.time()
             except Exception as e:

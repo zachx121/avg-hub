@@ -61,6 +61,160 @@ _RELAY = _relay.NodeRelay(_hub.HUB_DATA_DIR)
 # Set by `agy-hub node connect`: this process is an edge node's private web server, not the Hub.
 _NODE_MODE: Dict[str, Any] = {"enabled": False, "node_id": ""}
 
+_CAFFEINATE_LOCK = threading.Lock()
+_CAFFEINATE_PROC: Optional[subprocess.Popen] = None
+_CAFFEINATE_STATE_FILE = _hub.HUB_DATA_DIR / "caffeinate.json"
+_CAFFEINATE_MAX_DURATION_S = 86400 * 7  # cap timed caffeinate at 7 days
+
+
+def _caffeinate_supported() -> bool:
+    return sys.platform == "darwin" and bool(shutil.which("caffeinate"))
+
+
+def _pid_is_caffeinate(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:
+        out = subprocess.check_output(["ps", "-p", str(pid), "-o", "comm="], text=True, stderr=subprocess.DEVNULL, timeout=2)
+        return "caffeinate" in out.strip().lower()
+    except Exception:
+        return False
+
+
+def _read_caffeinate_state_locked() -> Dict[str, Any]:
+    global _CAFFEINATE_PROC
+    if _CAFFEINATE_PROC is not None and _CAFFEINATE_PROC.poll() is not None:
+        _CAFFEINATE_PROC = None
+    try:
+        raw = json.loads(_CAFFEINATE_STATE_FILE.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_caffeinate_state_locked(data: Optional[Dict[str, Any]]) -> None:
+    try:
+        if not data:
+            _CAFFEINATE_STATE_FILE.unlink(missing_ok=True)
+            return
+        _CAFFEINATE_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _CAFFEINATE_STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_CAFFEINATE_STATE_FILE)
+    except Exception:
+        pass
+
+
+def get_caffeinate_status() -> Dict[str, Any]:
+    """Return current macOS caffeinate status for this machine (zero-cost on Linux)."""
+    supported = _caffeinate_supported()
+    if not supported:
+        return {
+            "ok": True, "supported": False, "active": False,
+            "pid": 0, "started_at": 0.0, "duration_s": 0, "expires_at": 0.0, "remaining_s": 0,
+        }
+    with _CAFFEINATE_LOCK:
+        st = _read_caffeinate_state_locked()
+        pid = int(st.get("pid") or 0)
+        if pid and _pid_is_caffeinate(pid):
+            now = time.time()
+            dur = int(st.get("duration_s") or 0)
+            exp = float(st.get("expires_at") or 0.0)
+            if dur > 0 and exp > 0 and now >= exp + 2.0:
+                _write_caffeinate_state_locked(None)
+            else:
+                rem = -1 if dur == 0 else max(0, int(round(exp - now)))
+                return {
+                    "ok": True, "supported": True, "active": True,
+                    "pid": pid, "started_at": float(st.get("started_at") or 0.0),
+                    "duration_s": dur, "expires_at": exp, "remaining_s": rem,
+                }
+        elif st:
+            _write_caffeinate_state_locked(None)
+    return {
+        "ok": True, "supported": True, "active": False,
+        "pid": 0, "started_at": 0.0, "duration_s": 0, "expires_at": 0.0, "remaining_s": 0,
+    }
+
+
+def _stop_caffeinate_locked() -> None:
+    global _CAFFEINATE_PROC
+    st = _read_caffeinate_state_locked()
+    pid = int(st.get("pid") or 0)
+    if pid and _pid_is_caffeinate(pid):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if _CAFFEINATE_PROC is not None:
+        try:
+            _CAFFEINATE_PROC.terminate()
+            _CAFFEINATE_PROC.wait(timeout=1.0)
+        except Exception:
+            pass
+        _CAFFEINATE_PROC = None
+    _write_caffeinate_state_locked(None)
+
+
+def control_caffeinate(action: str = "toggle", duration_s: int = 7200) -> Tuple[int, Dict[str, Any]]:
+    """Start / stop / toggle `caffeinate -ims [-t <sec>]` on macOS."""
+    global _CAFFEINATE_PROC
+    if not _caffeinate_supported():
+        return 400, {"ok": False, "supported": False, "active": False, "error": "unsupported",
+                     "detail": "仅 macOS 节点支持 caffeinate 防休眠"}
+    act = (action or "toggle").strip().lower()
+    if act not in ("start", "stop", "toggle"):
+        return 400, {"ok": False, "error": "invalid_action", "detail": f"未知操作: {act}"}
+    try:
+        dur = int(duration_s)
+    except Exception:
+        dur = 7200
+    if dur < 0:
+        dur = 0
+    if dur > _CAFFEINATE_MAX_DURATION_S:
+        dur = _CAFFEINATE_MAX_DURATION_S
+
+    with _CAFFEINATE_LOCK:
+        st = _read_caffeinate_state_locked()
+        cur_pid = int(st.get("pid") or 0)
+        cur_active = bool(cur_pid and _pid_is_caffeinate(cur_pid))
+        if act == "toggle":
+            act = "stop" if cur_active else "start"
+        if act == "stop":
+            _stop_caffeinate_locked()
+            return 200, {
+                "ok": True, "supported": True, "active": False,
+                "pid": 0, "started_at": 0.0, "duration_s": 0, "expires_at": 0.0, "remaining_s": 0,
+            }
+        # start (replaces any existing hub-managed caffeinate cleanly)
+        if cur_active or st:
+            _stop_caffeinate_locked()
+        cmd = ["caffeinate", "-ims"] + (["-t", str(dur)] if dur > 0 else [])
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception as e:
+            return 500, {"ok": False, "supported": True, "active": False, "error": "spawn_failed", "detail": str(e)}
+        _CAFFEINATE_PROC = proc
+        now = time.time()
+        exp = (now + dur) if dur > 0 else 0.0
+        rec = {"pid": proc.pid, "started_at": now, "duration_s": dur, "expires_at": exp, "flags": "-ims"}
+        _write_caffeinate_state_locked(rec)
+        return 200, {
+            "ok": True, "supported": True, "active": True,
+            "pid": proc.pid, "started_at": now, "duration_s": dur,
+            "expires_at": exp, "remaining_s": (-1 if dur == 0 else dur),
+        }
+
 
 def _deliver_local_message(target: str, text: str, wake: bool, sender: str) -> Tuple[int, Dict[str, Any]]:
     """Deliver an already-formatted message to a conversation on THIS machine via `agy-hub send --raw`."""
@@ -5646,8 +5800,19 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
     def _handle_node_routes(self, method: str, parsed: urllib.parse.SplitResult) -> bool:
         """Multi-node relay endpoints and transparent forwarding of `<node>:<conv_id>` requests. True if handled."""
         path = parsed.path
-        if not (path.startswith("/api/node") or path.startswith("/api/sessions")):
+        if not (path.startswith("/api/node") or path.startswith("/api/sessions") or path == "/api/caffeinate"):
             return False
+
+        # --- local host caffeinate (executed on macOS edge node or local macOS Hub) ---
+        if path == "/api/caffeinate":
+            if method == "GET":
+                self._send_json(get_caffeinate_status())
+                return True
+            if method == "POST":
+                body = self._read_json_body()
+                st, res = control_caffeinate(str(body.get("action") or "toggle"), int(body.get("duration_s", 7200)))
+                self._send_json(res, status=st)
+                return True
 
         # --- edge node <-> Hub channel (authenticated by per-node token on top of the gateway) ---
         if path in ("/api/node/register", "/api/node/poll", "/api/node/reply", "/api/node/snapshot"):
@@ -5668,7 +5833,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "hub_version": _relay.bundle_version()})
             elif path == "/api/node/snapshot":
                 sessions = body.get("sessions") if isinstance(body.get("sessions"), list) else []
-                _RELAY.snapshot(node_id, sessions)
+                caff = body.get("caffeinate") if isinstance(body.get("caffeinate"), dict) else None
+                _RELAY.snapshot(node_id, sessions, caffeinate=caff)
                 self._send_json({"ok": True})
             else:
                 _RELAY.reply(node_id, str(body.get("rid") or ""), int(body.get("status") or 502), body.get("body"),
@@ -5704,6 +5870,16 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "invalid_node_id", "detail": str(e)}, status=400)
                 return True
             self._send_json({"ok": True, "node_id": node_id, "node_token": token, "nodes": _RELAY.list_nodes()})
+            return True
+
+        m_caff = re.fullmatch(r"/api/nodes/([^/]+)/caffeinate", path)
+        if m_caff and method in ("GET", "POST"):
+            node_id = urllib.parse.unquote(m_caff.group(1)).strip().lower()
+            body = self._read_json_body() if method == "POST" else None
+            st, res = _RELAY.call(node_id, method, "/api/caffeinate", body, timeout=15)
+            if st == 200 and isinstance(res, dict) and res.get("ok"):
+                _RELAY.set_caffeinate(node_id, res)
+            self._send_json(res if isinstance(res, dict) else {"ok": False, "detail": str(res)}, status=st)
             return True
 
         # --- cross-node messaging: deliver on this machine / route to the right machine ---
@@ -6063,6 +6239,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "projects": proj_data["projects"],
                 "push_seq": push_seq,
                 "push_events": push_events,
+                **({"nodes": _RELAY.list_nodes()} if not _NODE_MODE["enabled"] else {}),
                 "count": len(items),
                 "now": time.time(),
             })

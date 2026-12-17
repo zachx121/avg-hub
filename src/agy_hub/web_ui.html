@@ -3604,6 +3604,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       .replace(/\r?\n?<\/pasted_content[^>]*>/gi, '');
   }
 
+  const imgDimCache = new Map(); // resolved src -> { w, h } to prevent layout jump on innerHTML re-render
+  let stickPinState = { convId: '', until: 0 };
+
   function renderUserBubbleHtml(text) {
     const raw = stripPastedWrap(text);
     const imgs = [];
@@ -3616,7 +3619,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }).replace(/\n{3,}/g, '\n\n').trim();
     const txtHtml = cleaned ? `<div>${esc(cleaned)}</div>` : '';
     const imgHtml = imgs.length
-      ? `<div class="user-img-thumbs">${imgs.map(im => `<img src="${esc(im.src)}" alt="${esc(im.name)}" data-lightbox="1" data-cap="${esc(im.name)}" loading="lazy">`).join('')}</div>`
+      ? `<div class="user-img-thumbs">${imgs.map(im => {
+          const d = imgDimCache.get(im.src);
+          const dimStyle = (d && d.w > 0 && d.h > 0) ? ` style="width:${d.w}px;height:${d.h}px"` : '';
+          return `<img src="${esc(im.src)}" data-raw-src="${esc(im.src)}" alt="${esc(im.name)}" data-lightbox="1" data-cap="${esc(im.name)}" loading="lazy"${dimStyle}>`;
+        }).join('')}</div>`
       : '';
     return txtHtml + imgHtml || esc(raw);
   }
@@ -5251,12 +5258,19 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         sc.scrollTop = Math.max(0, prevScrollTop + deltaH);
         $('#jumpBtn').classList.toggle('show', !isNearBottom(sc));
       } else if (stick) {
+        stickPinState = { convId: id, until: Date.now() + 2500 };
         sc.scrollTop = sc.scrollHeight;
         $('#jumpBtn').classList.remove('show');
+        requestAnimationFrame(() => {
+          if (state.selectedId === id && stickPinState.convId === id && Date.now() <= stickPinState.until) {
+            sc.scrollTop = sc.scrollHeight;
+          }
+        });
         if (forceScroll) {
-          requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
           setTimeout(() => {
-            if (state.selectedId === id) sc.scrollTop = sc.scrollHeight;
+            if (state.selectedId === id && stickPinState.convId === id && Date.now() <= stickPinState.until) {
+              sc.scrollTop = sc.scrollHeight;
+            }
           }, 90);
         }
       } else {
@@ -5288,6 +5302,33 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
     }
   }
+
+  $('#chatInner').addEventListener('load', e => {
+    const el = e.target;
+    if (!el || el.tagName !== 'IMG') return;
+    if (el.closest('.user-img-thumbs')) {
+      const rawSrc = el.getAttribute('data-raw-src') || el.getAttribute('src') || '';
+      const w = Math.round(el.clientWidth || 0);
+      const h = Math.round(el.clientHeight || 0);
+      if (rawSrc && w > 0 && h > 0) {
+        if (imgDimCache.size > 256) imgDimCache.clear();
+        imgDimCache.set(rawSrc, { w, h });
+      }
+    }
+    if (stickPinState.convId === state.selectedId && Date.now() <= stickPinState.until) {
+      const sc = $('#chatScroll');
+      sc.scrollTop = sc.scrollHeight;
+      $('#jumpBtn').classList.remove('show');
+    }
+  }, true);
+
+  $('#chatScroll').addEventListener('wheel', e => {
+    if (e.deltaY < 0) stickPinState.until = 0;
+  }, { passive: true });
+  $('#chatScroll').addEventListener('touchmove', () => {
+    const sc = $('#chatScroll');
+    if (!isNearBottom(sc)) stickPinState.until = 0;
+  }, { passive: true });
 
   $('#chatScroll').addEventListener('scroll', () => {
     hideSelCommentBtn();

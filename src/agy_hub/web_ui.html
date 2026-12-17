@@ -3307,7 +3307,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     setTimeout(() => { syncViewportHeight(); scrollModalFieldIntoView(t); }, 140);
     setTimeout(() => { syncViewportHeight(); scrollModalFieldIntoView(t); }, 340);
   });
-  syncViewportHeight();
 
   const MSG_PAGE_SIZE = 10;
   const state = {
@@ -11245,6 +11244,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     sendPushHeartbeat();
   }
 
+  syncViewportHeight();
   init();
 })();
 </script>

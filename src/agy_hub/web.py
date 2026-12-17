@@ -291,6 +291,15 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
+const _clientStandalone = new Map();
+
+self.addEventListener('message', (event) => {
+  const d = (event && event.data) || {};
+  if (d.type === 'CLIENT_MODE' && event.source && event.source.id) {
+    _clientStandalone.set(event.source.id, Boolean(d.standalone));
+  }
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const payload = (event.notification && event.notification.data) || {};
@@ -298,13 +307,21 @@ self.addEventListener('notificationclick', (event) => {
   const targetUrl = new URL(payload.url || (convId ? ('./#' + convId + '/chat') : './'), self.registration.scope).href;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      for (const client of clientList) {
-        if (client.url && client.url.startsWith(self.registration.scope)) {
-          if (convId) {
-            try { client.postMessage({ type: 'OPEN_CONV', conv_id: convId, url: targetUrl }); } catch (_) {}
-          }
-          if ('focus' in client) return client.focus();
+      const matched = clientList.filter((c) => c.url && c.url.startsWith(self.registration.scope));
+      const score = (c) => {
+        let s = 0;
+        if (_clientStandalone.get(c.id)) s += 100;
+        if (c.focused) s += 10;
+        if (c.visibilityState === 'visible') s += 5;
+        return s;
+      };
+      matched.sort((a, b) => score(b) - score(a));
+      const best = matched[0];
+      if (best) {
+        if (convId) {
+          try { best.postMessage({ type: 'OPEN_CONV', conv_id: convId, url: targetUrl }); } catch (_) {}
         }
+        if ('focus' in best) return best.focus();
       }
       if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
     })

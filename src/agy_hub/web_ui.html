@@ -11455,11 +11455,44 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     return Boolean(matched && matched.enabled === false);
   }
 
+  function isStandalonePwa() {
+    try {
+      if (window.navigator && window.navigator.standalone) return true;
+      if (window.matchMedia && (window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: window-controls-overlay)').matches)) return true;
+    } catch {}
+    return false;
+  }
+
+  function touchPwaAlive() {
+    if (!isStandalonePwa()) return;
+    try { localStorage.setItem('agyhub.pwaAliveAt', String(Date.now())); } catch {}
+  }
+
+  function isOtherPwaAlive() {
+    if (isStandalonePwa()) return false;
+    try {
+      const ts = Number(localStorage.getItem('agyhub.pwaAliveAt') || '0');
+      return ts > 0 && (Date.now() - ts) < 25000;
+    } catch {}
+    return false;
+  }
+
+  function reportClientModeToSw() {
+    if (!('serviceWorker' in navigator)) return;
+    const msg = { type: 'CLIENT_MODE', standalone: isStandalonePwa() };
+    try { if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage(msg); } catch {}
+    navigator.serviceWorker.ready.then(reg => {
+      try { if (reg && reg.active) reg.active.postMessage(msg); } catch {}
+    }).catch(() => {});
+  }
+
   function showLocalDesktopNotification(ev) {
     if (!ev || !ev.title) return;
     if (/iPhone|iPad|iPod/i.test(navigator.userAgent || '')) return;
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     if (!ev.force_local && isLocalPushPaused()) return;
+    // When the standalone PWA App window is open, let it own desktop notifications so clicks focus the PWA App, not a Chrome tab
+    if (!ev.force_local && isOtherPwaAlive()) return;
     const isWatching = document.visibilityState === 'visible' && document.hasFocus() && ev.conv_id && ev.conv_id === state.selectedId;
     if (!ev.force_local && isWatching) return;
     const title = ev.title || 'AGY Hub';
@@ -11471,28 +11504,28 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       renotify: true,
       data: { url: ev.url || './', conv_id: ev.conv_id || '' },
     };
-    const showFallback = () => {
-      try {
-        const n = new Notification(title, opts);
-        n.onclick = () => {
-          try { window.focus(); } catch {}
-          if (ev.conv_id) selectSession(ev.conv_id, 'chat');
-          n.close();
-        };
-      } catch {}
+    const showViaSw = () => {
+      if (pushState.reg && typeof pushState.reg.showNotification === 'function') {
+        pushState.reg.showNotification(title, opts).catch(() => {});
+      } else if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistration('./').then(reg => {
+          if (reg && typeof reg.showNotification === 'function') {
+            pushState.reg = reg;
+            return reg.showNotification(title, opts);
+          }
+        }).catch(() => {});
+      }
     };
-    if (pushState.reg && typeof pushState.reg.showNotification === 'function') {
-      pushState.reg.showNotification(title, opts).catch(showFallback);
-    } else if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.getRegistration('./').then(reg => {
-        if (reg && typeof reg.showNotification === 'function') {
-          pushState.reg = reg;
-          return reg.showNotification(title, opts);
-        }
-        showFallback();
-      }).catch(showFallback);
-    } else {
-      showFallback();
+    // Prefer window-bound `new Notification` on desktop so clicking focuses THIS exact PWA App window directly
+    try {
+      const n = new Notification(title, opts);
+      n.onclick = () => {
+        try { window.focus(); } catch {}
+        if (ev.conv_id) selectSession(ev.conv_id, 'chat');
+        n.close();
+      };
+    } catch {
+      showViaSw();
     }
   }
 
@@ -11601,12 +11634,23 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         navigator.serviceWorker.addEventListener('message', (ev) => {
           const d = ev.data || {};
           if (d.type === 'OPEN_CONV' && d.conv_id) {
+            try { window.focus(); } catch {}
             selectSession(d.conv_id, 'chat');
           }
         });
+        navigator.serviceWorker.addEventListener('controllerchange', reportClientModeToSw);
+        reportClientModeToSw();
       } catch (e) {
         pushState.swError = 'SW注册失败: ' + String(e?.message || e);
       }
+    }
+
+    touchPwaAlive();
+    if (isStandalonePwa()) {
+      setInterval(() => { touchPwaAlive(); reportClientModeToSw(); }, 10000);
+      window.addEventListener('beforeunload', () => {
+        try { localStorage.removeItem('agyhub.pwaAliveAt'); } catch {}
+      });
     }
 
     await refreshPushStatus();

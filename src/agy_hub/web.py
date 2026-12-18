@@ -6153,15 +6153,17 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/meta":
+            llmgw_sources = _hub.available_llmgw_sources()
             llmgw_app = _hub.available_llmgw_app()
             agy_models = [
                 {"id": "neon", "label": "Gemini 4 Neon", "desc": "个人额度 · 默认推荐"},
                 {"id": "carbon", "label": "Gemini 4 Carbon", "desc": "个人额度 · 旗舰"},
                 {"id": "opus", "label": "Claude Opus 5.5", "desc": "个人额度 · 3P"},
             ]
-            if llmgw_app:
+            if llmgw_sources:
+                src_labels = " / ".join(s["label"] for s in llmgw_sources)
                 agy_models.append(
-                    {"id": "llmgw:neon", "label": "Gemini 4 Neon", "desc": f"LLMGateway · {llmgw_app} 额度", "llmgw_app": llmgw_app}
+                    {"id": "llmgw:neon", "label": "Gemini 4 Neon", "desc": f"公司额度 · {src_labels}", "llmgw_app": llmgw_sources[0]["id"], "is_llmgw": True}
                 )
             self._send_json({
                 "ok": True,
@@ -6171,6 +6173,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "nodes": _RELAY.list_nodes(),
                 "quick_actions": _load_quick_actions(),
                 "llmgw_app": llmgw_app,
+                "llmgw_sources": llmgw_sources,
                 "models": {
                     "agy": agy_models,
                     "codex": [
@@ -6658,7 +6661,12 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             if engine == "agy":
                 resolved_model, llmgw_app = _hub.parse_agy_model_spec(model, effort=effort)
                 if llmgw_app and not _hub.available_llmgw_app(llmgw_app):
-                    self._send_json({"ok": False, "error": f"llmgw_sk_missing: 未配置 ~/.config/llmbox/apps/{llmgw_app}.env"}, status=400)
+                    err_msg = (
+                        "ttadk_sso_missing: TTADK SSO 未登录或已过期，请先执行 ttadk auth login sso"
+                        if llmgw_app == "ttadk"
+                        else f"llmgw_sk_missing: 未配置 ~/.config/llmbox/apps/{llmgw_app}.env"
+                    )
+                    self._send_json({"ok": False, "error": err_msg}, status=400)
                     return
             else:
                 resolved_model = _hub.resolve_model_alias(engine, model)
@@ -6781,7 +6789,12 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 resolved_model_opt, target_llmgw_app = _hub.parse_agy_model_spec(target_model, effort=target_effort or None)
                 resolved_model = resolved_model_opt or ""
                 if target_llmgw_app and not _hub.available_llmgw_app(target_llmgw_app):
-                    self._send_json({"ok": False, "error": f"llmgw_sk_missing: 未配置 ~/.config/llmbox/apps/{target_llmgw_app}.env"}, status=400)
+                    err_msg = (
+                        "ttadk_sso_missing: TTADK SSO 未登录或已过期，请先执行 ttadk auth login sso"
+                        if target_llmgw_app == "ttadk"
+                        else f"llmgw_sk_missing: 未配置 ~/.config/llmbox/apps/{target_llmgw_app}.env"
+                    )
+                    self._send_json({"ok": False, "error": err_msg}, status=400)
                     return
             else:
                 resolved_model = _hub.resolve_model_alias(target_engine, target_model) if target_model else ""

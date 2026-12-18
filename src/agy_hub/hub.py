@@ -1222,20 +1222,114 @@ _AGY_LLMGW_STRIP_VARS = (
 )
 
 
-def available_llmgw_app(app: Optional[str] = None) -> str:
-    """Return configured LLM-Gateway app name if local SK env/file is readable, else empty string."""
-    name = (app or DEFAULT_LLMGW_APP).strip()
+def _find_ttadk_bin() -> str:
+    found = shutil.which("ttadk")
+    if found:
+        return found
+    for cand in (
+        pathlib.Path.home() / ".npm-global" / "bin" / "ttadk",
+        pathlib.Path("/usr/local/bin/ttadk"),
+    ):
+        try:
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return str(cand)
+        except OSError:
+            pass
+    return ""
+
+
+def _read_ttadk_sso_token(allow_cli: bool = False) -> Tuple[str, str]:
+    """Return (raw_sso_token, expires_at_iso) for TTADK personal quota, or ('', '') if missing/expired."""
+    if allow_cli:
+        ttadk_bin = _find_ttadk_bin()
+        if ttadk_bin:
+            try:
+                out = subprocess.check_output(
+                    [ttadk_bin, "auth", "token", "sso", "--format", "json"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=8,
+                )
+                obj = json.loads(out)
+                tok = str(obj.get("token") or "").strip()
+                exp = str(obj.get("expiresAt") or obj.get("expires_at") or "").strip()
+                if tok:
+                    return tok, exp
+            except Exception:
+                pass
+    auth_file = pathlib.Path.home() / ".ttadk" / "auth.json"
+    try:
+        if not auth_file.is_file():
+            return "", ""
+        data = json.loads(auth_file.read_text(encoding="utf-8", errors="replace"))
+        cred = (data.get("credentials") or {}).get("BYTEDANCE_SSO_TOKEN")
+        if isinstance(cred, dict):
+            tok = str(cred.get("value") or cred.get("token") or "").strip()
+            exp = str(cred.get("expires_at") or cred.get("expiresAt") or "").strip()
+        elif isinstance(cred, str):
+            tok, exp = cred.strip(), ""
+        else:
+            return "", ""
+        if not tok:
+            return "", ""
+        if exp:
+            try:
+                exp_dt = datetime.datetime.fromisoformat(exp.replace("Z", "+00:00"))
+                if exp_dt.timestamp() <= time.time() + 60:
+                    return "", exp
+            except Exception:
+                pass
+        return tok, exp
+    except Exception:
+        return "", ""
+
+
+def _has_llmgw_app_sk(name: str) -> bool:
     if not name:
-        return ""
+        return False
     if (os.environ.get("LLMGW_APP_SK") or "").strip():
-        return name
+        return True
     env_file = pathlib.Path.home() / ".config" / "llmbox" / "apps" / f"{name}.env"
     try:
         if env_file.is_file() and os.access(env_file, os.R_OK):
-            return name
+            return True
     except OSError:
         pass
-    return ""
+    return False
+
+
+def available_llmgw_sources() -> List[Dict[str, Any]]:
+    """Return available company-quota LLMGateway sources for AGY (TTADK personal SSO and/or project SK)."""
+    sources: List[Dict[str, Any]] = []
+    tok, exp = _read_ttadk_sso_token(allow_cli=False)
+    if tok:
+        item: Dict[str, Any] = {"id": "ttadk", "label": "TTADK", "desc": "公司个人配额 · SSO"}
+        if exp:
+            item["expires_at"] = exp
+        sources.append(item)
+    if _has_llmgw_app_sk(DEFAULT_LLMGW_APP):
+        sources.append({
+            "id": DEFAULT_LLMGW_APP,
+            "label": DEFAULT_LLMGW_APP,
+            "desc": "LLMGateway 项目 SK",
+        })
+    return sources
+
+
+def available_llmgw_app(app: Optional[str] = None) -> str:
+    """Return configured LLM-Gateway source name if readable/authenticated, else empty string."""
+    if app is not None:
+        name = app.strip()
+        if not name:
+            return ""
+        if name == "ttadk":
+            tok, _ = _read_ttadk_sso_token(allow_cli=False)
+            return "ttadk" if tok else ""
+        return name if _has_llmgw_app_sk(name) else ""
+    if _has_llmgw_app_sk(DEFAULT_LLMGW_APP):
+        return DEFAULT_LLMGW_APP
+    tok, _ = _read_ttadk_sso_token(allow_cli=False)
+    return "ttadk" if tok else ""
 
 
 def _apply_agy_effort(model_name: str, effort: Optional[str]) -> str:
@@ -1308,18 +1402,25 @@ def _llmgw_exec_main(argv: List[str]) -> None:
     agy_cmd = argv[sep + 1:]
     if not agy_cmd:
         sys.exit(2)
-    sk = (os.environ.get("LLMGW_APP_SK") or "").strip()
-    if not sk:
-        env_file = pathlib.Path.home() / ".config" / "llmbox" / "apps" / f"{app}.env"
-        if env_file.is_file():
-            for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                line = line.strip()
-                if line.startswith("LLMGW_APP_SK="):
-                    sk = line.split("=", 1)[1].strip().strip("\"' ")
-                    break
-    if not sk:
-        sys.stderr.write(f"agy-hub _llmgw-exec: missing SK for app '{app}' (~/.config/llmbox/apps/{app}.env)\n")
-        sys.exit(1)
+    if app == "ttadk":
+        tok, _ = _read_ttadk_sso_token(allow_cli=True)
+        if not tok:
+            sys.stderr.write("agy-hub _llmgw-exec: missing or expired TTADK SSO token (run: ttadk auth login sso)\n")
+            sys.exit(1)
+        api_key = tok if tok.startswith("at-") else f"at-{tok}"
+    else:
+        api_key = (os.environ.get("LLMGW_APP_SK") or "").strip()
+        if not api_key:
+            env_file = pathlib.Path.home() / ".config" / "llmbox" / "apps" / f"{app}.env"
+            if env_file.is_file():
+                for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if line.startswith("LLMGW_APP_SK="):
+                        api_key = line.split("=", 1)[1].strip().strip("\"' ")
+                        break
+        if not api_key:
+            sys.stderr.write(f"agy-hub _llmgw-exec: missing SK for app '{app}' (~/.config/llmbox/apps/{app}.env)\n")
+            sys.exit(1)
 
     models_csv = model
     tier_pro = tier_flash = tier_lite = model
@@ -1337,9 +1438,14 @@ def _llmgw_exec_main(argv: List[str]) -> None:
     for k in ("GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_API_KEY"):
         env.pop(k, None)
     env["AGY_LLM_GATEWAY_URL"] = DEFAULT_LLMGW_BASE_URL
-    env["AGY_LLM_GATEWAY_API_KEY"] = sk
+    env["AGY_LLM_GATEWAY_API_KEY"] = api_key
     env["AGY_LLM_GATEWAY_HEADERS"] = json.dumps({"X-Source": app})
-    env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = os.environ.get("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "openai")
+    if app == "ttadk":
+        # TTADK tenant supports native Google GenAI (/v1beta) with thoughtSignature; keep default unless overridden
+        if not os.environ.get("AGY_LLM_GATEWAY_WIRE_PROTOCOL"):
+            env.pop("AGY_LLM_GATEWAY_WIRE_PROTOCOL", None)
+    else:
+        env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] = os.environ.get("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "openai")
     env["AGY_LLM_GATEWAY_MODELS"] = models_csv
     env["AGY_LLM_GATEWAY_TIER_PRO"] = tier_pro
     env["AGY_LLM_GATEWAY_TIER_FLASH"] = tier_flash

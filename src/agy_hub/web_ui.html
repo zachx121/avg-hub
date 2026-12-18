@@ -3072,6 +3072,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       <div class="model-grid" id="newModelGrid"></div>
     </div>
 
+    <div class="field" id="newGwSourceField" hidden>
+      <label>公司额度来源</label>
+      <div class="seg" id="newGwSourceSeg" style="width:fit-content;flex-wrap:wrap"></div>
+    </div>
+
     <div class="field" id="newEffortField">
       <label>思考深度 (Effort)</label>
       <div class="seg" id="newEffortSeg" style="width:fit-content">
@@ -3137,6 +3142,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <div class="field">
       <label>模型</label>
       <div class="model-grid" id="swModelGrid"></div>
+    </div>
+
+    <div class="field" id="swGwSourceField" hidden>
+      <label>公司额度来源</label>
+      <div class="seg" id="swGwSourceSeg" style="width:fit-content;flex-wrap:wrap"></div>
     </div>
 
     <div class="field" id="swEffortField">
@@ -4783,8 +4793,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const qTips = [];
     let quotaHtml = '';
     if (s.llmgw_app) {
-      // Sessions routed through LLMGateway use dedicated app quota — never mix with personal engine quota bars
-      quotaHtml = `<span class="hdr-sep">·</span><span class="hdr-llmgw-pill" title="当前对话走 LLMGateway 应用额度（${esc(s.llmgw_app)}），与个人额度完全隔离">LLMGateway · ${esc(s.llmgw_app)}</span>`;
+      const isTtadk = s.llmgw_app === 'ttadk';
+      const gwLabel = isTtadk ? 'TTADK · 公司配额' : `LLMGateway · ${s.llmgw_app}`;
+      const gwTip = isTtadk
+        ? '当前对话走 TTADK 公司个人配额（SSO），与个人 AGY 额度完全隔离'
+        : `当前对话走 LLMGateway 项目应用额度（${s.llmgw_app}），与个人额度完全隔离`;
+      quotaHtml = `<span class="hdr-sep">·</span><span class="hdr-llmgw-pill" title="${esc(gwTip)}">${esc(gwLabel)}</span>`;
     } else if (s.engine === 'agy') {
       if (state.quota?.g5) {
         const g5 = state.quota.g5;
@@ -8069,6 +8083,41 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     return models[0]?.id || '';
   }
 
+  function getLlmgwSources() {
+    const list = state.meta?.llmgw_sources;
+    if (Array.isArray(list) && list.length) return list;
+    const legacy = state.meta?.llmgw_app;
+    return legacy ? [{ id: legacy, label: legacy, desc: 'LLMGateway 项目 SK' }] : [];
+  }
+
+  function formatLlmgwModelSpec(modelId, gwSource) {
+    const raw = String(modelId || '').trim();
+    if (!raw.toLowerCase().startsWith('llmgw:')) return raw;
+    const rest = raw.slice(6).trim();
+    const base = rest.includes(':') ? rest.split(':').slice(1).join(':').trim() : rest;
+    const src = String(gwSource || '').trim() || (getLlmgwSources()[0]?.id || '');
+    return src ? `llmgw:${src}:${base || 'neon'}` : raw;
+  }
+
+  function renderGwSourceSeg(fieldEl, segEl, selectedId, activeOrigId) {
+    if (!fieldEl || !segEl) return '';
+    const sources = getLlmgwSources();
+    if (!sources.length) {
+      fieldEl.hidden = true;
+      return '';
+    }
+    let cur = selectedId;
+    if (!sources.some(s => s.id === cur)) cur = sources[0].id;
+    fieldEl.hidden = false;
+    segEl.innerHTML = sources.map(s => {
+      const tag = (activeOrigId && s.id === activeOrigId) ? ' (当前)' : '';
+      const text = s.id === 'ttadk' ? `TTADK · 个人配额${tag}` : `${s.label} · 项目 SK${tag}`;
+      const tip = s.expires_at ? `${s.desc || ''} (有效期至 ${s.expires_at.slice(0, 10)})` : (s.desc || '');
+      return `<button type="button" data-gw="${esc(s.id)}" class="${s.id === cur ? 'on' : ''}" title="${esc(tip)}" style="height:28px;padding:0 11px;font-size:12px">${esc(text)}</button>`;
+    }).join('');
+    return cur;
+  }
+
   function renderSwitchModels() {
     const models = (state.meta?.models?.[swState.engine]) || [];
     const grid = $('#swModelGrid');
@@ -8086,12 +8135,18 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         <span class="m-card-desc">${esc(m.desc || '')}</span>
       </button>`;
     }).join('');
+    const targetIsGw = swState.engine === 'agy' && (swState.model || '').startsWith('llmgw:');
+    if (targetIsGw) {
+      swState.gwSource = renderGwSourceSeg($('#swGwSourceField'), $('#swGwSourceSeg'), swState.gwSource, isSameEng ? swState.origLlmgwApp : '');
+    } else if ($('#swGwSourceField')) {
+      $('#swGwSourceField').hidden = true;
+    }
     const efField = $('#swEffortField');
     if (efField) efField.style.display = '';
     const isCross = swState.engine !== swState.origEngine;
-    const targetIsGw = (swState.model || '').startsWith('llmgw:');
-    const origIsGw = Boolean(swState.origLlmgwApp);
-    const isQuotaSwitch = !isCross && swState.engine === 'agy' && (targetIsGw !== origIsGw);
+    const targetLlmgwApp = targetIsGw ? (swState.gwSource || '') : '';
+    const origLlmgwApp = swState.origLlmgwApp || '';
+    const isQuotaSwitch = !isCross && swState.engine === 'agy' && (targetLlmgwApp !== origLlmgwApp);
     const hintEl = $('#swHintBox');
     const okBtn = $('#confirmSwitchBtn');
     if (hintEl) {
@@ -8133,6 +8188,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       origLlmgwApp: s.llmgw_app || '',
       engine: eng,
       model: curModelId,
+      gwSource: s.llmgw_app || localStorage.getItem('agyhub.gwSource') || (getLlmgwSources()[0]?.id || ''),
       effort: curEffort,
     };
     const titleEl = $('#switchModalTitle');
@@ -8171,6 +8227,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     swState.model = card.dataset.mid;
     renderSwitchModels();
   });
+  $('#swGwSourceSeg')?.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-gw]');
+    if (!btn) return;
+    swState.gwSource = btn.dataset.gw;
+    localStorage.setItem('agyhub.gwSource', swState.gwSource);
+    renderSwitchModels();
+  });
   $('#swEffortSeg')?.addEventListener('click', e => {
     const btn = e.target.closest('button[data-ef]');
     if (!btn) return;
@@ -8184,12 +8247,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     btn.disabled = true;
     btn.textContent = isCross ? '交接启动中…' : '切换中…';
     try {
+      const submitModel = (swState.engine === 'agy') ? formatLlmgwModelSpec(swState.model, swState.gwSource) : swState.model;
       const res = await api(`api/sessions/${encodeURIComponent(swState.convId)}/switch-agent`, {
         method: 'POST',
         timeoutMs: 25000,
         body: JSON.stringify({
           engine: swState.engine,
-          model: swState.model,
+          model: submitModel,
           effort: swState.effort,
         }),
       });
@@ -8204,7 +8268,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         }
         renderSessions();
         updateHeader();
-        toast(res.llmgw_app ? `已切换至 LLMGateway (${res.llmgw_app}) 并恢复原对话` : '已切回 AGY 个人额度并恢复原对话');
+        const gwDesc = res.llmgw_app === 'ttadk' ? 'TTADK 公司配额' : `LLMGateway (${res.llmgw_app})`;
+        toast(res.llmgw_app ? `已切换至 ${gwDesc} 并恢复原对话` : '已切回 AGY 个人额度并恢复原对话');
         setTimeout(() => { loadMessages(false); loadSessions(); }, 1200);
       } else {
         let newId = res?.new_conv_id || res?.session?.conv_id || '';
@@ -10868,6 +10933,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   document.addEventListener('touchcancel', endDrawerDrag, { passive: true });
 
   // --- New Session Modal ---
+  state.newGwSource = localStorage.getItem('agyhub.gwSource') || '';
   function renderModelCards() {
     const models = (state.meta?.models?.[state.newEngine]) || [];
     if (!models.some(m => m.id === state.newModel) && models.length) state.newModel = models[0].id;
@@ -10876,11 +10942,23 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         <span class="m-card-name">${esc(m.label)}</span>
         <span class="m-card-desc">${esc(m.desc)}</span>
       </button>`).join('');
+    if (state.newEngine === 'agy' && (state.newModel || '').startsWith('llmgw:')) {
+      state.newGwSource = renderGwSourceSeg($('#newGwSourceField'), $('#newGwSourceSeg'), state.newGwSource, '');
+    } else if ($('#newGwSourceField')) {
+      $('#newGwSourceField').hidden = true;
+    }
   }
   $('#newModelGrid').addEventListener('click', e => {
     const c = e.target.closest('.m-card');
     if (!c) return;
     state.newModel = c.dataset.mid;
+    renderModelCards();
+  });
+  $('#newGwSourceSeg')?.addEventListener('click', e => {
+    const btn = e.target.closest('button[data-gw]');
+    if (!btn) return;
+    state.newGwSource = btn.dataset.gw;
+    localStorage.setItem('agyhub.gwSource', state.newGwSource);
     renderModelCards();
   });
   $$('#newEngineSeg button').forEach(b => {
@@ -10981,10 +11059,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (!TOUCH.matches) setTimeout(() => $('#msgInput')?.focus(), 20);
 
     // Launch asynchronously in the background; smoothly promote tempId -> realId without interrupting typing
+    const submitModel = (engine === 'agy') ? formatLlmgwModelSpec(model, state.newGwSource) : model;
     api('api/sessions/new', {
       method: 'POST',
       timeoutMs: 45000,
-      body: JSON.stringify({ engine, model, effort, title, cwd, prompt, node: state.newNode,
+      body: JSON.stringify({ engine, model: submitModel, effort, title, cwd, prompt, node: state.newNode,
         ...(engine === 'claude' ? { permission_mode: state.newPerm } : {}) }),
     }).then(async res => {
       let realId = res?.session?.conv_id || '';

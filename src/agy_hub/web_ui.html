@@ -3743,8 +3743,23 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const codes = [];
       const maths = [];
       let raw = String(txt ?? '');
-      // 2a. Extract inline code before math & HTML escaping
+      // 2a. Extract inline code before math & HTML escaping.
+      // LLMs often wrap inline LaTeX in backticks like `$t_G$` or `$F_{\mathrm{Agg}}$`;
+      // unwrap whole-span `$...$` / `$$...$$` into inline math unless purely numeric/currency.
       raw = raw.replace(/`([^`\n]+)`/g, (_, c) => {
+        const trimmed = c.trim();
+        let tex = null;
+        const mDouble = trimmed.match(/^\$\$([^$\n]+?)\$\$$/);
+        const mSingle = !mDouble && trimmed.match(/^\$(?!\s)((?:\\\$|[^$\n])+?)(?<!\s)(?<!\\)\$$/);
+        if (mDouble && mDouble[1].trim()) {
+          tex = mDouble[1];
+        } else if (mSingle && mSingle[1].trim() && !/^\d[\d,.\s]*$/.test(mSingle[1].trim())) {
+          tex = mSingle[1];
+        }
+        if (tex !== null) {
+          maths.push(`<span class="math-inline" data-tex="${esc(tex.trim())}">${renderTex(tex, false)}</span>`);
+          return `\x00MT${maths.length - 1}\x00`;
+        }
         codes.push(`<code>${esc(c)}</code>`);
         return `\x00IC${codes.length - 1}\x00`;
       });

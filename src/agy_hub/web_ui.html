@@ -2413,6 +2413,26 @@ mark.comment-hl:hover {
   text-decoration: none;
 }
 a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
+.td-res-main {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: center; gap: 6px;
+}
+.td-res-main .td-res-name {
+  flex: 0 1 auto;
+}
+.td-res-links {
+  display: inline-flex; align-items: center; gap: 6px;
+  flex-shrink: 0;
+}
+.td-res-link {
+  color: var(--acc);
+  font-size: 11.5px; font-weight: 550;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.td-res-link:hover { opacity: 0.78; }
 .td-res-acts {
   display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
 }
@@ -9693,17 +9713,32 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
               const isUrl = /^https?:\/\//i.test(target);
               const boxUrl = !isUrl ? buildBoxFileUrl(target) : '';
               const openHref = isUrl ? target : boxUrl;
+              const rawLinks = Array.isArray(r.links) ? r.links.filter(lk => lk && lk.url) : [];
               const badge = hideBadge ? '' : String(r.tag || '').trim();
               const badgeHtml = badge ? `<span class="td-res-subtag ${esc(meta.cls)}">${esc(badge)}</span>` : '';
+              const nameTitle = target || String(r.title || '');
               const nameHtml = openHref
-                ? `<a class="td-res-name" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer" title="${esc(target)}">${esc(r.title)}</a>`
-                : `<span class="td-res-name" title="${esc(target)}">${esc(r.title)}</span>`;
+                ? `<a class="td-res-name" href="${esc(openHref)}" target="_blank" rel="noopener noreferrer" title="${esc(nameTitle)}">${esc(r.title)}</a>`
+                : `<span class="td-res-name" title="${esc(nameTitle)}">${esc(r.title)}</span>`;
+              let mainHtml = nameHtml;
+              if (rawLinks.length) {
+                const linksInner = rawLinks.map(lk => {
+                  const lkUrl = String(lk.url || '').trim();
+                  const lkIsUrl = /^https?:\/\//i.test(lkUrl);
+                  const lkHref = lkIsUrl ? lkUrl : buildBoxFileUrl(lkUrl);
+                  const lkLabel = String(lk.label || '链接').trim() || '链接';
+                  return lkHref
+                    ? `<a class="td-res-link" href="${esc(lkHref)}" target="_blank" rel="noopener noreferrer" title="${esc(lkUrl)}">${esc(lkLabel)}</a>`
+                    : `<span class="td-res-link" title="${esc(lkUrl)}">${esc(lkLabel)}</span>`;
+                }).join('');
+                mainHtml = `<span class="td-res-main">${nameHtml}<span class="td-res-links">${linksInner}</span></span>`;
+              }
               const editBtn = `<button class="td-res-btn" type="button" data-edit-res-id="${esc(r.id || '')}" data-edit-res-target="${esc(target)}" data-edit-res-title="${esc(r.title || '')}" title="编辑名称">✎</button>`;
               const noteHtml = r.description ? `<div class="td-res-note">${esc(r.description)}</div>` : '';
               return `<div class="td-res-row">
                 <div class="td-res-row-top">
                   ${badgeHtml}
-                  ${nameHtml}
+                  ${mainHtml}
                   <span class="td-res-acts">${editBtn}</span>
                 </div>
                 ${noteHtml}
@@ -9991,7 +10026,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       cancelBtn.textContent = '✕';
 
       const origActs = actsEl.innerHTML;
+      const linksEl = rowTop.querySelector('.td-res-links');
       nameEl.style.display = 'none';
+      if (linksEl) linksEl.style.display = 'none';
       nameEl.after(inp);
       actsEl.innerHTML = '';
       actsEl.append(saveBtn, cancelBtn);
@@ -10002,6 +10039,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         finished = true;
         inp.remove();
         nameEl.style.display = '';
+        if (linksEl) linksEl.style.display = '';
         actsEl.innerHTML = origActs;
       };
       const commit = async () => {
@@ -10023,6 +10061,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           inp.remove();
           nameEl.textContent = nextTitle;
           nameEl.style.display = '';
+          if (linksEl) linksEl.style.display = '';
           actsEl.innerHTML = origActs;
           const newEdit = actsEl.querySelector('[data-edit-res-id]');
           if (newEdit) newEdit.dataset.editResTitle = nextTitle;

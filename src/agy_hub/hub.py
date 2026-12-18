@@ -855,6 +855,18 @@ def _hub_resource_file(conv_id: str) -> Optional[pathlib.Path]:
     return HUB_RESOURCES_DIR / f"{safe}.json"
 
 
+def _res_identity_key(rec: Dict[str, Any]) -> str:
+    tgt = str(rec.get("target") or "").strip()
+    if tgt:
+        return f"t:{tgt}"
+    links = rec.get("links")
+    if isinstance(links, list) and links:
+        urls = [str(lk.get("url") or "").strip() for lk in links if isinstance(lk, dict) and str(lk.get("url") or "").strip()]
+        if urls:
+            return "l:" + "|".join(urls)
+    return ""
+
+
 def _normalize_resources(raw_items: Any) -> List[Dict[str, Any]]:
     if not isinstance(raw_items, list):
         return []
@@ -864,10 +876,23 @@ def _normalize_resources(raw_items: Any) -> List[Dict[str, Any]]:
             continue
         title = str(item.get("title") or item.get("name") or "").strip()
         target = str(item.get("target") or item.get("url") or item.get("path") or "").strip()
-        if not title and not target:
+        raw_links = item.get("links")
+        links: List[Dict[str, str]] = []
+        if isinstance(raw_links, list):
+            for lk in raw_links:
+                if not isinstance(lk, dict):
+                    continue
+                l_url = str(lk.get("url") or lk.get("target") or lk.get("href") or lk.get("path") or "").strip()
+                if not l_url:
+                    continue
+                l_label = str(lk.get("label") or lk.get("name") or lk.get("title") or "").strip()[:24]
+                if not l_label:
+                    l_label = "链接"
+                links.append({"label": l_label, "url": l_url})
+        if not title and not target and not links:
             continue
         if not title:
-            title = target
+            title = target or links[0]["label"]
         group = _norm_resource_group(item.get("group"))
         tag = str(item.get("tag") or item.get("type") or "").strip()[:20]
         rec: Dict[str, Any] = {
@@ -876,6 +901,8 @@ def _normalize_resources(raw_items: Any) -> List[Dict[str, Any]]:
             "title": title,
             "target": target,
         }
+        if links:
+            rec["links"] = links
         if tag:
             rec["tag"] = tag
         desc = str(item.get("description") or item.get("note") or "").strip()
@@ -914,16 +941,16 @@ def save_hub_resources(
     norm = _normalize_resources(items)
     if preserve_user_renamed:
         existing, _ = load_hub_resources(conv_id)
-        renamed_by_target = {
-            r["target"]: r["title"]
+        renamed_by_key = {
+            _res_identity_key(r): r["title"]
             for r in existing
-            if r.get("user_renamed") and r.get("target")
+            if r.get("user_renamed") and _res_identity_key(r)
         }
-        if renamed_by_target:
+        if renamed_by_key:
             for rec in norm:
-                tgt = rec.get("target") or ""
-                if tgt in renamed_by_target and not rec.get("user_renamed"):
-                    rec["title"] = renamed_by_target[tgt]
+                key = _res_identity_key(rec)
+                if key and key in renamed_by_key and not rec.get("user_renamed"):
+                    rec["title"] = renamed_by_key[key]
                     rec["user_renamed"] = True
     now = time.time()
     fp.parent.mkdir(parents=True, exist_ok=True)
@@ -981,6 +1008,7 @@ def cmd_resources(argv: List[str]) -> None:
     p.add_argument("--group", default="", help="2nd-level section name: 线上资源|WebApp|文档|代码与数据 (or custom group name)")
     p.add_argument("--tag", "--type", dest="tag", default="", help="Optional short badge label (e.g. Dorado, Merlin, Cron, MD, 飞书, Repo)")
     p.add_argument("--note", default="", help="Optional short description")
+    p.add_argument("--link", action="append", default=[], help="Repeatable multi-link entry for 'add': 'LABEL=URL' (e.g. --link 'ROW=https://...' --link 'EU=https://...')")
     p.add_argument("--json", dest="json_payload", default="", help="JSON array for 'set', or JSON output for 'list'")
     p.add_argument("--stdin", action="store_true", help="Read JSON array from stdin for 'set'")
     args = p.parse_args(argv)
@@ -1003,7 +1031,13 @@ def cmd_resources(argv: List[str]) -> None:
             grp = r.get("group", "其他")
             tag = f"/{r['tag']}" if r.get("tag") else ""
             renamed_flag = " [用户改名]" if r.get("user_renamed") else ""
-            print(f"{r['id']}. [{grp}{tag}] {r['title']}{renamed_flag} -> {r['target']}{note}")
+            dest_parts: List[str] = []
+            if r.get("target"):
+                dest_parts.append(str(r["target"]))
+            if r.get("links"):
+                dest_parts.append(" ".join(f"[{lk['label']}]({lk['url']})" for lk in r["links"]))
+            dest = " | ".join(dest_parts)
+            print(f"{r['id']}. [{grp}{tag}] {r['title']}{renamed_flag} -> {dest}{note}")
         return
 
     if args.action == "clear":
@@ -1030,15 +1064,43 @@ def cmd_resources(argv: List[str]) -> None:
         return
 
     if args.action == "add":
-        if len(args.items) < 2:
-            print('Usage: agy-hub resource add "<title>" "<url_or_path>" --group "<分组>" [--tag "<标签>"] [--note "..."]', file=sys.stderr)
-            sys.exit(1)
-        title, target = args.items[0].strip(), args.items[1].strip()
+        parsed_links: List[Dict[str, str]] = []
+        for raw_lk in (args.link or []):
+            if "=" not in raw_lk:
+                print(f"Error: --link must be 'LABEL=URL', got: {raw_lk}", file=sys.stderr)
+                sys.exit(1)
+            l_lbl, l_url = raw_lk.split("=", 1)
+            l_lbl, l_url = l_lbl.strip(), l_url.strip()
+            if not l_url:
+                continue
+            parsed_links.append({"label": l_lbl or "链接", "url": l_url})
+        if parsed_links:
+            if len(args.items) < 1:
+                print('Usage: agy-hub resource add "<title>" [url] --link "ROW=https://..." --link "EU=https://..." --group "<分组>" [--tag "<标签>"]', file=sys.stderr)
+                sys.exit(1)
+            title = args.items[0].strip()
+            target = args.items[1].strip() if len(args.items) >= 2 else ""
+        else:
+            if len(args.items) < 2:
+                print('Usage: agy-hub resource add "<title>" "<url_or_path>" --group "<分组>" [--tag "<标签>"] [--note "..."]', file=sys.stderr)
+                sys.exit(1)
+            title, target = args.items[0].strip(), args.items[1].strip()
         res, _ = load_hub_resources(conv_id)
+        new_rec: Dict[str, Any] = {"group": _norm_resource_group(args.group), "title": title, "target": target}
+        if parsed_links:
+            new_rec["links"] = parsed_links
+        if args.tag.strip():
+            new_rec["tag"] = args.tag.strip()
+        if args.note.strip():
+            new_rec["description"] = args.note.strip()
+        new_key = _res_identity_key(new_rec)
         updated = False
         for r in res:
-            if r["target"] == target:
+            same = (target and r.get("target") == target) or (new_key and _res_identity_key(r) == new_key)
+            if same:
                 r["title"] = title
+                if parsed_links:
+                    r["links"] = parsed_links
                 if args.group.strip():
                     r["group"] = _norm_resource_group(args.group)
                 if args.tag.strip():
@@ -1048,12 +1110,7 @@ def cmd_resources(argv: List[str]) -> None:
                 updated = True
                 break
         if not updated:
-            rec: Dict[str, Any] = {"group": _norm_resource_group(args.group), "title": title, "target": target}
-            if args.tag.strip():
-                rec["tag"] = args.tag.strip()
-            if args.note.strip():
-                rec["description"] = args.note.strip()
-            res.append(rec)
+            res.append(new_rec)
         saved, _ = save_hub_resources(conv_id, res)
         print(f"{'Updated' if updated else 'Added'} resource ({len(saved)} total): {title}")
         return
@@ -1064,7 +1121,14 @@ def cmd_resources(argv: List[str]) -> None:
             sys.exit(1)
         needle = args.items[0].strip().lstrip("#")
         res, _ = load_hub_resources(conv_id)
-        kept = [r for r in res if str(r.get("id")) != needle and r.get("target") != needle]
+        def _matches_needle(r: Dict[str, Any]) -> bool:
+            if str(r.get("id")) == needle or r.get("target") == needle:
+                return True
+            for lk in (r.get("links") or []):
+                if isinstance(lk, dict) and lk.get("url") == needle:
+                    return True
+            return False
+        kept = [r for r in res if not _matches_needle(r)]
         if len(kept) == len(res):
             print(f"Error: resource '{needle}' not found", file=sys.stderr)
             sys.exit(1)

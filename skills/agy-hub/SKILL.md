@@ -159,7 +159,8 @@ agy-hub milestone clear
      4. `tag: "Dir"`（本机核心实验/数据目录）
 - **字段书写规范**：
   - `title`：简洁一眼能懂的名称，不塞完整 URL 或长路径；线上资源写明真实配置/服务/因子/规则名及关键 ID。**飞书文档（含 Wiki / 表格 / Base）的 `title` 统一直接使用飞书文档本身的原标题，不要重新起名或自行改写；原标题超长时保留前缀并在末尾加 `...` 截断即可**。
-  - `target`：完整 URL、本机绝对路径（`/root/...`）、TOS 路径或线上服务/规则标识；HTTP 链接与本机绝对路径点击资源名称即可直接新标签打开。
+  - `target`：完整 URL、本机绝对路径（`/root/...`）、TOS 路径或线上服务/规则标识；HTTP 链接与本机绝对路径点击资源名称即可直接新标签打开。若提供了 `links` 数组，`target` 可留空。
+  - `links`（可选）：单条资源挂多个独立跳转链接（例如同一线上服务的 ROW / EU 入口），格式为 `[{"label": "ROW", "url": "https://..."}, {"label": "EU", "url": "https://..."}]`；前端会在标题右侧将每个 `label` 渲染为蓝色带下划线的独立可点击链接（`target="_blank"`），无 `target` 时标题纯文本展示不误跳。
   - `tag`（可选）：2~8 字简短微标，用于区分同组内的具体平台或格式（如 `Merlin` / `TCC` / `Maxwell` / `Dorado` / `Cron` / `MD` / `飞书` / `数据集` / `TOS` / `Repo` / `Dir`）；同组无需区分时（如 `WebApp`）可省略。
   - `description` / `--note`（可选）：一句极简说明（用途、分支、调度时间或关键版本），不重复路径。
 
@@ -178,9 +179,10 @@ agy-hub milestone clear
   - 节点详情页：`https://dataleap-sg.tiktok-row.net/dorado/development/node/<node_token>?project=<project_id>`
 
 ```bash
-# 方式 1：批量整理写入（最推荐，由 Agent 统筹分级后一次性写入）
+# 方式 1：批量整理写入（最推荐，由 Agent 统筹分级后一次性写入；支持 links 挂多入口）
 agy-hub resource set --stdin <<'EOF'
 [
+  {"group": "线上资源", "tag": "线上服务", "title": "[Merlin] bric.feed.report_mm_emb推理服务", "links": [{"label": "ROW", "url": "https://ml.tiktok-row.net/..."}, {"label": "EU", "url": "https://ml.tiktok-eu.net/..."}]},
   {"group": "线上资源", "tag": "Merlin",  "title": "Qwen3.5-2B v6.3 (bric.feed.qwen35_2b)", "target": "https://ml.tiktok-row.net/deployment/serviceList/service/detail/bric.feed.qwen35_2b/deploy", "description": "my2 B40 x4, DEFAULT_LORA=zp_v6_3"},
   {"group": "线上资源", "tag": "TCC",     "title": "solicitation_qwen35_2b_sft_post_render", "target": "https://cloud.tiktok-row.net/tcc/namespace/bric.algo.gce?by_key=false&condition=name&configId=&dir_path=all_dir&env=prod&filter_empty_dir=false&filter_no_tag=false&keyword=solicitation_qwen35_2b_sft_post_render&order=&pn=1&region=all_region&release_operator=&release_status=&rn=10&scope=all&source=&tab=&x-global-detail-tab=i18n&x-resource-account=public&x-bc-region-id=bytedance", "description": "2B GCE 计算图, SG-Central"},
   {"group": "线上资源", "tag": "Maxwell", "title": "2B Factor: solicitation_qwen35_2b_post_render_sft (24577)", "target": "https://bric-sg.tiktok-row.net/maxwell/ns/1311/risk-defence/factors?is_mine=all&keyword=solicitation_qwen35_2b_post_render_sft&pn=1&rn=10&total=1", "description": "Scene 1311, ROW 50% 分流"},
@@ -195,8 +197,9 @@ agy-hub resource set --stdin <<'EOF'
 ]
 EOF
 
-# 方式 2：增量添加 / 更新（同 target 幂等更新；自动识别当前对话 ID，也可用 --conv <id>）
+# 方式 2：增量添加 / 更新（同 target 或同 links 幂等更新；自动识别当前对话 ID，也可用 --conv <id>）
 agy-hub resource add "每日导出任务" "https://dataleap-sg.tiktok-row.net/..." --group "线上资源" --tag "Dorado" --note "09:10 触发"
+agy-hub resource add "[TCE] post_render渲染服务" --link "ROW=https://..." --link "EU=https://..." --group "线上资源" --tag "线上服务"
 agy-hub resource add "评测报告" "/root/workspace/reports/eval.md" --group "文档" --tag "MD"
 
 # 查看 / 删除 / 清空

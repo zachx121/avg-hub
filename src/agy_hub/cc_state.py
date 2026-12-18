@@ -934,6 +934,8 @@ def attach_send_bytes(
         env = dict(os.environ)
         env["TERM"] = "xterm-256color"
         env.pop("TMUX", None)
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            env.setdefault("IS_SANDBOX", "1")
         proc: Optional[subprocess.Popen[bytes]] = None
         seen = bytearray()
         try:

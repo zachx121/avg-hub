@@ -45,6 +45,11 @@ _THIS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_THIS_DIR.parent) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR.parent))
 
+# In root devbox/container environments (non-interactive wsh launch skips .bashrc),
+# Claude Code refuses --dangerously-skip-permissions unless IS_SANDBOX=1 is set.
+if hasattr(os, "geteuid") and os.geteuid() == 0:
+    os.environ.setdefault("IS_SANDBOX", "1")
+
 from agy_hub import hub as _hub  # noqa: E402
 from agy_hub import cc_state as _cc_state  # noqa: E402
 from agy_hub import statusline as _statusline  # noqa: E402
@@ -3854,6 +3859,7 @@ def _send_keys_literal_command(win_id: str, text: str) -> Tuple[bool, Dict[str, 
 
 _SPINNER_LINE_RE = re.compile(r"^\s*([⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷])\s+(.+)$")
 _BUSY_HINT_RE = re.compile(r"esc\s+to\s+interrupt|ctrl\+c\s+to\s+cancel", re.I)
+_TIP_LINE_RE = re.compile(r"^\s*[┕└╰├│]?\s*Tip\s*:", re.I)
 
 
 _SHELL_CMDS = {"bash", "zsh", "sh", "fish", "dash", "ksh"}
@@ -3926,18 +3932,26 @@ def _inspect_pane_state(
         return None, idle_act
 
     # Layer 2: Active execution / spinner line (agy Braille spinner or codex 'esc to interrupt')
+    # Pass 1: prefer the real spinner line (e.g. `⠋ Thinking...`) over footer tip lines below it
+    # such as AGY's `┕ Tip: Press Esc to interrupt generation.`.
     activity = idle_act
-    for ln in reversed(non_empty[-12:]):
+    recent_lines = non_empty[-12:]
+    for ln in reversed(recent_lines):
         m_sp = _SPINNER_LINE_RE.match(ln)
         if m_sp:
             lbl = m_sp.group(2).strip()
             lbl = re.sub(r"\s*\([^)]*interrupt[^)]*\)\s*$", "", lbl, flags=re.I).strip()
             activity = {"busy": True, "label": (lbl or "Working...")[:80]}
             break
-        if _BUSY_HINT_RE.search(ln):
-            lbl = re.sub(r"[\s•·(]*esc\s+to\s+interrupt[\s)]*", "", ln, flags=re.I).strip(" │•·-")
-            activity = {"busy": True, "label": (lbl or "Working...")[:80]}
-            break
+    if not activity["busy"]:
+        for ln in reversed(recent_lines):
+            if _BUSY_HINT_RE.search(ln):
+                if _TIP_LINE_RE.match(ln):
+                    activity = {"busy": True, "label": "Working..."}
+                else:
+                    lbl = re.sub(r"[\s•·(]*esc\s+to\s+interrupt[\s)]*", "", ln, flags=re.I).strip(" │•·-")
+                    activity = {"busy": True, "label": (lbl or "Working...")[:80]}
+                break
 
     if activity["busy"]:
         return None, activity

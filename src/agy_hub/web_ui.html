@@ -346,7 +346,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .proj-sub-chev { display: inline-block; transition: transform .15s; font-size: 9.5px; color: var(--ink3); }
 .proj-sub-hdr.open .proj-sub-chev { transform: rotate(90deg); }
 .proj-sub-acts { display: none; align-items: center; gap: 2px; }
-.proj-sub-hdr:hover .proj-sub-acts { display: inline-flex; }
+@media (hover: hover) {
+  .proj-sub-hdr:hover .proj-sub-acts { display: inline-flex; }
+}
 .proj-sub-act {
   width: 20px; height: 20px; border-radius: 5px;
   display: inline-flex; align-items: center; justify-content: center;

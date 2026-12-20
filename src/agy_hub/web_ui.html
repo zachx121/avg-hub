@@ -1233,6 +1233,72 @@ mark.comment-hl:hover {
   box-shadow: var(--shadow);
   font-size: 13px; color: var(--ink2);
 }
+@keyframes launchFadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes launchPulseRing {
+  0% { transform: scale(.86); opacity: .7; }
+  70% { transform: scale(1.45); opacity: 0; }
+  100% { transform: scale(1.45); opacity: 0; }
+}
+.new-launch-stage {
+  margin: 56px auto 24px;
+  max-width: 380px;
+  padding: 24px 22px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  text-align: center;
+  animation: launchFadeIn .22s cubic-bezier(.22, 1, .36, 1) both;
+}
+.new-launch-orb {
+  position: relative;
+  width: 28px; height: 28px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.new-launch-orb::before {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  animation: launchPulseRing 1.5s cubic-bezier(.22, 1, .36, 1) infinite;
+}
+.new-launch-orb::after {
+  content: "";
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.new-launch-title {
+  font-size: 14px; font-weight: 600; color: var(--ink);
+}
+.new-launch-sub {
+  font-size: 12.5px; color: var(--ink3); line-height: 1.5;
+}
+.new-launch-reply {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 6px 2px 4px;
+  animation: launchFadeIn .22s cubic-bezier(.22, 1, .36, 1) both;
+}
+.new-launch-reply-hdr {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 12.5px; color: var(--ink3); font-weight: 500;
+}
+.new-launch-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.new-launch-lines {
+  display: flex; flex-direction: column; gap: 7px;
+  max-width: 440px; padding-left: 15px;
+}
+.new-launch-lines .skel-bar { height: 11px; }
+@media (prefers-reduced-motion: reduce) {
+  .new-launch-stage, .new-launch-reply, .new-launch-orb::before, .new-launch-dot { animation: none; }
+}
 
 .chat-scroll {
   flex: 1 1 auto; overflow-y: auto;
@@ -3495,7 +3561,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     chatSkelTimer: null,
     chatShowingSkel: false,
     xtermLoadPromise: null,
-    launchingSessions: [], // [{tempId, engine, title, updated_at}]
+    launchingSessions: [], // [{tempId, engine, title, prompt, modelLabel, updated_at}]
+    freshLaunchInfo: {}, // convId -> {ts, engine, hasPrompt, modelLabel}
     stepsHideTimer: null,
     newEngine: 'agy',
     newModel: 'neon',
@@ -4679,6 +4746,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             state.pendingSends[bound.conv_id] = (state.pendingSends[bound.conv_id] || []).concat(state.pendingSends[state.selectedId]);
             delete state.pendingSends[state.selectedId];
           }
+          if (state.freshLaunchInfo[state.selectedId]) {
+            state.freshLaunchInfo[bound.conv_id] = state.freshLaunchInfo[state.selectedId];
+            delete state.freshLaunchInfo[state.selectedId];
+          }
           if (state.draftComments[state.selectedId]) {
             state.draftComments[bound.conv_id] = (state.draftComments[bound.conv_id] || []).concat(state.draftComments[state.selectedId]);
             delete state.draftComments[state.selectedId];
@@ -4718,6 +4789,60 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     return null;
   }
 
+  function engineDisplayName(eng) {
+    if (eng === 'codex') return 'Codex';
+    if (eng === 'claude') return 'Claude';
+    return 'AGY';
+  }
+
+  function renderLaunchStageHtml(engine, modelLabel) {
+    const engName = engineDisplayName(engine);
+    const sub = modelLabel ? `${engName} · ${modelLabel} 正在初始化，已可直接输入消息` : `${engName} 会话正在后台初始化，已可直接输入消息`;
+    return `<div class="new-launch-stage new-prep-hint">
+      <div class="new-launch-orb" aria-hidden="true"></div>
+      <div class="new-launch-title">正在启动 ${esc(engName)} 对话…</div>
+      <div class="new-launch-sub">${esc(sub)}</div>
+    </div>`;
+  }
+
+  function renderLaunchReplyPlaceholderHtml(engine, modelLabel) {
+    const engName = engineDisplayName(engine);
+    const lbl = modelLabel ? `正在启动 ${engName}（${modelLabel}）并准备回复…` : `正在启动 ${engName} 并准备回复…`;
+    return `<div class="msg assistant new-launch-reply" aria-live="polite">
+      <div class="new-launch-reply-hdr"><span class="new-launch-dot"></span><span>${esc(lbl)}</span></div>
+      <div class="new-launch-lines" aria-hidden="true">
+        <div class="skel-bar" style="width:76%"></div>
+        <div class="skel-bar" style="width:52%"></div>
+      </div>
+    </div>`;
+  }
+
+  function renderLaunchingChat(prep, withAnim = false) {
+    const ci = $('#chatInner');
+    if (!ci || !prep) return;
+    ci.classList.remove('switching');
+    const pendingList = state.pendingSends[prep.tempId] || [];
+    if (pendingList.length) {
+      const bubblesHtml = pendingList.map(p => {
+        const tStr = fmtMsgTime(new Date(p.ts).toISOString());
+        const statusTxt = p.fromLaunch
+          ? `正在启动 ${engineDisplayName(prep.engine)} 并投递…`
+          : '已发送，等待就绪后投递';
+        return `<div class="msg user sent-wait" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag sent"><i></i>${esc(statusTxt)}</span><span>· ${esc(tStr)}</span></div></div>`;
+      }).join('');
+      ci.innerHTML = bubblesHtml + renderLaunchReplyPlaceholderHtml(prep.engine, prep.modelLabel);
+    } else {
+      ci.innerHTML = renderLaunchStageHtml(prep.engine, prep.modelLabel);
+    }
+    if (withAnim) {
+      ci.classList.remove('entering');
+      void ci.offsetWidth;
+      ci.classList.add('entering');
+      setTimeout(() => ci.classList.remove('entering'), 240);
+    }
+    scrollChatToBottom();
+  }
+
   function updateHeader() {
     const s = currentSession();
     if (!s) {
@@ -4743,6 +4868,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       return;
     }
     if (s._preparing) {
+      const prep = state.launchingSessions.find(p => p.tempId === s.conv_id);
+      const engName = engineDisplayName(s.engine);
+      const pendingList = state.pendingSends[s.conv_id] || [];
+      const hasPrompt = Boolean((prep && prep.prompt) || pendingList.length);
       $('#emptyStage').style.display = 'none';
       $('#termPane').classList.add('hidden');
       $('#chatPane').classList.remove('hidden');
@@ -4754,14 +4883,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       $('#hdrTitle').textContent = s.title;
       $('#hdrRenameBtn').style.display = 'none';
       $('#hdrDot').className = 'st-dot working';
-      $('#hdrSub').innerHTML = `<span class="id-chip">正在启动，可直接输入…</span>`;
-      const pendingList = state.pendingSends[s.conv_id] || [];
-      if (!pendingList.length && !$('#chatInner').querySelector('[data-qid]')) {
-        $('#chatInner').innerHTML = `<div class="new-prep-hint" style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">新对话正在后台就绪，你可以直接开始输入并发送消息。</div>`;
-      }
+      $('#hdrSub').innerHTML = `<span class="id-chip">正在启动 ${esc(engName)}…</span>`;
+      if (prep) renderLaunchingChat(prep, false);
       renderSteps([]);
-      renderWorkingPill({ busy: false, label: '' });
-      $('#compHint').textContent = '对话后台启动中 · 可直接输入并发送，就绪后自动投递';
+      renderWorkingPill(hasPrompt ? { busy: true, label: `正在启动 ${engName} 对话…` } : { busy: false, label: '' });
+      $('#compHint').textContent = hasPrompt
+        ? `正在启动 ${engName} 并投递首条消息…`
+        : `${engName} 后台启动中 · 可直接输入并发送，就绪后自动投递`;
       return;
     }
     $('#chatPane').classList.remove('preparing-stage');
@@ -5416,9 +5544,20 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
   function applyMessagesData(id, data, forceScroll = false, preserveAnchor = false, isFromCache = false) {
       state.hiddenAgentCount = Number(data.hidden_agent_count || 0);
+      const msgs = data.messages || [];
+      const hasAsstReply = msgs.some(m => m.role === 'assistant');
+      let freshLaunch = state.freshLaunchInfo[id] || null;
+      if (freshLaunch && (hasAsstReply || (Date.now() - freshLaunch.ts > 25000))) {
+        delete state.freshLaunchInfo[id];
+        freshLaunch = null;
+      }
       // Skip painting potentially stale Working pill when restoring from local cache
       if (!isFromCache) {
-        renderWorkingPill(data.activity || { busy: false, label: '' });
+        let act = data.activity || { busy: false, label: '' };
+        if (!act.busy && freshLaunch && freshLaunch.hasPrompt && !hasAsstReply) {
+          act = { busy: true, label: `正在启动 ${engineDisplayName(freshLaunch.engine)} 对话…` };
+        }
+        renderWorkingPill(act);
         if (data.session && data.session.conv_id === id) {
           const sIdx = state.sessions.findIndex(x => x.conv_id === id);
           if (sIdx >= 0) {
@@ -5435,7 +5574,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         state.currentCtx = newCtx;
         updateHeader();
       }
-      const msgs = data.messages || [];
       state.msgTotal = Number(data.total || msgs.length);
       state.renderedMsgCount = msgs.length;
       const serverQueued = Array.isArray(data.queued) ? data.queued : [];
@@ -5545,7 +5683,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const sqSig = serverQueued.map(x => `${x.id}:${x.error || ''}`).join(',');
       const lqSig = activeQueued.map(x => `${x.id}:${x.failed ? 1 : 0}:${x.error || ''}`).join(',');
       const revPart = data.rev || lastPart;
-      const sig = `${state.msgTotal}:${msgs.length}:${lqSig}:${sqSig}:${firstId}:${revPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}`;
+      const isPendingSess = /(?:^|:)pending-/.test(id || '');
+      const showLaunchReplyPh = Boolean(!hasAsstReply && ((freshLaunch && freshLaunch.hasPrompt) || activeQueued.some(p => p.fromLaunch && !p.failed)));
+      const sig = `${state.msgTotal}:${msgs.length}:${lqSig}:${sqSig}:${firstId}:${revPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}:${showLaunchReplyPh ? 1 : 0}:${(freshLaunch || isPendingSess) ? 1 : 0}`;
       if (sig === state.lastMsgSig && !forceScroll && !preserveAnchor) {
         renderPromptCard(data.pending_prompt || null);
         return;
@@ -5559,7 +5699,14 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const prevScrollTop = sc.scrollTop;
 
       if (!msgs.length && !activeQueued.length && !serverQueued.length) {
-        $('#chatInner').innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">暂无可展示的对话记录。你可以直接在下方发消息，或切到「终端」查看实时输出。</div>`;
+        const curS = currentSession();
+        if (isPendingSess || (freshLaunch && (Date.now() - freshLaunch.ts < 15000))) {
+          const eng = (freshLaunch && freshLaunch.engine) || (curS && curS.engine) || 'agy';
+          const ml = (freshLaunch && freshLaunch.modelLabel) || '';
+          $('#chatInner').innerHTML = renderLaunchStageHtml(eng, ml);
+        } else {
+          $('#chatInner').innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">暂无可展示的对话记录。你可以直接在下方发消息，或切到「终端」查看实时输出。</div>`;
+        }
         revealSwitchedChat();
         return;
       }
@@ -5580,7 +5727,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const isWaitingInQueue = Boolean(p.busyWhenSent);
         const statusTxt = isWaitingInQueue
           ? '排队中，等待当前步骤完成'
-          : (isCompact ? '正在压缩上下文…' : '已发送，等待处理');
+          : (p.fromLaunch
+            ? `正在启动 ${engineDisplayName(p.launchEngine)} 并投递…`
+            : (isCompact ? '正在压缩上下文…' : '已发送，等待处理'));
         const msgCls = isWaitingInQueue ? 'queued' : 'sent-wait';
         const tagCls = isWaitingInQueue ? '' : ' sent';
         return `<div class="msg user ${msgCls}" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag${tagCls}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
@@ -5596,7 +5745,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           : '';
         return `<div class="msg user ${hasErr ? 'send-err' : 'queued'}" data-sq-id="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag ${hasErr ? 'err' : ''}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span><span class="q-acts">${retryBtn}<button type="button" class="q-btn" data-q-edit="${esc(p.id)}" title="撤回并编辑重发">✎ 编辑</button><button type="button" class="q-btn danger" data-q-cancel="${esc(p.id)}" title="取消发送">✕ 取消</button></span></div></div>`;
       }).join('');
-      const queuedHtml = localQueuedHtml + serverQueuedHtml;
+      const launchReplyPhHtml = showLaunchReplyPh
+        ? renderLaunchReplyPlaceholderHtml(
+            (freshLaunch && freshLaunch.engine) || (currentSession()?.engine) || 'agy',
+            (freshLaunch && freshLaunch.modelLabel) || '',
+          )
+        : '';
+      const queuedHtml = localQueuedHtml + serverQueuedHtml + launchReplyPhHtml;
 
       const msgFpOf = m => {
         const raw = String(m.from_agent ? (m.from_agent.body || '') : (m.text || '')).replace(/\s+/g, ' ').trim();
@@ -11024,18 +11179,24 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
     const tempId = 'launching-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
     const modelObj = ((state.meta?.models?.[engine]) || []).find(m => m.id === model);
-    const placeholderTitle = title || (prompt ? prompt.slice(0, 24) : (modelObj?.label || (engine === 'codex' ? '新 Codex 对话' : (engine === 'claude' ? '新 Claude 对话' : '新 AGY 对话'))));
+    const modelLabel = modelObj?.label || '';
+    const placeholderTitle = title || (prompt ? prompt.slice(0, 24) : (modelLabel || (engine === 'codex' ? '新 Codex 对话' : (engine === 'claude' ? '新 Claude 对话' : '新 AGY 对话'))));
 
     // Immediately close modal, add preparing card under Working, and jump straight into live composer (0ms)
     closeNewModal();
     $('#newTitle').value = '';
     $('#newPrompt').value = '';
+    clearChatSkelTimer();
+    state.chatShowingSkel = false;
+    state.pendingSwitchAnim = false;
     let resolveReady;
     const readyPromise = new Promise(resolve => { resolveReady = resolve; });
     const launchRec = {
       tempId,
       engine,
       title: placeholderTitle,
+      prompt,
+      modelLabel,
       updated_at: Date.now() / 1000,
       readyPromise,
       error: '',
@@ -11045,17 +11206,29 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (state.selectedId) {
       saveDraftText(state.selectedId, $('#msgInput').value);
     }
+    if (prompt) {
+      state.pendingSends[tempId] = [{
+        id: 'launch-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        text: prompt,
+        ts: Date.now(),
+        busyWhenSent: false,
+        fromLaunch: true,
+        launchEngine: engine,
+      }];
+    }
     state.selectedId = tempId;
     state.mode = 'chat';
     state.messages = [];
     state.msgTotal = 0;
-    state.activity = { busy: false, label: '' };
+    state.lastMsgSig = '';
+    state.activity = prompt ? { busy: true, label: `正在启动 ${engineDisplayName(engine)} 对话…` } : { busy: false, label: '' };
     state.currentCtx = null;
     $('#msgInput').value = '';
     $('#msgInput').style.height = 'auto';
     if (NARROW.matches) closeDrawer();
     renderSessions();
     updateHeader();
+    renderLaunchingChat(launchRec, true);
     if (!TOUCH.matches) setTimeout(() => $('#msgInput')?.focus(), 20);
 
     // Launch asynchronously in the background; smoothly promote tempId -> realId without interrupting typing
@@ -11100,13 +11273,22 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         }
         if (state.pendingSends[tempId]) {
           const existing = state.pendingSends[realId] || [];
-          const merged = existing.slice();
+          const merged = [];
           for (const p of state.pendingSends[tempId]) {
+            if (!merged.includes(p)) merged.push(p);
+          }
+          for (const p of existing) {
             if (!merged.includes(p)) merged.push(p);
           }
           state.pendingSends[realId] = merged;
           delete state.pendingSends[tempId];
         }
+        state.freshLaunchInfo[realId] = {
+          ts: Date.now(),
+          engine,
+          hasPrompt: Boolean(prompt),
+          modelLabel,
+        };
         if (stillWatching) {
           state.selectedId = realId;
           state.lastMsgSig = '';
@@ -11143,6 +11325,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       resolveReady('');
       const stillWatching = state.selectedId === tempId;
       state.launchingSessions = state.launchingSessions.filter(p => p.tempId !== tempId);
+      if (state.pendingSends[tempId]) {
+        const rest = state.pendingSends[tempId].filter(p => !p.fromLaunch);
+        if (rest.length) state.pendingSends[tempId] = rest;
+        else delete state.pendingSends[tempId];
+      }
       if (stillWatching) {
         const hasPending = Boolean((state.pendingSends[tempId] || []).length);
         if (!hasPending) state.selectedId = null;

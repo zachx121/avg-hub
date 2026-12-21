@@ -362,9 +362,39 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 }
 .proj-group { border-radius: 8px; transition: background .12s, box-shadow .12s; }
 .proj-group.proj-placeholder { opacity: .28; }
-.proj-group.drop-target {
+.proj-group.drop-target,
+.pinned-drop-zone.drop-target {
   background: color-mix(in srgb, var(--acc) 12%, transparent);
   box-shadow: inset 0 0 0 1.5px var(--acc);
+}
+.pinned-drop-zone {
+  border-radius: 8px;
+  transition: background .12s, box-shadow .12s;
+}
+.pinned-drop-zone.empty-zone {
+  display: none;
+  margin: 4px 4px 6px;
+  padding: 10px 12px;
+  border: 1.5px dashed var(--line2);
+  border-radius: 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink3);
+}
+body.sess-dragging-unpinned .pinned-drop-zone.empty-zone {
+  display: block;
+}
+.pinned-drop-zone.empty-zone.drop-target {
+  border-style: solid;
+  border-color: var(--acc);
+  color: var(--acc);
+  font-weight: 560;
+}
+.sess-item.pin-insert-before {
+  box-shadow: 0 -2px 0 0 var(--acc);
+}
+.sess-item.pin-insert-after {
+  box-shadow: 0 2px 0 0 var(--acc);
 }
 .proj-sub-hdr.pin-armed { transform: scale(.985); background: var(--hover); }
 .proj-drag-ghost {
@@ -4326,8 +4356,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const showPinned = state.pinnedOpen || Boolean(q);
     const showWorking = state.workingOpen || Boolean(q);
     const showCompleted = state.completedOpen || Boolean(q);
+    const pinnedHtml = pinned.length
+      ? `<div class="pinned-drop-zone" data-pin-zone="1">${renderGroup('Pinned', pinned, 'pinned', showPinned)}</div>`
+      : (!q ? `<div class="pinned-drop-zone empty-zone" data-pin-zone="1">拖到此处置顶到 PINNED</div>` : '');
     const html =
-      renderGroup('Pinned', pinned, 'pinned', showPinned) +
+      pinnedHtml +
       renderProjectsSection() +
       renderGroup('Working', working, 'working', showWorking, !q, '暂无运行中的对话') +
       renderGroup('Completed', completed, 'completed', showCompleted);
@@ -9461,7 +9494,28 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
 
     function clearDropTargets() {
-      listEl.querySelectorAll('.proj-group.drop-target').forEach(g => g.classList.remove('drop-target'));
+      listEl.querySelectorAll('.proj-group.drop-target, .pinned-drop-zone.drop-target').forEach(g => g.classList.remove('drop-target'));
+      listEl.querySelectorAll('.sess-item.pin-insert-before, .sess-item.pin-insert-after').forEach(el => {
+        el.classList.remove('pin-insert-before', 'pin-insert-after');
+      });
+    }
+
+    let projScrollRaf = 0;
+    function projAutoScrollLoop() {
+      if (!dragOp) { projScrollRaf = 0; return; }
+      const rect = listEl.getBoundingClientRect();
+      const edge = 52;
+      let delta = 0;
+      if (dragOp.lastY < rect.top + edge) {
+        delta = -Math.ceil(10 * (1 - Math.max(0, dragOp.lastY - rect.top) / edge));
+      } else if (dragOp.lastY > rect.bottom - edge) {
+        delta = Math.ceil(10 * (1 - Math.max(0, rect.bottom - dragOp.lastY) / edge));
+      }
+      if (delta !== 0) {
+        listEl.scrollTop += delta;
+        moveDrag(dragOp.lastX, dragOp.lastY);
+      }
+      projScrollRaf = requestAnimationFrame(projAutoScrollLoop);
     }
 
     function activateDrag(info) {
@@ -9486,6 +9540,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           grp,
           ghost,
           offsetY: info.startY - rect.top,
+          lastX: info.startX,
+          lastY: info.startY,
           origOrder: customProjGroups().map(g => g.dataset.projGroup),
         };
       } else if (info.mode === 'sess') {
@@ -9502,6 +9558,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         ghost.style.width = rect.width + 'px';
         document.body.appendChild(ghost);
         item.style.opacity = '.35';
+        if (!sess.pinned) document.body.classList.add('sess-dragging-unpinned');
         dragOp = {
           mode: 'sess',
           kind: info.kind,
@@ -9510,14 +9567,21 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           origProj: (sess.project || '').trim(),
           ghost,
           offsetY: info.startY - rect.top,
+          lastX: info.startX,
+          lastY: info.startY,
           hoverProj: '',
+          hoverPin: false,
+          hoverPinIdx: 0,
         };
       }
       if (info.el) info.el.classList.remove('pin-armed');
+      if (!projScrollRaf) projScrollRaf = requestAnimationFrame(projAutoScrollLoop);
     }
 
     function moveDrag(clientX, clientY) {
       if (!dragOp) return;
+      dragOp.lastX = clientX;
+      dragOp.lastY = clientY;
       const gTop = clientY - dragOp.offsetY;
       dragOp.ghost.style.top = gTop + 'px';
       const centerY = gTop + dragOp.ghost.offsetHeight / 2;
@@ -9541,6 +9605,31 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       } else if (dragOp.mode === 'sess') {
         clearDropTargets();
         dragOp.hoverProj = '';
+        dragOp.hoverPin = false;
+        dragOp.hoverPinIdx = 0;
+        const pinZone = !dragOp.sess.pinned ? listEl.querySelector('.pinned-drop-zone[data-pin-zone="1"]') : null;
+        if (pinZone) {
+          const pr = pinZone.getBoundingClientRect();
+          if (pr.height > 0 && clientX >= pr.left - 16 && clientX <= pr.right + 16 && clientY >= pr.top - 8 && clientY <= pr.bottom + 8) {
+            pinZone.classList.add('drop-target');
+            dragOp.hoverPin = true;
+            const pItems = [...pinZone.querySelectorAll('.sess-item[data-pinned="1"]')];
+            let insIdx = pItems.length;
+            for (let i = 0; i < pItems.length; i++) {
+              const ir = pItems[i].getBoundingClientRect();
+              if (centerY < ir.top + ir.height / 2) {
+                insIdx = i;
+                break;
+              }
+            }
+            dragOp.hoverPinIdx = insIdx;
+            if (pItems.length) {
+              if (insIdx < pItems.length) pItems[insIdx].classList.add('pin-insert-before');
+              else pItems[pItems.length - 1].classList.add('pin-insert-after');
+            }
+            return;
+          }
+        }
         const groups = customProjGroups();
         for (const g of groups) {
           const r = g.getBoundingClientRect();
@@ -9559,10 +9648,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     function finishDrag() {
       clearArm();
       if (!dragOp) return;
+      if (projScrollRaf) { cancelAnimationFrame(projScrollRaf); projScrollRaf = 0; }
       const op = dragOp;
       dragOp = null;
       suppressSessClickUntil = Date.now() + 320;
       clearDropTargets();
+      document.body.classList.remove('sess-dragging-unpinned');
       if (op.ghost && op.ghost.parentNode) op.ghost.parentNode.removeChild(op.ghost);
       if (op.mode === 'proj') {
         op.grp.classList.remove('proj-placeholder');
@@ -9580,7 +9671,34 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       } else if (op.mode === 'sess') {
         op.item.style.opacity = '';
         pinDragActive = false;
-        if (op.hoverProj && op.hoverProj !== op.origProj) {
+        if (op.hoverPin && !op.sess.pinned) {
+          const cid = op.sess.conv_id;
+          const visiblePinIds = [...listEl.querySelectorAll('.pinned-drop-zone .sess-item[data-pinned="1"]')]
+            .map(el => el.dataset.id)
+            .filter(x => x && x !== cid);
+          const idx = Math.max(0, Math.min(op.hoverPinIdx, visiblePinIds.length));
+          visiblePinIds.splice(idx, 0, cid);
+          const visSet = new Set(visiblePinIds);
+          const rest = (state.pinOrder || []).filter(x => !visSet.has(x));
+          const mergedOrder = [...visiblePinIds, ...rest];
+          op.sess.pinned = true;
+          state.pinOrder = mergedOrder;
+          state.pinnedOpen = true;
+          try { localStorage.setItem('agyhub.pinnedOpen', '1'); } catch {}
+          renderSessions();
+          updateHeader();
+          toast('已置顶到 Pinned');
+          api(`api/sessions/${encodeURIComponent(cid)}/pin`, {
+            method: 'POST',
+            body: JSON.stringify({ pinned: true }),
+          }).then(() => api('api/sessions/pin-order', {
+            method: 'POST',
+            body: JSON.stringify({ order: mergedOrder }),
+          })).then(() => loadSessions()).catch(err => {
+            toast('置顶失败: ' + (err?.message || err), true);
+            loadSessions();
+          });
+        } else if (op.hoverProj && op.hoverProj !== op.origProj) {
           openConfirmMoveModal(op.sess.conv_id, op.sess.title || op.sess.short_id, op.hoverProj);
         }
       }
@@ -9589,7 +9707,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     function beginPress(mode, el, clientX, clientY, kind) {
       if (state.search.trim() || pinDragActive) return;
       if (mode === 'proj' && customProjGroups().length < 2) return;
-      if (mode === 'sess' && customProjGroups().length < 1) return;
       clearArm();
       armed = { mode, el, kind, startX: clientX, startY: clientY };
       el.classList.add('pin-armed');

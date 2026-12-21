@@ -28,6 +28,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import threading
 import subprocess
 import sys
 import time
@@ -1332,27 +1333,168 @@ def available_llmgw_app(app: Optional[str] = None) -> str:
     return "ttadk" if tok else ""
 
 
+_AGY_LIVE_MODELS_LOCK = threading.Lock()
+_AGY_LIVE_MODELS_CACHE: Dict[str, Any] = {"ts": 0.0, "models": [], "efforts_map": {}, "loading": False}
+_AGY_LIVE_MODELS_TTL = 600.0  # 10 min cache for `agy models`
+_EFFORT_ORDER = ("low", "medium", "high", "xhigh")
+_EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh)$", re.I)
+_ANSI_ESC_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|\r")
+
+_AGY_MODEL_DESC_MAP: Dict[str, str] = {
+    "gemini-4-neon": "个人额度 · 默认推荐",
+    "gemini-4-carbon": "个人额度 · 重型旗舰",
+    "gemini-helium": "个人额度 · 新高速主力",
+    "gemini-4-hydrogen": "个人额度 · 轻量快速",
+    "gemini-pro-orchestrator-neon": "个人额度 · Neon 编排",
+    "gemini-pro-orchestrator": "个人额度 · Carbon 编排",
+    "claude-opus-5-5": "个人额度 · 3P 旗舰",
+    "claude-sonnet-5-5": "个人额度 · 3P 均衡",
+}
+
+_AGY_MODEL_LABEL_MAP: Dict[str, str] = {
+    "gemini-4-neon": "Gemini 4 Neon",
+    "gemini-4-carbon": "Gemini 4 Carbon",
+    "gemini-helium": "Gemini Helium",
+    "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
+    "gemini-pro-orchestrator": "Orchestrator (Carbon)",
+    "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5",
+}
+
+
+def _parse_agy_models_output(raw: str) -> Tuple[List[Dict[str, Any]], Dict[str, List[str]]]:
+    """Parse `agy models` stdout into grouped model cards + efforts map."""
+    clean = _ANSI_ESC_RE.sub("\n", raw or "")
+    grouped: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
+    for line in clean.splitlines():
+        s = line.strip()
+        if not s or s.startswith("Fetching "):
+            continue
+        m = re.match(r"^([a-z0-9][a-z0-9._-]+)\s+(.+)$", s, re.I)
+        if not m:
+            continue
+        full_id = m.group(1).strip()
+        disp = m.group(2).strip()
+        em = _EFFORT_SUFFIX_RE.search(full_id)
+        if em:
+            base_id = full_id[: em.start()]
+            ef = em.group(1).lower()
+        else:
+            base_id = full_id
+            ef = ""
+        if base_id not in grouped:
+            # Strip trailing "(High)" / "(Medium)" from display name for family label
+            clean_disp = re.sub(r"\s*\((?:Low|Medium|High|XHigh|Extra)\)\s*$", "", disp, flags=re.I).strip()
+            label = _AGY_MODEL_LABEL_MAP.get(base_id) or clean_disp or base_id
+            desc = _AGY_MODEL_DESC_MAP.get(base_id) or "个人额度 · 实时同步"
+            grouped[base_id] = {"id": base_id, "label": label, "desc": desc, "efforts": []}
+            order.append(base_id)
+        if ef and ef not in grouped[base_id]["efforts"]:
+            grouped[base_id]["efforts"].append(ef)
+
+    models: List[Dict[str, Any]] = []
+    efforts_map: Dict[str, List[str]] = {}
+    for bid in order:
+        rec = grouped[bid]
+        efs = [e for e in _EFFORT_ORDER if e in rec["efforts"]]
+        rec["efforts"] = efs
+        models.append(rec)
+        efforts_map[bid] = efs
+    return models, efforts_map
+
+
+def _fetch_agy_models_sync(timeout: float = 8.0) -> Tuple[List[Dict[str, Any]], Dict[str, List[str]]]:
+    agy_bin = shutil.which("agy")
+    if not agy_bin:
+        return [], {}
+    env = os.environ.copy()
+    for k in _AGY_LLMGW_STRIP_VARS:
+        env.pop(k, None)
+    try:
+        r = subprocess.run(
+            [agy_bin, "models"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if r.returncode != 0:
+            return [], {}
+        return _parse_agy_models_output((r.stdout or "") + "\n" + (r.stderr or ""))
+    except Exception:
+        return [], {}
+
+
+def _refresh_agy_models_bg() -> None:
+    try:
+        models, efforts_map = _fetch_agy_models_sync(timeout=10.0)
+        if models:
+            with _AGY_LIVE_MODELS_LOCK:
+                _AGY_LIVE_MODELS_CACHE["models"] = models
+                _AGY_LIVE_MODELS_CACHE["efforts_map"] = efforts_map
+                _AGY_LIVE_MODELS_CACHE["ts"] = time.time()
+    finally:
+        with _AGY_LIVE_MODELS_LOCK:
+            _AGY_LIVE_MODELS_CACHE["loading"] = False
+
+
+def list_agy_models_live(force: bool = False, wait_if_empty: bool = False) -> List[Dict[str, Any]]:
+    """Return cached live `agy models` grouped by family. Triggers async refresh when stale."""
+    now = time.time()
+    need_bg = False
+    with _AGY_LIVE_MODELS_LOCK:
+        cached = list(_AGY_LIVE_MODELS_CACHE["models"])
+        stale = (now - float(_AGY_LIVE_MODELS_CACHE["ts"] or 0.0)) > _AGY_LIVE_MODELS_TTL
+        if force:
+            _AGY_LIVE_MODELS_CACHE["loading"] = True
+            need_sync = True
+        elif not cached and wait_if_empty:
+            _AGY_LIVE_MODELS_CACHE["loading"] = True
+            need_sync = True
+        else:
+            need_sync = False
+            if (not cached or stale) and not _AGY_LIVE_MODELS_CACHE["loading"]:
+                _AGY_LIVE_MODELS_CACHE["loading"] = True
+                need_bg = True
+    if need_sync:
+        _refresh_agy_models_bg()
+        with _AGY_LIVE_MODELS_LOCK:
+            return [dict(m, efforts=list(m.get("efforts") or [])) for m in _AGY_LIVE_MODELS_CACHE["models"]]
+    if need_bg:
+        threading.Thread(target=_refresh_agy_models_bg, daemon=True).start()
+    return [dict(m, efforts=list(m.get("efforts") or [])) for m in cached]
+
+
 def _apply_agy_effort(model_name: str, effort: Optional[str]) -> str:
     """Combine base AGY model name with reasoning effort (low/medium/high/xhigh)."""
     m = (model_name or "").strip()
     ef = (effort or "").strip().lower()
     if not m or not ef:
         return m
-    if m.startswith("gemini-4-neon"):
+    base = _EFFORT_SUFFIX_RE.sub("", m)
+    with _AGY_LIVE_MODELS_LOCK:
+        known_efforts = _AGY_LIVE_MODELS_CACHE["efforts_map"].get(base)
+    if known_efforts is not None:
+        if not known_efforts:
+            return base
+        if ef in known_efforts:
+            return f"{base}-{ef}"
+        if ef == "xhigh" and "high" in known_efforts:
+            return f"{base}-high"
+        return f"{base}-{'medium' if 'medium' in known_efforts else known_efforts[0]}"
+    if base.startswith("gemini-pro-orchestrator"):
+        return base
+    if base in ("gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"):
         ef_ok = ef if ef in ("low", "medium", "high", "xhigh") else "medium"
-        return f"gemini-4-neon-{ef_ok}"
-    if m.startswith("gemini-4-carbon"):
-        ef_ok = "high" if ef == "xhigh" else (ef if ef in ("low", "medium", "high") else "high")
-        return f"gemini-4-carbon-{ef_ok}"
-    if m.startswith("gemini-4-hydrogen"):
-        ef_ok = ef if ef in ("low", "medium", "high", "xhigh") else "high"
-        return f"gemini-4-hydrogen-{ef_ok}"
-    if m.startswith("claude-opus-5-5"):
-        ef_ok = "high" if ef in ("high", "xhigh") else "medium"
-        return f"claude-opus-5-5-{ef_ok}"
-    if m.startswith("claude-sonnet-5-5"):
-        ef_ok = "high" if ef in ("high", "xhigh") else "medium"
-        return f"claude-sonnet-5-5-{ef_ok}"
+        return f"{base}-{ef_ok}"
+    if base in ("gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"):
+        ef_ok = "high" if ef == "xhigh" else (ef if ef in ("low", "medium", "high") else "medium")
+        return f"{base}-{ef_ok}"
+    if _EFFORT_SUFFIX_RE.search(m):
+        ef_ok = ef if ef in ("low", "medium", "high", "xhigh") else "medium"
+        return f"{base}-{ef_ok}"
     return m
 
 
@@ -1474,6 +1616,11 @@ _AGY_MODEL_ALIASES: Dict[str, str] = {
     "carbon-low": "gemini-4-carbon-low",
     "carbon-medium": "gemini-4-carbon-medium",
     "carbon-high": "gemini-4-carbon-high",
+    "helium": "gemini-helium-medium",
+    "helium-low": "gemini-helium-low",
+    "helium-medium": "gemini-helium-medium",
+    "helium-high": "gemini-helium-high",
+    "helium-xhigh": "gemini-helium-xhigh",
     "hydrogen": "gemini-4-hydrogen-high",
     "hydrogen-medium": "gemini-4-hydrogen-medium",
     "hydrogen-high": "gemini-4-hydrogen-high",

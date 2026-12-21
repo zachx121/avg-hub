@@ -2236,7 +2236,10 @@ mark.comment-hl:hover {
 }
 .field input:focus, .field textarea:focus { border-color: var(--acc); }
 
-.model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.model-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px;
+  max-height: 244px; overflow-y: auto; padding-right: 2px;
+}
 .m-card {
   text-align: left; padding: 9px 11px; border-radius: 9px;
   border: 1px solid var(--line); background: var(--bg);
@@ -3710,12 +3713,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
     const low = s.toLowerCase();
     let base = s;
-    const gemM = low.match(/^gemini-(?:\d+(?:\.\d+)?-)?(neon|carbon|hydrogen|pro|flash|ultra)$/);
+    const gemM = low.match(/^gemini-(?:\d+(?:\.\d+)?-)?(neon|carbon|helium|hydrogen|argon|pro|flash|ultra)$/);
+    const orchM = low.match(/^gemini-pro-orchestrator(?:-([a-z0-9]+))?$/);
     const claudeM = low.match(/^claude-(opus|sonnet|haiku|fable)(?:-(\d+)(?:[-.](\d+))?)?$/);
     const gptNamedM = low.match(/^gpt-(\d+(?:\.\d+)?)-(sol|terra|codex|mini|nano)$/);
     const gptVerM = low.match(/^gpt-(\d+(?:\.\d+)?)$/);
     const cap = w => w.charAt(0).toUpperCase() + w.slice(1);
-    if (gemM) {
+    if (orchM) {
+      base = `Orchestrator(${orchM[1] ? cap(orchM[1]) : 'Carbon'})`;
+    } else if (gemM) {
       base = cap(gemM[1]);
     } else if (claudeM) {
       const fam = cap(claudeM[1]);
@@ -8246,7 +8252,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (!raw && s.model_label) raw = String(s.model_label).trim();
     if (!raw) return models[0]?.id || '';
     const low = raw.toLowerCase();
-    const exact = models.find(m => m.id.toLowerCase() === low || (m.label || '').toLowerCase() === low);
+    const baseLow = low.replace(/-(low|medium|high|xhigh)$/, '');
+    if (eng === 'agy' && s.llmgw_app && hasId('llmgw:neon')) return 'llmgw:neon';
+    const exact = models.find(m => {
+      const mid = m.id.toLowerCase();
+      return mid === low || mid === baseLow || (m.label || '').toLowerCase() === low;
+    });
     if (exact) return exact.id;
     if (eng === 'claude') {
       if (/fable/.test(low) && hasId('claude-fable-5-2')) return 'claude-fable-5-2';
@@ -8257,10 +8268,14 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (/opus/.test(low) && hasId('claude-opus-5-5')) return 'claude-opus-5-5';
       if (/sonnet/.test(low) && hasId('claude-sonnet-5-5')) return 'claude-sonnet-5-5';
     } else if (eng === 'agy') {
-      if (s.llmgw_app && hasId('llmgw:neon')) return 'llmgw:neon';
-      if (/neon/.test(low) && hasId('neon')) return 'neon';
-      if (/carbon/.test(low) && hasId('carbon')) return 'carbon';
-      if (/opus/.test(low) && hasId('opus')) return 'opus';
+      if (/orchestrator-neon/.test(low) && hasId('gemini-pro-orchestrator-neon')) return 'gemini-pro-orchestrator-neon';
+      if (/orchestrator/.test(low) && hasId('gemini-pro-orchestrator')) return 'gemini-pro-orchestrator';
+      if (/helium/.test(low) && hasId('gemini-helium')) return 'gemini-helium';
+      if (/hydrogen/.test(low) && hasId('gemini-4-hydrogen')) return 'gemini-4-hydrogen';
+      if (/neon/.test(low)) return hasId('gemini-4-neon') ? 'gemini-4-neon' : (hasId('neon') ? 'neon' : models[0]?.id || '');
+      if (/carbon/.test(low)) return hasId('gemini-4-carbon') ? 'gemini-4-carbon' : (hasId('carbon') ? 'carbon' : models[0]?.id || '');
+      if (/opus/.test(low)) return hasId('claude-opus-5-5') ? 'claude-opus-5-5' : (hasId('opus') ? 'opus' : models[0]?.id || '');
+      if (/sonnet/.test(low) && hasId('claude-sonnet-5-5')) return 'claude-sonnet-5-5';
     } else if (eng === 'codex') {
       if (/6\.2/.test(low) && hasId('6.2-sol')) return '6.2-sol';
       if (/6\.1/.test(low) && hasId('6.1-sol')) return '6.1-sol';
@@ -8306,6 +8321,30 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     return cur;
   }
 
+  function syncEffortSeg(fieldEl, segEl, modelObj, currentEffort) {
+    if (!fieldEl || !segEl) return currentEffort;
+    const hasExplicit = modelObj && Array.isArray(modelObj.efforts);
+    if (hasExplicit && modelObj.efforts.length === 0) {
+      fieldEl.style.display = 'none';
+      return '';
+    }
+    fieldEl.style.display = '';
+    const allowed = hasExplicit ? modelObj.efforts : null;
+    let next = currentEffort || 'medium';
+    if (allowed && !allowed.includes(next)) {
+      if (next === 'xhigh' && allowed.includes('high')) next = 'high';
+      else if (allowed.includes('medium')) next = 'medium';
+      else next = allowed[0];
+    }
+    segEl.querySelectorAll('button[data-ef]').forEach(b => {
+      const ef = b.dataset.ef;
+      const ok = !allowed || allowed.includes(ef);
+      b.style.display = ok ? '' : 'none';
+      b.classList.toggle('on', ok && ef === next);
+    });
+    return next;
+  }
+
   function renderSwitchModels() {
     const models = (state.meta?.models?.[swState.engine]) || [];
     const grid = $('#swModelGrid');
@@ -8313,6 +8352,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (!models.some(m => m.id === swState.model) && models.length) {
       swState.model = models[0].id;
     }
+    const selObj = models.find(m => m.id === swState.model) || null;
     const isSameEng = swState.engine === swState.origEngine;
     grid.innerHTML = models.map(m => {
       const isCur = isSameEng && swState.origModel && m.id === swState.origModel;
@@ -8329,8 +8369,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     } else if ($('#swGwSourceField')) {
       $('#swGwSourceField').hidden = true;
     }
-    const efField = $('#swEffortField');
-    if (efField) efField.style.display = '';
+    swState.effort = syncEffortSeg($('#swEffortField'), $('#swEffortSeg'), selObj, swState.effort);
     const isCross = swState.engine !== swState.origEngine;
     const targetLlmgwApp = targetIsGw ? (swState.gwSource || '') : '';
     const origLlmgwApp = swState.origLlmgwApp || '';
@@ -11209,6 +11248,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   function renderModelCards() {
     const models = (state.meta?.models?.[state.newEngine]) || [];
     if (!models.some(m => m.id === state.newModel) && models.length) state.newModel = models[0].id;
+    const selObj = models.find(m => m.id === state.newModel) || null;
     $('#newModelGrid').innerHTML = models.map(m => `
       <button type="button" class="m-card ${m.id === state.newModel ? 'on' : ''}" data-mid="${esc(m.id)}">
         <span class="m-card-name">${esc(m.label)}</span>
@@ -11219,6 +11259,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     } else if ($('#newGwSourceField')) {
       $('#newGwSourceField').hidden = true;
     }
+    state.newEffort = syncEffortSeg($('#newEffortField'), $('#newEffortSeg'), selObj, state.newEffort);
   }
   $('#newModelGrid').addEventListener('click', e => {
     const c = e.target.closest('.m-card');

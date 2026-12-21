@@ -6153,17 +6153,28 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/meta":
+            refresh_models = (qs.get("refresh_models") or ["0"])[0] in ("1", "true", "yes")
             llmgw_sources = _hub.available_llmgw_sources()
             llmgw_app = _hub.available_llmgw_app()
-            agy_models = [
-                {"id": "neon", "label": "Gemini 4 Neon", "desc": "个人额度 · 默认推荐"},
-                {"id": "carbon", "label": "Gemini 4 Carbon", "desc": "个人额度 · 旗舰"},
-                {"id": "opus", "label": "Claude Opus 5.5", "desc": "个人额度 · 3P"},
-            ]
+            agy_models = _hub.list_agy_models_live(force=refresh_models)
+            if not agy_models:
+                agy_models = [
+                    {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "desc": "个人额度 · 默认推荐", "efforts": ["low", "medium", "high", "xhigh"]},
+                    {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "desc": "个人额度 · 重型旗舰", "efforts": ["low", "medium", "high"]},
+                    {"id": "gemini-helium", "label": "Gemini Helium", "desc": "个人额度 · 新高速主力", "efforts": ["low", "medium", "high", "xhigh"]},
+                    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "desc": "个人额度 · 3P 旗舰", "efforts": ["low", "medium", "high"]},
+                ]
             if llmgw_sources:
                 src_labels = " / ".join(s["label"] for s in llmgw_sources)
                 agy_models.append(
-                    {"id": "llmgw:neon", "label": "Gemini 4 Neon", "desc": f"公司额度 · {src_labels}", "llmgw_app": llmgw_sources[0]["id"], "is_llmgw": True}
+                    {
+                        "id": "llmgw:neon",
+                        "label": "Gemini 4 Neon",
+                        "desc": f"公司额度 · {src_labels}",
+                        "llmgw_app": llmgw_sources[0]["id"],
+                        "is_llmgw": True,
+                        "efforts": ["low", "medium", "high", "xhigh"],
+                    }
                 )
             self._send_json({
                 "ok": True,
@@ -7394,6 +7405,7 @@ def run_web_server(
 ) -> None:
     default_cwd = os.path.abspath(cwd or os.getcwd())
     threading.Thread(target=_queue_dispatcher_loop, args=(tmux_session,), daemon=True).start()
+    _hub.list_agy_models_live()
     httpd = AgyHubWebServer((host, port), tmux_session=tmux_session, default_cwd=default_cwd)
     sys.stderr.write(f"[agy-hub web] Listening on http://{host}:{port} (session={tmux_session}, cwd={default_cwd})\n")
     sys.stderr.flush()
@@ -7415,6 +7427,7 @@ def start_node_web_server(node_id: str, tmux_session: str, cwd: str) -> int:
     _NODE_MODE.update(enabled=True, node_id=node_id)
     default_cwd = os.path.abspath(cwd)
     threading.Thread(target=_queue_dispatcher_loop, args=(tmux_session,), daemon=True).start()
+    _hub.list_agy_models_live()
     httpd = AgyHubWebServer(("127.0.0.1", 0), tmux_session=tmux_session, default_cwd=default_cwd)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return int(httpd.server_address[1])

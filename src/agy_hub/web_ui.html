@@ -2269,8 +2269,36 @@ mark.comment-hl:hover {
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.err { border-color: var(--err); color: var(--err); }
+#pushModal .modal { display: flex; flex-direction: column; max-height: min(86vh, 760px); }
 #pushModal .modal > * { flex-shrink: 0; }
-.push-sec-hd { font-size: 11.5px; font-weight: 600; color: var(--ink3); letter-spacing: .02em; margin: 14px 0 6px 2px; display: flex; align-items: center; justify-content: space-between; }
+.settings-nav {
+  display: flex; gap: 6px; padding: 3px; margin: 0 0 12px;
+  border-radius: 10px; background: var(--rail); border: 1px solid var(--line);
+}
+.settings-nav-btn {
+  flex: 1; height: 28px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--ink3); font-size: 12px; font-weight: 550; cursor: pointer;
+  transition: background .15s, color .15s, box-shadow .15s;
+}
+.settings-nav-btn:hover { color: var(--ink); }
+.settings-nav-btn.on {
+  background: var(--surface); color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .08);
+}
+.settings-body {
+  flex: 1 1 auto !important; min-height: 0; overflow-y: auto;
+  padding-right: 2px; margin-right: -2px;
+}
+.settings-sec { scroll-margin-top: 6px; }
+.settings-sec + .settings-sec {
+  margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line);
+}
+.settings-sec-title {
+  font-size: 12.5px; font-weight: 650; color: var(--ink);
+  display: flex; align-items: center; justify-content: space-between;
+  margin: 0 0 8px 2px;
+}
+.push-sec-hd { font-size: 11px; font-weight: 600; color: var(--ink3); letter-spacing: .02em; margin: 11px 0 5px 2px; display: flex; align-items: center; justify-content: space-between; }
 .push-sec-hd:first-of-type { margin-top: 2px; }
 .push-card { border-radius: 11px; border: 1px solid var(--line2); background: var(--rail); overflow: hidden; }
 .push-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 13px; background: var(--surface); }
@@ -3337,130 +3365,149 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       <button class="icon-btn" id="closePushModalBtn" title="关闭"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
 
-    <div class="push-sec-hd"><span>外观主题</span></div>
-    <div class="push-card">
-      <div class="push-row">
-        <div class="push-row-info"><div class="push-row-title">主题</div></div>
-        <div class="seg" id="themeSeg">
-          <button data-theme-opt="light">浅色</button>
-          <button data-theme-opt="dark">深色</button>
-          <button data-theme-opt="system">跟随系统</button>
-        </div>
-      </div>
+    <div class="settings-nav" id="settingsNav">
+      <button type="button" class="settings-nav-btn on" data-set-sec="setSecGeneral">通用</button>
+      <button type="button" class="settings-nav-btn" data-set-sec="setSecContext">上下文</button>
+      <button type="button" class="settings-nav-btn" data-set-sec="setSecNotify">推送通知</button>
+      <button type="button" class="settings-nav-btn" data-set-sec="setSecNodes">多端节点</button>
     </div>
 
-    <div class="push-sec-hd"><span>桌面 App (Chrome PWA)</span><span id="pwaBadge" style="font-weight:500"></span></div>
-    <div class="push-card">
-      <div class="push-row">
-        <div class="push-row-info">
-          <div class="push-row-title">安装为独立 App</div>
-          <div class="push-row-sub" id="pwaStatusSub">正在检测…</div>
+    <div class="settings-body" id="settingsBody">
+      <!-- 1. 通用与外观 -->
+      <section class="settings-sec" id="setSecGeneral">
+        <div class="settings-sec-title"><span>通用与外观</span><span id="pwaBadge" style="font-size:11px;font-weight:500;color:var(--ink3)"></span></div>
+        <div class="push-card">
+          <div class="push-row">
+            <div class="push-row-info"><div class="push-row-title">外观主题</div></div>
+            <div class="seg" id="themeSeg">
+              <button data-theme-opt="light">浅色</button>
+              <button data-theme-opt="dark">深色</button>
+              <button data-theme-opt="system">跟随系统</button>
+            </div>
+          </div>
+          <div class="push-row">
+            <div class="push-row-info">
+              <div class="push-row-title">桌面 App (Chrome PWA)</div>
+              <div class="push-row-sub" id="pwaStatusSub">正在检测…</div>
+            </div>
+            <button class="btn-primary" id="pwaInstallBtn" style="height:28px;padding:0 12px;font-size:12px;flex-shrink:0">一键安装</button>
+          </div>
         </div>
-        <button class="btn-primary" id="pwaInstallBtn" style="height:28px;padding:0 12px;font-size:12px;flex-shrink:0">一键安装</button>
-      </div>
-    </div>
+      </section>
 
-    <div class="push-sec-hd"><span>多端节点 (Mac 等本机 Agent 接入)</span></div>
-    <div class="push-card">
-      <div id="nodeList"></div>
-      <div class="node-add">
-        <div class="push-row-title">添加节点</div>
-        <div class="push-row-sub">名称可自定义, 如 Macbook(Office); 命令行 ID 自动生成: <code id="nodeIdPreview">mac</code></div>
-        <div class="node-add-form">
-          <input id="nodeIdInput" type="text" value="Mac" placeholder="节点名称, 如 Macbook(Office)">
-          <button class="btn-primary" id="nodeAddBtn">生成安装命令</button>
+      <!-- 2. 上下文管理 -->
+      <section class="settings-sec" id="setSecContext">
+        <div class="settings-sec-title"><span>上下文管理</span><span id="autoCompactBadge" style="font-size:11px;font-weight:500;color:var(--ink3)"></span></div>
+        <div class="push-card">
+          <label class="push-row clickable">
+            <div class="push-row-info">
+              <div class="push-row-title">自动空闲 Compact</div>
+              <div class="push-row-sub" id="autoCompactSub">所有在线对话空闲满 30 分钟且上下文 ≥ 35% 时自动执行 /compact</div>
+            </div>
+            <span class="push-switch">
+              <input type="checkbox" id="autoCompactChk">
+              <span class="push-switch-track"></span>
+            </span>
+          </label>
+          <div class="push-row" style="padding:9px 13px;background:var(--rail);gap:10px">
+            <div class="push-row-sub" style="margin:0;flex:1" id="autoCompactLastRun">空闲阈值（5 ~ 1440 分钟，默认 30）</div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+              <input type="number" id="autoCompactMinInp" min="5" max="1440" step="5" value="30"
+                style="width:68px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);color:var(--ink);font-size:12.5px;text-align:center;font-variant-numeric:tabular-nums">
+              <span style="font-size:12px;color:var(--ink3)">分钟</span>
+            </div>
+          </div>
         </div>
-      </div>
-      <div class="node-add" id="nodeCmdRow" hidden>
-        <div class="push-row-title">安装命令</div>
-        <ol class="node-steps">
-          <li>确认这台机器已用 abox-cli 登录过 (第一行读取它存的 token; 没有则先运行 <code>abox-cli login</code>)</li>
-          <li>整段粘贴到终端执行, 日志出现 <code>online</code> 即接入成功</li>
-        </ol>
-        <div class="node-cmd-box">
-          <pre id="nodeCmdText"></pre>
-          <button class="btn-ghost" id="nodeCmdCopyBtn">复制</button>
-        </div>
-        <div class="push-row-sub">命令含节点密钥, 请勿外传; 重新生成会使旧密钥失效</div>
-      </div>
-    </div>
+      </section>
 
-    <div class="push-sec-hd"><span>推送通知 · 本机设备</span><span id="pushDeviceBadge" style="font-weight:500"></span></div>
-    <div class="push-card">
-      <label class="push-row clickable" id="pushToggleWrap">
-        <div class="push-row-info">
-          <div class="push-row-title" id="pushToggleTxt">接收本机推送</div>
-          <div class="push-row-sub" id="pushStatusSub">正在检测本机推送能力…</div>
-        </div>
-        <span class="push-switch">
-          <input type="checkbox" id="pushToggleChk">
-          <span class="push-switch-track"></span>
-        </span>
-      </label>
-      <div class="push-row" style="padding:9px 13px;background:var(--rail)">
-        <div class="push-row-sub" style="margin:0">Agent 可按约定主动推通知，不挂 VPN 也能收到</div>
-        <button class="btn-ghost" id="pushTestBtn" style="height:28px;padding:0 11px;font-size:12px;flex-shrink:0">发送测试</button>
-      </div>
-    </div>
+      <!-- 3. 推送通知（本机开关 + 全局策略 + 已订阅设备全部聚合） -->
+      <section class="settings-sec" id="setSecNotify">
+        <div class="settings-sec-title"><span>推送通知</span><span id="pushDeviceBadge" style="font-size:11px;font-weight:500;color:var(--ink3)"></span></div>
 
-    <div class="push-sec-hd"><span>全局策略（所有设备共用）</span></div>
-    <div class="push-card">
-      <label class="push-row clickable">
-        <div class="push-row-info">
-          <div class="push-row-title">每轮回复完成自动推送</div>
-          <div class="push-row-sub">任意对话完成本轮回复时，推送对话标题与回复摘要</div>
+        <div class="push-sec-hd" style="margin-top:2px"><span>本机设备</span></div>
+        <div class="push-card">
+          <label class="push-row clickable" id="pushToggleWrap">
+            <div class="push-row-info">
+              <div class="push-row-title" id="pushToggleTxt">接收本机推送</div>
+              <div class="push-row-sub" id="pushStatusSub">正在检测本机推送能力…</div>
+            </div>
+            <span class="push-switch">
+              <input type="checkbox" id="pushToggleChk">
+              <span class="push-switch-track"></span>
+            </span>
+          </label>
+          <div class="push-row" style="padding:9px 13px;background:var(--rail)">
+            <div class="push-row-sub" style="margin:0">Agent 可按约定主动推通知，不挂 VPN 也能收到</div>
+            <button class="btn-ghost" id="pushTestBtn" style="height:28px;padding:0 11px;font-size:12px;flex-shrink:0">发送测试</button>
+          </div>
         </div>
-        <span class="push-switch">
-          <input type="checkbox" id="pushTurnCompleteChk">
-          <span class="push-switch-track"></span>
-        </span>
-      </label>
-      <label class="push-row clickable">
-        <div class="push-row-info">
-          <div class="push-row-title">异常 / 阻塞自动提醒</div>
-          <div class="push-row-sub">会话需要输入、发生报错或卡住时自动兜底推送</div>
-        </div>
-        <span class="push-switch">
-          <input type="checkbox" id="pushAttentionChk">
-          <span class="push-switch-track"></span>
-        </span>
-      </label>
-      <label class="push-row clickable">
-        <div class="push-row-info">
-          <div class="push-row-title">飞书私信降级兜底</div>
-          <div class="push-row-sub">Web Push 无设备或不可达时改发飞书私信</div>
-        </div>
-        <span class="push-switch">
-          <input type="checkbox" id="pushLarkFallbackChk">
-          <span class="push-switch-track"></span>
-        </span>
-      </label>
-    </div>
 
-    <div class="push-sec-hd"><span>上下文管理 · 自动空闲 Compact</span><span id="autoCompactBadge" style="font-weight:500"></span></div>
-    <div class="push-card">
-      <label class="push-row clickable">
-        <div class="push-row-info">
-          <div class="push-row-title">自动空闲 Compact</div>
-          <div class="push-row-sub" id="autoCompactSub">所有在线对话空闲满 30 分钟且上下文 ≥ 35% 时自动执行 /compact</div>
+        <div class="push-sec-hd"><span>通知策略（所有设备共用）</span></div>
+        <div class="push-card">
+          <label class="push-row clickable">
+            <div class="push-row-info">
+              <div class="push-row-title">每轮回复完成自动推送</div>
+              <div class="push-row-sub">任意对话完成本轮回复时，推送对话标题与回复摘要</div>
+            </div>
+            <span class="push-switch">
+              <input type="checkbox" id="pushTurnCompleteChk">
+              <span class="push-switch-track"></span>
+            </span>
+          </label>
+          <label class="push-row clickable">
+            <div class="push-row-info">
+              <div class="push-row-title">异常 / 阻塞自动提醒</div>
+              <div class="push-row-sub">会话需要输入、发生报错或卡住时自动兜底推送</div>
+            </div>
+            <span class="push-switch">
+              <input type="checkbox" id="pushAttentionChk">
+              <span class="push-switch-track"></span>
+            </span>
+          </label>
+          <label class="push-row clickable">
+            <div class="push-row-info">
+              <div class="push-row-title">飞书私信降级兜底</div>
+              <div class="push-row-sub">Web Push 无设备或不可达时改发飞书私信</div>
+            </div>
+            <span class="push-switch">
+              <input type="checkbox" id="pushLarkFallbackChk">
+              <span class="push-switch-track"></span>
+            </span>
+          </label>
         </div>
-        <span class="push-switch">
-          <input type="checkbox" id="autoCompactChk">
-          <span class="push-switch-track"></span>
-        </span>
-      </label>
-      <div class="push-row" style="padding:9px 13px;background:var(--rail);gap:10px">
-        <div class="push-row-sub" style="margin:0;flex:1" id="autoCompactLastRun">空闲阈值（5 ~ 1440 分钟，默认 30）</div>
-        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-          <input type="number" id="autoCompactMinInp" min="5" max="1440" step="5" value="30"
-            style="width:68px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);color:var(--ink);font-size:12.5px;text-align:center;font-variant-numeric:tabular-nums">
-          <span style="font-size:12px;color:var(--ink3)">分钟</span>
-        </div>
-      </div>
-    </div>
 
-    <div class="push-sec-hd"><span>已订阅设备 (<span id="pushSubCnt">0</span>)</span></div>
-    <div class="push-card push-sub-list" id="pushSubList"></div>
+        <div class="push-sec-hd"><span>已订阅设备 (<span id="pushSubCnt">0</span>)</span></div>
+        <div class="push-card push-sub-list" id="pushSubList"></div>
+      </section>
+
+      <!-- 4. 多端节点 -->
+      <section class="settings-sec" id="setSecNodes">
+        <div class="settings-sec-title"><span>多端节点</span><span style="font-size:11px;font-weight:500;color:var(--ink3)">Mac 等本机 Agent 接入</span></div>
+        <div class="push-card">
+          <div id="nodeList"></div>
+          <div class="node-add">
+            <div class="push-row-title">添加节点</div>
+            <div class="push-row-sub">名称可自定义, 如 Macbook(Office); 命令行 ID 自动生成: <code id="nodeIdPreview">mac</code></div>
+            <div class="node-add-form">
+              <input id="nodeIdInput" type="text" value="Mac" placeholder="节点名称, 如 Macbook(Office)">
+              <button class="btn-primary" id="nodeAddBtn">生成安装命令</button>
+            </div>
+          </div>
+          <div class="node-add" id="nodeCmdRow" hidden>
+            <div class="push-row-title">安装命令</div>
+            <ol class="node-steps">
+              <li>确认这台机器已用 abox-cli 登录过 (第一行读取它存的 token; 没有则先运行 <code>abox-cli login</code>)</li>
+              <li>整段粘贴到终端执行, 日志出现 <code>online</code> 即接入成功</li>
+            </ol>
+            <div class="node-cmd-box">
+              <pre id="nodeCmdText"></pre>
+              <button class="btn-ghost" id="nodeCmdCopyBtn">复制</button>
+            </div>
+            <div class="push-row-sub">命令含节点密钥, 请勿外传; 重新生成会使旧密钥失效</div>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 </div>
 
@@ -12227,6 +12274,32 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       acInp.onkeydown = (e) => {
         if (e.key === 'Enter') { e.preventDefault(); acInp.blur(); }
       };
+    }
+
+    // Settings top quick-jump navigation tabs + scroll-spy highlight
+    const setNav = $('#settingsNav');
+    const setBody = $('#settingsBody');
+    if (setNav && setBody) {
+      const navBtns = [...setNav.querySelectorAll('.settings-nav-btn[data-set-sec]')];
+      const setActiveNav = (secId) => {
+        navBtns.forEach(b => b.classList.toggle('on', b.dataset.setSec === secId));
+      };
+      navBtns.forEach(btn => {
+        btn.onclick = () => {
+          const target = $('#' + btn.dataset.setSec);
+          setActiveNav(btn.dataset.setSec);
+          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        };
+      });
+      setBody.addEventListener('scroll', () => {
+        const top = setBody.scrollTop + 28;
+        let activeId = navBtns[0]?.dataset.setSec || '';
+        for (const btn of navBtns) {
+          const sec = $('#' + btn.dataset.setSec);
+          if (sec && sec.offsetTop - setBody.offsetTop <= top) activeId = btn.dataset.setSec;
+        }
+        if (activeId) setActiveNav(activeId);
+      }, { passive: true });
     }
 
     if ('serviceWorker' in navigator) {

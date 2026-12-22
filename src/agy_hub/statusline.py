@@ -249,9 +249,18 @@ def render_context(payload: Dict[str, Any]) -> Optional[str]:
     if 0.0 < pct <= 1.0 and size > 0 and used_tok > size * 0.01:
         pct *= 100.0
 
+    # When agy reports used_percentage against its effective auto-compact ceiling (e.g. 512k)
+    # while context_window_size is still the raw model capacity (1.0M), align the displayed
+    # denominator with the effective ceiling so "77% (392k/512k)" stays mathematically consistent.
+    disp_size = size
+    if size >= 900_000 and used_tok > 0 and pct > 0:
+        inferred_cap = used_tok / (pct / 100.0)
+        if 450_000 <= inferred_cap <= 560_000:
+            disp_size = 512_000
+
     col = color_for_used_pct(pct)
     bar = progress_bar(pct, width=8)
-    tok_part = f" ({format_tokens(used_tok)}/{format_tokens(size)})" if size > 0 else ""
+    tok_part = f" ({format_tokens(used_tok)}/{format_tokens(disp_size)})" if disp_size > 0 else ""
     return f"{DIM}Ctx{RESET} {col}{bar} {pct:.0f}%{RESET}{DIM}{tok_part}{RESET}"
 
 

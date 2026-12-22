@@ -1331,7 +1331,9 @@ def _infer_agy_context_window(model: str) -> int:
     low = (model or "").lower()
     if "claude" in low or "opus" in low or "sonnet" in low or "haiku" in low:
         return 200_000
-    return 1_000_000
+    # Antigravity CLI clamps active Gemini session context / auto-compact ceiling to 512k
+    # (matching `context_window.used_percentage` reported by agy v1.5.30+).
+    return 512_000
 
 
 def _build_context_info(used_tokens: int, max_tokens: int) -> Optional[Dict[str, Any]]:

@@ -3648,7 +3648,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   syncThemeChrome();
 
   function resolveSessionUiState(s) {
-    if (!s || s.is_resident) return { state: 'idle', summary: '' };
+    if (!s) return { state: 'idle', summary: '' };
     const isSel = s.conv_id === state.selectedId;
     if (isSel && state.pendingPrompt) {
       return { state: 'prompt', summary: state.pendingPrompt.title || '需要人工输入' };
@@ -5432,8 +5432,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   }
 
   function renderWorkingPill(act) {
-    const busy = Boolean(act && act.busy);
-    const label = (act && act.label) || 'Working…';
+    const curS = currentSession();
+    const resPending = Boolean(
+      curS && curS.is_resident
+      && (state.pendingSends[curS.conv_id] || []).some(p => !p.failed)
+    );
+    const busy = Boolean((act && act.busy) || resPending);
+    const label = (act && act.busy && act.label)
+      ? act.label
+      : (resPending ? '已投递给信使，等待处理中…' : 'Working…');
     const paneErr = (!busy && act && act.error && act.error.message) ? act.error : null;
     const wasBusy = state.activity.busy;
     const prevErrMsg = state.activity.error?.message || '';

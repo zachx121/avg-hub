@@ -3586,8 +3586,9 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
             changed = False
             now_ts = time.time()
             for c in convs:
-                if c.resident_info or c.conv_id.startswith("pending-"):
+                if c.conv_id.startswith("pending-"):
                     continue
+                is_resident = bool(c.resident_info)
                 has_tmux = bool(c.tmux_window_id)
                 is_recent_bg_cc = (
                     not has_tmux
@@ -3597,10 +3598,10 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                         or (now_ts - _to_epoch(c.last_modified)) <= 600.0
                     )
                 )
-                if not has_tmux and not is_recent_bg_cc:
+                if not is_resident and not has_tmux and not is_recent_bg_cc:
                     continue
                 tracked_ids.add(c.conv_id)
-                if has_tmux:
+                if has_tmux and not is_resident:
                     live_ids.add(c.conv_id)
 
                 turn_state = _inspect_structured_turn_state(c)
@@ -3608,6 +3609,8 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                 if last_phase.get(c.conv_id) != cur_phase:
                     last_phase[c.conv_id] = cur_phase
                     changed = True
+                if is_resident:
+                    continue
                 act: Dict[str, Any] = {"busy": turn_state["phase"] == "running", "label": ""}
                 cur_att: Optional[Dict[str, Any]] = None
                 if has_tmux:
@@ -3666,6 +3669,10 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
 def _resolve_ui_state(c: _hub.Conversation, attention: Optional[Dict[str, Any]]) -> Tuple[str, str]:
     """Single source of truth for session UI indicator: prompt | running | error | waiting_bg | idle."""
     if c.resident_info:
+        ts = _inspect_structured_turn_state(c)
+        phase = str(ts.get("phase") or "")
+        if phase in ("running", "awaiting_reply"):
+            return "running", "信使处理中…"
         return "idle", ""
     if attention and attention.get("kind") == "prompt":
         return "prompt", str(attention.get("summary") or "需要人工输入")
@@ -6372,7 +6379,15 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             )
             pending_prompt = None
             activity: Dict[str, Any] = {"busy": False, "label": ""}
-            if not conv.resident_info and conv.tmux_window_id:
+            if conv.resident_info:
+                turn_state = _inspect_structured_turn_state(conv)
+                phase = str(turn_state.get("phase") or "")
+                if phase in ("running", "awaiting_reply"):
+                    activity = {
+                        "busy": True,
+                        "label": "信使正在思考/处理中…" if phase == "running" else "已收到消息，等待信使响应…",
+                    }
+            elif conv.tmux_window_id:
                 turn_state = _inspect_structured_turn_state(conv)
                 pending_prompt, activity = _inspect_pane_state(
                     conv.tmux_window_id,
@@ -6383,7 +6398,11 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             if isinstance(pending_prompt, dict):
                 pending_prompt = {**pending_prompt, "sig": _prompt_signature(pending_prompt)}
             sess_out = _serialize_conv(conv)
-            if not conv.resident_info:
+            if conv.resident_info:
+                if activity.get("busy"):
+                    sess_out["ui_state"] = "running"
+                    sess_out["ui_summary"] = str(activity.get("label") or "信使处理中…")
+            else:
                 if pending_prompt:
                     sess_out["ui_state"] = "prompt"
                     sess_out["ui_summary"] = str(pending_prompt.get("title") or "等待输入")

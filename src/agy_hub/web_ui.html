@@ -3437,6 +3437,28 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </label>
     </div>
 
+    <div class="push-sec-hd"><span>上下文管理 · 自动空闲 Compact</span><span id="autoCompactBadge" style="font-weight:500"></span></div>
+    <div class="push-card">
+      <label class="push-row clickable">
+        <div class="push-row-info">
+          <div class="push-row-title">自动空闲 Compact</div>
+          <div class="push-row-sub" id="autoCompactSub">所有在线对话空闲满 30 分钟且上下文 ≥ 35% 时自动执行 /compact</div>
+        </div>
+        <span class="push-switch">
+          <input type="checkbox" id="autoCompactChk">
+          <span class="push-switch-track"></span>
+        </span>
+      </label>
+      <div class="push-row" style="padding:9px 13px;background:var(--rail);gap:10px">
+        <div class="push-row-sub" style="margin:0;flex:1" id="autoCompactLastRun">空闲阈值（5 ~ 1440 分钟，默认 30）</div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+          <input type="number" id="autoCompactMinInp" min="5" max="1440" step="5" value="30"
+            style="width:68px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);color:var(--ink);font-size:12.5px;text-align:center;font-variant-numeric:tabular-nums">
+          <span style="font-size:12px;color:var(--ink3)">分钟</span>
+        </div>
+      </div>
+    </div>
+
     <div class="push-sec-hd"><span>已订阅设备 (<span id="pushSubCnt">0</span>)</span></div>
     <div class="push-card push-sub-list" id="pushSubList"></div>
   </div>
@@ -11653,6 +11675,51 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     return isIOS && !isStandalone;
   }
 
+  const autoCompactState = {
+    enabled: false,
+    idle_minutes: 30,
+    min_context_pct: 35,
+    last_run: null,
+  };
+
+  function renderAutoCompactSettings() {
+    const chk = $('#autoCompactChk');
+    const inp = $('#autoCompactMinInp');
+    const sub = $('#autoCompactSub');
+    const badge = $('#autoCompactBadge');
+    const lastEl = $('#autoCompactLastRun');
+    const mins = Number(autoCompactState.idle_minutes) || 30;
+    const minCtx = Number(autoCompactState.min_context_pct) || 35;
+    if (chk) chk.checked = !!autoCompactState.enabled;
+    if (inp && document.activeElement !== inp) inp.value = String(mins);
+    if (sub) sub.textContent = `所有在线对话空闲满 ${mins} 分钟且上下文 ≥ ${minCtx}% 时自动执行 /compact`;
+    if (badge) badge.textContent = autoCompactState.enabled ? `已开启 · ${mins}m` : '未开启';
+    if (lastEl) {
+      const lr = autoCompactState.last_run;
+      if (lr && lr.ts) {
+        const d = new Date(lr.ts * 1000);
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        lastEl.textContent = `上次触发：${lr.title || lr.conv_id?.slice(0, 8) || ''} (${lr.ctx_pct ?? '?'}%) · ${hh}:${mm}`;
+      } else {
+        lastEl.textContent = '空闲阈值（5 ~ 1440 分钟，默认 30）';
+      }
+    }
+  }
+
+  async function refreshAutoCompactStatus() {
+    try {
+      const res = await api('api/auto-compact');
+      if (res && res.ok && res.config) {
+        autoCompactState.enabled = !!res.config.enabled;
+        autoCompactState.idle_minutes = Number(res.config.idle_minutes) || 30;
+        autoCompactState.min_context_pct = Number(res.config.min_context_pct) || 35;
+        autoCompactState.last_run = res.last_run || null;
+      }
+    } catch (_) {}
+    renderAutoCompactSettings();
+  }
+
   async function refreshPushStatus() {
     try {
       const res = await api('api/push/status');
@@ -11662,6 +11729,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         pushState.subscriptions = res.subscriptions || [];
       }
     } catch (_) {}
+    void refreshAutoCompactStatus();
     if (pushState.reg && pushState.reg.pushManager) {
       try {
         pushState.sub = await pushState.reg.pushManager.getSubscription();
@@ -12123,6 +12191,41 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           pushState.config = res.config;
           toast(fbChk.checked ? '已开启飞书兜底' : '已关闭飞书兜底');
         }
+      };
+    }
+
+    const acChk = $('#autoCompactChk');
+    const acInp = $('#autoCompactMinInp');
+    async function saveAutoCompact(showToast = true) {
+      const rawMins = Number(acInp ? acInp.value : autoCompactState.idle_minutes);
+      const mins = Math.max(5, Math.min(1440, Number.isFinite(rawMins) ? Math.round(rawMins) : 30));
+      if (acInp) acInp.value = String(mins);
+      const enabled = acChk ? !!acChk.checked : autoCompactState.enabled;
+      try {
+        const res = await api('api/auto-compact', {
+          method: 'POST',
+          body: JSON.stringify({ enabled, idle_minutes: mins }),
+        });
+        if (res && res.ok && res.config) {
+          autoCompactState.enabled = !!res.config.enabled;
+          autoCompactState.idle_minutes = Number(res.config.idle_minutes) || 30;
+          autoCompactState.min_context_pct = Number(res.config.min_context_pct) || 35;
+          autoCompactState.last_run = res.last_run || null;
+          renderAutoCompactSettings();
+          if (showToast) {
+            toast(autoCompactState.enabled ? `已开启自动空闲 Compact（${autoCompactState.idle_minutes} 分钟）` : '已关闭自动空闲 Compact');
+          }
+        }
+      } catch (err) {
+        toast('保存自动 Compact 配置失败: ' + (err?.message || err), true);
+        await refreshAutoCompactStatus();
+      }
+    }
+    if (acChk) acChk.onchange = () => { void saveAutoCompact(true); };
+    if (acInp) {
+      acInp.onchange = () => { void saveAutoCompact(true); };
+      acInp.onkeydown = (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); acInp.blur(); }
       };
     }
 

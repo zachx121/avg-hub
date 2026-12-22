@@ -773,6 +773,208 @@ _MSG_QUEUE_LAST_DISPATCH: Dict[str, float] = {}
 _MSG_QUEUE_LOCK = threading.Lock()
 _MSG_QUEUE_COND = threading.Condition(_MSG_QUEUE_LOCK)
 
+# Global idle auto-compact config & runtime state
+_AUTO_COMPACT_PATH = _hub.HUB_DATA_DIR / "auto-compact.json"
+_AUTO_COMPACT_LOCK = threading.Lock()
+_AUTO_COMPACT_DEFAULT_IDLE_MIN = 30
+_AUTO_COMPACT_MIN_IDLE_MIN = 5
+_AUTO_COMPACT_MAX_IDLE_MIN = 1440
+_AUTO_COMPACT_MIN_CTX_PCT = 35.0
+_AUTO_COMPACT_CHECK_INTERVAL_S = 60.0
+_AUTO_COMPACT_HISTORY: Dict[str, Tuple[float, float]] = {}  # conv_id -> (last_compact_ts, last_activity_ts_at_compact)
+_AUTO_COMPACT_LAST_RUN: Dict[str, Any] = {}  # {"conv_id", "title", "engine", "ts", "ctx_pct"}
+
+
+def _load_auto_compact_config() -> Dict[str, Any]:
+    cfg: Dict[str, Any] = {
+        "enabled": False,
+        "idle_minutes": _AUTO_COMPACT_DEFAULT_IDLE_MIN,
+        "min_context_pct": int(_AUTO_COMPACT_MIN_CTX_PCT),
+    }
+    try:
+        if _AUTO_COMPACT_PATH.is_file():
+            raw = json.loads(_AUTO_COMPACT_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if isinstance(raw.get("enabled"), bool):
+                    cfg["enabled"] = raw["enabled"]
+                mins = raw.get("idle_minutes")
+                if isinstance(mins, (int, float)) and not isinstance(mins, bool):
+                    cfg["idle_minutes"] = max(_AUTO_COMPACT_MIN_IDLE_MIN, min(_AUTO_COMPACT_MAX_IDLE_MIN, int(round(mins))))
+                min_ctx = raw.get("min_context_pct")
+                if isinstance(min_ctx, (int, float)) and not isinstance(min_ctx, bool):
+                    cfg["min_context_pct"] = max(10, min(95, int(round(min_ctx))))
+    except (OSError, json.JSONDecodeError):
+        pass
+    return cfg
+
+
+def _sync_resident_relay_auto_compact(cfg: Dict[str, Any]) -> None:
+    """Best-effort sync of idle auto-compact setting to local agy-relay config.json if present."""
+    relay_cfg_path = pathlib.Path.home() / ".cctb" / "agy-relay" / "config.json"
+    if not relay_cfg_path.is_file():
+        return
+    try:
+        raw = json.loads(relay_cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or not isinstance(raw.get("autoCompact"), dict):
+            return
+        ac = raw["autoCompact"]
+        mins = int(cfg.get("idle_minutes") or _AUTO_COMPACT_DEFAULT_IDLE_MIN)
+        ac["enabled"] = bool(cfg.get("enabled"))
+        ac["minHumanIdle"] = f"{mins}m"
+        ac["minCompactInterval"] = f"{max(15, mins)}m"
+        tmp = relay_cfg_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(relay_cfg_path)
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
+
+
+def _save_auto_compact_config(
+    *,
+    enabled: Optional[bool] = None,
+    idle_minutes: Optional[int] = None,
+    min_context_pct: Optional[int] = None,
+) -> Dict[str, Any]:
+    with _AUTO_COMPACT_LOCK:
+        cfg = _load_auto_compact_config()
+        if isinstance(enabled, bool):
+            cfg["enabled"] = enabled
+        if idle_minutes is not None:
+            cfg["idle_minutes"] = max(_AUTO_COMPACT_MIN_IDLE_MIN, min(_AUTO_COMPACT_MAX_IDLE_MIN, int(idle_minutes)))
+        if min_context_pct is not None:
+            cfg["min_context_pct"] = max(10, min(95, int(min_context_pct)))
+        try:
+            _hub.HUB_DATA_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = _AUTO_COMPACT_PATH.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(_AUTO_COMPACT_PATH)
+        except OSError:
+            pass
+    _sync_resident_relay_auto_compact(cfg)
+    return cfg
+
+
+def _get_auto_compact_status() -> Dict[str, Any]:
+    with _AUTO_COMPACT_LOCK:
+        cfg = _load_auto_compact_config()
+        last = dict(_AUTO_COMPACT_LAST_RUN) if _AUTO_COMPACT_LAST_RUN else None
+    return {"config": cfg, "last_run": last}
+
+
+def _idle_auto_compact_loop(tmux_session: str) -> None:
+    """Background sweeper: auto-send /compact to online idle sessions once idle >= configured minutes & ctx >= threshold."""
+    time.sleep(20.0)
+    while True:
+        try:
+            cfg = _load_auto_compact_config()
+            if cfg.get("enabled"):
+                idle_s = float(int(cfg.get("idle_minutes") or _AUTO_COMPACT_DEFAULT_IDLE_MIN) * 60)
+                min_ctx = float(cfg.get("min_context_pct") or _AUTO_COMPACT_MIN_CTX_PCT)
+                cooldown_s = max(idle_s, 15.0 * 60.0)
+                now = time.time()
+
+                # 1. Online AGY / Codex tmux sessions (resident bots are handled by their own relay supervisor)
+                try:
+                    convs = _hub.load_conversations(tmux_session)
+                except Exception:
+                    convs = []
+                for conv in convs:
+                    if not conv.tmux_window_id or conv.resident_info or conv.conv_id.startswith("pending-"):
+                        continue
+                    cid = conv.conv_id
+                    if _get_conv_queue(cid):
+                        continue
+                    try:
+                        _, mtime, ctx_pct = _tail_latest_snippet_and_mtime(conv)
+                    except Exception:
+                        continue
+                    if ctx_pct is None or ctx_pct < min_ctx:
+                        continue
+                    turn_state = _inspect_structured_turn_state(conv)
+                    phase = str(turn_state.get("phase") or "unknown")
+                    if phase in ("running", "awaiting_reply", "waiting_bg"):
+                        continue
+                    last_ev_ts = float(turn_state.get("last_event_ts") or 0.0)
+                    last_act = max(mtime, last_ev_ts, _to_epoch(conv.last_modified))
+                    if last_act <= 0.0 or (now - last_act) < idle_s:
+                        continue
+                    prev = _AUTO_COMPACT_HISTORY.get(cid)
+                    if prev and ((now - prev[0]) < cooldown_s or last_act <= prev[1] + 5.0):
+                        continue
+                    pending_prompt, activity = _inspect_pane_state(conv.tmux_window_id, turn_state=turn_state)
+                    if pending_prompt or activity.get("busy"):
+                        continue
+                    ok, _ = _send_to_conv(conv, "/compact", tmux_session)
+                    if ok:
+                        ts_now = time.time()
+                        _AUTO_COMPACT_HISTORY[cid] = (ts_now, last_act)
+                        with _AUTO_COMPACT_LOCK:
+                            _AUTO_COMPACT_LAST_RUN.clear()
+                            _AUTO_COMPACT_LAST_RUN.update({
+                                "conv_id": cid,
+                                "title": conv.title or cid[:8],
+                                "engine": conv.engine or "agy",
+                                "ts": ts_now,
+                                "ctx_pct": round(float(ctx_pct), 1),
+                            })
+                        sys.stderr.write(
+                            f"[agy-hub auto-compact] triggered /compact for {conv.engine}:{cid[:8]} "
+                            f"({conv.title or cid[:8]}) idle={int((now - last_act) // 60)}m ctx={ctx_pct:.1f}%\n"
+                        )
+                        sys.stderr.flush()
+                        time.sleep(1.5)
+
+                # 2. Online Claude Code background sessions
+                try:
+                    csessions = _load_claude_sessions()
+                except Exception:
+                    csessions = []
+                for csess in csessions:
+                    if not csess.get("has_tmux") or csess.get("is_resident"):
+                        continue
+                    cid = str(csess.get("conv_id") or "")
+                    if not cid or _get_conv_queue(cid):
+                        continue
+                    ctx_pct = csess.get("context_pct")
+                    if not isinstance(ctx_pct, (int, float)) or float(ctx_pct) < min_ctx:
+                        continue
+                    last_act = float(csess.get("mtime") or _to_epoch(csess.get("last_modified")) or 0.0)
+                    if last_act <= 0.0 or (now - last_act) < idle_s:
+                        continue
+                    prev = _AUTO_COMPACT_HISTORY.get(cid)
+                    if prev and ((now - prev[0]) < cooldown_s or last_act <= prev[1] + 5.0):
+                        continue
+                    bg_lock_key = str(csess.get("claude_bg_id") or cid)[:8]
+                    try:
+                        with _cc_state.cc_session_lock(bg_lock_key):
+                            live_cc = _inspect_claude_live_state(csess, force_fg=True)
+                            if live_cc.get("busy") or live_cc.get("pending_prompt") or live_cc.get("ui_state") != "idle":
+                                continue
+                            ok, _ = _send_to_claude(csess, "/compact", verify_delivery=False)
+                    except Exception:
+                        ok = False
+                    if ok:
+                        ts_now = time.time()
+                        _AUTO_COMPACT_HISTORY[cid] = (ts_now, last_act)
+                        with _AUTO_COMPACT_LOCK:
+                            _AUTO_COMPACT_LAST_RUN.clear()
+                            _AUTO_COMPACT_LAST_RUN.update({
+                                "conv_id": cid,
+                                "title": str(csess.get("title") or cid[:8]),
+                                "engine": "claude",
+                                "ts": ts_now,
+                                "ctx_pct": round(float(ctx_pct), 1),
+                            })
+                        sys.stderr.write(
+                            f"[agy-hub auto-compact] triggered /compact for claude:{cid[:8]} "
+                            f"({csess.get('title') or cid[:8]}) idle={int((now - last_act) // 60)}m ctx={float(ctx_pct):.1f}%\n"
+                        )
+                        sys.stderr.flush()
+                        time.sleep(1.5)
+        except Exception:
+            pass
+        time.sleep(_AUTO_COMPACT_CHECK_INTERVAL_S)
+
 
 _IDEMPOTENCY_LOCK = threading.Lock()
 _IDEMPOTENCY_DONE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
@@ -6063,6 +6265,13 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(e)}, status=500)
             return
 
+        if path == "/api/auto-compact":
+            try:
+                self._send_json({"ok": True, **_get_auto_compact_status()})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=500)
+            return
+
         # Root favicon / apple-touch-icon shortcuts
         if path in ("/favicon.svg", "/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
             fname = "favicon.svg" if path.endswith(".svg") else "apple-touch-icon.png"
@@ -6507,6 +6716,29 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 lark_fallback=lark_fb,
             )
             self._send_json({"ok": True, "config": cfg})
+            return
+
+        if path == "/api/auto-compact":
+            body = self._read_json_body()
+            en = body.get("enabled") if isinstance(body.get("enabled"), bool) else None
+            mins_raw = body.get("idle_minutes")
+            mins_val: Optional[int] = None
+            if mins_raw is not None:
+                try:
+                    mins_val = int(round(float(mins_raw)))
+                except (TypeError, ValueError):
+                    self._send_json({"ok": False, "error": "invalid_idle_minutes"}, status=400)
+                    return
+            min_ctx_raw = body.get("min_context_pct")
+            min_ctx_val: Optional[int] = None
+            if min_ctx_raw is not None:
+                try:
+                    min_ctx_val = int(round(float(min_ctx_raw)))
+                except (TypeError, ValueError):
+                    self._send_json({"ok": False, "error": "invalid_min_context_pct"}, status=400)
+                    return
+            _save_auto_compact_config(enabled=en, idle_minutes=mins_val, min_context_pct=min_ctx_val)
+            self._send_json({"ok": True, **_get_auto_compact_status()})
             return
 
         if path == "/api/push/heartbeat":
@@ -7426,6 +7658,7 @@ def run_web_server(
 ) -> None:
     default_cwd = os.path.abspath(cwd or os.getcwd())
     threading.Thread(target=_queue_dispatcher_loop, args=(tmux_session,), daemon=True).start()
+    threading.Thread(target=_idle_auto_compact_loop, args=(tmux_session,), daemon=True).start()
     _hub.list_agy_models_live()
     httpd = AgyHubWebServer((host, port), tmux_session=tmux_session, default_cwd=default_cwd)
     sys.stderr.write(f"[agy-hub web] Listening on http://{host}:{port} (session={tmux_session}, cwd={default_cwd})\n")
@@ -7448,6 +7681,7 @@ def start_node_web_server(node_id: str, tmux_session: str, cwd: str) -> int:
     _NODE_MODE.update(enabled=True, node_id=node_id)
     default_cwd = os.path.abspath(cwd)
     threading.Thread(target=_queue_dispatcher_loop, args=(tmux_session,), daemon=True).start()
+    threading.Thread(target=_idle_auto_compact_loop, args=(tmux_session,), daemon=True).start()
     _hub.list_agy_models_live()
     httpd = AgyHubWebServer(("127.0.0.1", 0), tmux_session=tmux_session, default_cwd=default_cwd)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()

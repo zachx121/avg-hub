@@ -4783,6 +4783,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const cRem = cOn ? fmtCaffRem(c) : '';
       const cText = mac && cOn ? ` · ☕ 防休眠中 (${cRem})` : '';
       const cBtn = mac ? `<button class="btn-ghost" data-node-caff="${esc(n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0${cOn ? ';color:var(--ok);border-color:var(--ok)' : ''}" ${caffPending[n.node_id] ? 'disabled' : ''}>${cOn ? '☕ 关闭防休眠' : '☕ 防休眠'}</button>` : '';
+      const cmdBtn = n.online ? '' : `<button class="btn-ghost" data-node-cmd="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0">安装指令</button>`;
       return `
       <div class="push-row">
         <div class="push-row-info">
@@ -4791,7 +4792,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">
           ${cBtn}
-          <button class="btn-ghost" data-node-cmd="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" data-node-online="${n.online ? '1' : '0'}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0">安装指令</button>
+          ${cmdBtn}
           <button class="btn-ghost" data-node-rename="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0">改名</button>
           <button class="btn-ghost" data-node-rm="${esc(n.node_id)}" style="height:28px;padding:0 11px;font-size:12px;flex-shrink:0">移除</button>
         </div>
@@ -4803,7 +4804,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     $$('#nodeList [data-node-cmd]').forEach(b => b.onclick = async () => {
       const nid = b.dataset.nodeCmd;
       const lbl = b.dataset.nodeLabel || nid;
-      if (b.dataset.nodeOnline === '1' && !confirm(`节点 ${lbl} 当前在线，重新显示安装指令会轮换该节点密钥，当前连接需用新命令重装才能继续生效。确定继续吗？`)) return;
       await generateNodeInstallCmd(nid, lbl);
     });
     $$('#nodeList [data-node-rename]').forEach(b => b.onclick = async () => {

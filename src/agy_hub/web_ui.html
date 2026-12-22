@@ -4789,14 +4789,38 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           <div class="push-row-title"><span class="badge node" style="margin-right:6px">${esc(n.node_id.toUpperCase())}</span>${esc(n.label || n.node_id)}</div>
           <div class="push-row-sub ${n.online ? 'ok' : ''}">${n.online ? `在线 · ${esc(n.hostname || '')} · ${n.session_count || 0} 个对话 · 引擎 ${esc((n.engines || []).join('/') || '-')}${n.tmux === false ? ' · 无 tmux (仅 CC 可用)' : ''}${esc(cText)}` : (n.last_seen ? `离线 · 最后在线 ${esc(relTime(n.last_seen))}` : '未连接 · 等待在该机器运行安装命令')}</div>
         </div>
-        <div style="display:flex;gap:6px;flex-shrink:0">
+        <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">
           ${cBtn}
+          <button class="btn-ghost" data-node-cmd="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" data-node-online="${n.online ? '1' : '0'}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0">安装指令</button>
+          <button class="btn-ghost" data-node-rename="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0">改名</button>
           <button class="btn-ghost" data-node-rm="${esc(n.node_id)}" style="height:28px;padding:0 11px;font-size:12px;flex-shrink:0">移除</button>
         </div>
       </div>`;
     }).join('');
     $$('#nodeList [data-node-caff]').forEach(b => b.onclick = () => {
       toggleNodeCaffeinate(b.dataset.nodeCaff, 'toggle', getCaffDuration());
+    });
+    $$('#nodeList [data-node-cmd]').forEach(b => b.onclick = async () => {
+      const nid = b.dataset.nodeCmd;
+      const lbl = b.dataset.nodeLabel || nid;
+      if (b.dataset.nodeOnline === '1' && !confirm(`节点 ${lbl} 当前在线，重新显示安装指令会轮换该节点密钥，当前连接需用新命令重装才能继续生效。确定继续吗？`)) return;
+      await generateNodeInstallCmd(nid, lbl);
+    });
+    $$('#nodeList [data-node-rename]').forEach(b => b.onclick = async () => {
+      const nid = b.dataset.nodeRename;
+      const curLabel = b.dataset.nodeLabel || nid;
+      const next = prompt('输入新的容器显示名称（不断连、不影响已有会话）', curLabel);
+      if (next === null) return;
+      const clean = next.trim();
+      if (!clean || clean === curLabel) return;
+      try {
+        const d = await api('api/nodes/rename', { method: 'POST', body: JSON.stringify({ node_id: nid, label: clean }) });
+        if (state.meta && Array.isArray(d.nodes)) state.meta.nodes = d.nodes;
+        renderNodeBar();
+        renderNodeList();
+        renderSessions();
+        toast(`已改名为 ${clean}`);
+      } catch (e) { toast(String(e.message || e), true); }
     });
     $$('#nodeList [data-node-rm]').forEach(b => b.onclick = async () => {
       if (!confirm(`移除节点 ${b.dataset.nodeRm}? 其密钥立即失效, 该机器需重新安装才能接入`)) return;
@@ -4815,9 +4839,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const id = nodeSlug($('#nodeIdInput').value.trim() || 'Mac');
     $('#nodeIdPreview').textContent = id;
   });
-  $('#nodeAddBtn').onclick = async () => {
-    const label = $('#nodeIdInput').value.trim() || 'Mac';
-    const nodeId = nodeSlug(label);
+  async function generateNodeInstallCmd(nodeId, label) {
     try {
       const d = await api('api/nodes/add', { method: 'POST', body: JSON.stringify({ node_id: nodeId, label }) });
       const hub = new URL('./', location.href).href.replace(/\/$/, '');
@@ -4840,11 +4862,17 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         `fi`,
       ].join('\n');
       $('#nodeCmdRow').hidden = false;
+      try { $('#nodeCmdRow').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch {}
       await refreshNodes();
       renderNodeList();
     } catch (e) {
       toast('生成失败: ' + (e.message || e), true);
     }
+  }
+  $('#nodeAddBtn').onclick = async () => {
+    const label = $('#nodeIdInput').value.trim() || 'Mac';
+    const nodeId = nodeSlug(label);
+    await generateNodeInstallCmd(nodeId, label);
   };
   $('#nodeCmdCopyBtn').onclick = async () => {
     try { await navigator.clipboard.writeText($('#nodeCmdText').textContent); toast('已复制安装命令'); }

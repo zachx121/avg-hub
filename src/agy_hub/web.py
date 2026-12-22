@@ -6107,11 +6107,15 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/nodes":
             self._send_json({"ok": True, "nodes": _RELAY.list_nodes(), "local_node": _NODE_MODE["node_id"] or _relay.LOCAL_NODE_ID})
             return True
-        if method == "POST" and path in ("/api/nodes/add", "/api/nodes/remove"):
+        if method == "POST" and path in ("/api/nodes/add", "/api/nodes/remove", "/api/nodes/rename"):
             body = self._read_json_body()
             node_id = str(body.get("node_id") or "").strip().lower()
             if path.endswith("/remove"):
                 self._send_json({"ok": _RELAY.remove(node_id), "nodes": _RELAY.list_nodes()})
+                return True
+            if path.endswith("/rename"):
+                ok = _RELAY.rename(node_id, str(body.get("label") or "").strip())
+                self._send_json({"ok": ok, "nodes": _RELAY.list_nodes()}, status=200 if ok else 400)
                 return True
             try:
                 token = _RELAY.add(node_id, str(body.get("label") or "").strip())

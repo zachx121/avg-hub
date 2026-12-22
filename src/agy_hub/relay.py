@@ -186,6 +186,19 @@ class NodeRelay:
             self._save(data)
         return token
 
+    def rename(self, node_id: str, label: str) -> bool:
+        clean = str(label or "").strip()[:40]
+        if not clean:
+            return False
+        with self._lock:
+            data = self._load()
+            rec = data.get(node_id)
+            if not isinstance(rec, dict):
+                return False
+            rec["label"] = clean
+            self._save(data)
+        return True
+
     def remove(self, node_id: str) -> bool:
         with self._lock:
             data = self._load()

@@ -123,9 +123,98 @@ EOF
   echo "==> 已注册 launchd 常驻服务 $LABEL (开机自启, 崩溃自拉起)"
   echo "    停止: launchctl bootout gui/$(id -u)/$LABEL"
 else
-  pkill -f "$PKG/hub.py node connect" 2>/dev/null || true
-  nohup "$PY" "$PKG/hub.py" node connect >> "$LOG" 2>&1 &
-  echo "==> 已后台启动 (nohup), 日志 $LOG"
+  SUP="$DATA_DIR/node-supervisor.sh"
+  PIDF="$DATA_DIR/node-supervisor.pid"
+  cat > "$SUP" <<EOF
+#!/usr/bin/env bash
+set -u
+DATA_DIR="$DATA_DIR"
+PY="$PY"
+PKG="$PKG"
+LOG="$LOG"
+PIDF="$PIDF"
+export PATH="$BIN:\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:\$PATH"
+
+is_running() {
+  [ -f "\$PIDF" ] && kill -0 "\$(cat "\$PIDF" 2>/dev/null)" 2>/dev/null
+}
+
+case "\${1:-}" in
+  --stop)
+    if is_running; then
+      SPID="\$(cat "\$PIDF" 2>/dev/null)"
+      pkill -P "\$SPID" 2>/dev/null || true
+      kill "\$SPID" 2>/dev/null || true
+    fi
+    pkill -f "\$PKG/hub.py node connect" 2>/dev/null || true
+    rm -f "\$PIDF"
+    exit 0
+    ;;
+  --run-loop)
+    echo \$\$ > "\$PIDF"
+    trap 'pkill -P \$\$ 2>/dev/null || true; rm -f "\$PIDF"; exit 0' TERM INT
+    while true; do
+      "\$PY" "\$PKG/hub.py" node connect >> "\$LOG" 2>&1
+      RC=\$?
+      echo "\$(date '+%F %T') [supervisor] node exited (code=\$RC), restarting in 5s..." >> "\$LOG"
+      sleep 5
+    done
+    ;;
+  --ensure|"")
+    is_running && exit 0
+    nohup "\$0" --run-loop >/dev/null 2>&1 < /dev/null &
+    ;;
+esac
+EOF
+  chmod +x "$SUP"
+
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+    "$SUP" --stop 2>/dev/null || true
+    UNIT_DIR="$HOME/.config/systemd/user"
+    mkdir -p "$UNIT_DIR"
+    cat > "$UNIT_DIR/agy-hub-node.service" <<EOF
+[Unit]
+Description=AGY Hub Edge Node ($NODE_ID)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$HOME
+Environment=PATH=$BIN:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=$PY $PKG/hub.py node connect
+Restart=always
+RestartSec=5
+StandardOutput=append:$LOG
+StandardError=append:$LOG
+
+[Install]
+WantedBy=default.target
+EOF
+    systemctl --user daemon-reload
+    systemctl --user enable --now agy-hub-node.service
+    command -v loginctl >/dev/null 2>&1 && loginctl enable-linger "$USER" 2>/dev/null || true
+    echo "==> 已注册 systemd --user 常驻服务 agy-hub-node.service (开机自启, 崩溃自拉起)"
+    echo "    停止: systemctl --user disable --now agy-hub-node.service"
+  else
+    "$SUP" --stop 2>/dev/null || true
+    "$SUP"
+    AUTO_MODES="崩溃自拉起 (supervisor)"
+    if command -v crontab >/dev/null 2>&1; then
+      CRON_TAG="# agy-hub-node-keepalive"
+      CUR_CRON="$(crontab -l 2>/dev/null | grep -vF "$CRON_TAG" || true)"
+      {
+        [ -n "$CUR_CRON" ] && printf '%s\n' "$CUR_CRON"
+        printf '@reboot %s --ensure %s\n' "$SUP" "$CRON_TAG"
+        printf '*/2 * * * * %s --ensure %s\n' "$SUP" "$CRON_TAG"
+      } | crontab - 2>/dev/null && AUTO_MODES="$AUTO_MODES + crontab 开机/巡检保活" || true
+    fi
+    if [ -f "$HOME/.abox/setup.sh" ] && ! grep -qF "$SUP" "$HOME/.abox/setup.sh" 2>/dev/null; then
+      printf '\n# agy-hub-node auto-start\n[ -x "%s" ] && "%s" --ensure\n' "$SUP" "$SUP" >> "$HOME/.abox/setup.sh"
+      AUTO_MODES="$AUTO_MODES + ~/.abox/setup.sh"
+    fi
+    echo "==> 已后台启动 ($AUTO_MODES), 日志 $LOG"
+    echo "    停止: $SUP --stop"
+  fi
 fi
 
 sleep 5

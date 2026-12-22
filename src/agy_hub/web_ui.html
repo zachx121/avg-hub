@@ -5657,43 +5657,56 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
     const errCard = $('#paneErrCard');
     if (errCard) {
+      const errCid = curS ? curS.conv_id : '';
+      const dismissedMap = state.dismissedErrSigs || (state.dismissedErrSigs = {});
       if (paneErr) {
         const kind = paneErr.kind || 'error';
         const errSig = `${kind}|${paneErr.message}|${paneErr.detail || ''}`;
-        errCard.classList.remove('stalled');
-        if (errCard.dataset.errSig !== errSig) {
-          errCard.dataset.errSig = errSig;
-          const actBtnHtml = kind === 'exited'
-            ? `<button type="button" class="pane-err-btn primary" id="paneErrRecoverBtn">重新恢复会话</button>`
-            : `<button type="button" class="pane-err-btn primary" id="paneErrRetryBtn">发「继续」重试</button>`;
-          errCard.innerHTML = `
-            <div class="pane-err-top"><span>⚠</span><span>${esc(paneErr.message)}</span></div>
-            ${paneErr.detail ? `<div class="pane-err-detail">${esc(paneErr.detail)}</div>` : ''}
-            <div class="pane-err-acts">
-              ${actBtnHtml}
-              <span class="pane-err-hint">右上角更多菜单（⋮）中可切换到原始终端查看</span>
-            </div>`;
-          const rBtn = $('#paneErrRetryBtn');
-          if (rBtn) rBtn.onclick = () => sendQuickMessage('继续');
-          const recBtn = $('#paneErrRecoverBtn');
-          if (recBtn) recBtn.onclick = async () => {
-            const cur = currentSession();
-            if (!cur) return;
-            recBtn.disabled = true;
-            recBtn.textContent = '恢复中…';
-            try {
-              await api(`api/sessions/${encodeURIComponent(cur.conv_id)}/ensure-tmux`, { method: 'POST', body: '{}' });
-              toast('已重新拉起会话');
-              setTimeout(() => { loadMessages(false); loadSessions(); }, 1000);
-            } catch (err) {
-              recBtn.disabled = false;
-              recBtn.textContent = '重新恢复会话';
-              toast('恢复失败: ' + (err?.message || err), true);
-            }
-          };
+        if (errCid && dismissedMap[errCid] === errSig) {
+          errCard.classList.remove('show', 'stalled');
+        } else {
+          errCard.classList.toggle('stalled', kind === 'stalled');
+          if (errCard.dataset.errSig !== errSig) {
+            errCard.dataset.errSig = errSig;
+            const actBtnHtml = kind === 'exited'
+              ? `<button type="button" class="pane-err-btn primary" id="paneErrRecoverBtn">重新恢复会话</button>`
+              : `<button type="button" class="pane-err-btn primary" id="paneErrRetryBtn">发「继续」重试</button>`;
+            errCard.innerHTML = `
+              <div class="pane-err-top"><span>⚠</span><span>${esc(paneErr.message)}</span></div>
+              ${paneErr.detail ? `<div class="pane-err-detail">${esc(paneErr.detail)}</div>` : ''}
+              <div class="pane-err-acts">
+                ${actBtnHtml}
+                <button type="button" class="pane-err-btn" id="paneErrDismissBtn">关闭</button>
+                <span class="pane-err-hint">右上角更多菜单（⋮）中可切换到原始终端查看</span>
+              </div>`;
+            const rBtn = $('#paneErrRetryBtn');
+            if (rBtn) rBtn.onclick = () => sendQuickMessage('继续');
+            const dBtn = $('#paneErrDismissBtn');
+            if (dBtn) dBtn.onclick = () => {
+              if (errCid) dismissedMap[errCid] = errSig;
+              errCard.classList.remove('show', 'stalled');
+            };
+            const recBtn = $('#paneErrRecoverBtn');
+            if (recBtn) recBtn.onclick = async () => {
+              const cur = currentSession();
+              if (!cur) return;
+              recBtn.disabled = true;
+              recBtn.textContent = '恢复中…';
+              try {
+                await api(`api/sessions/${encodeURIComponent(cur.conv_id)}/ensure-tmux`, { method: 'POST', body: '{}' });
+                toast('已重新拉起会话');
+                setTimeout(() => { loadMessages(false); loadSessions(); }, 1000);
+              } catch (err) {
+                recBtn.disabled = false;
+                recBtn.textContent = '重新恢复会话';
+                toast('恢复失败: ' + (err?.message || err), true);
+              }
+            };
+          }
+          errCard.classList.add('show');
         }
-        errCard.classList.add('show');
       } else {
+        if (errCid && dismissedMap[errCid]) delete dismissedMap[errCid];
         errCard.classList.remove('show', 'stalled');
         if (errCard.dataset.errSig) {
           errCard.dataset.errSig = '';

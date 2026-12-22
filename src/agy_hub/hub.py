@@ -3943,7 +3943,7 @@ def print_list(cwd_only: bool, show_archived: bool) -> None:
 _BLOCKED_PROMPT_PATTERNS = [
     re.compile(r"\bAllow\s+once\b", re.I),
     re.compile(r"\bAlways\s+allow\b", re.I),
-    re.compile(r"\bDo\s+you\s+want\s+to\b", re.I),
+    re.compile(r"\bDo\s+you\s+want\s+to\s+(?:proceed|allow|run|continue|make\s+this|apply|execute|create|delete|overwrite)\b", re.I),
     re.compile(r"\bPermission\s+(required|request)\b", re.I),
     re.compile(r"\bPress\s+Enter\s+to\s+confirm\b", re.I),
     re.compile(r"\bApprove\b.*\bDeny\b", re.I),

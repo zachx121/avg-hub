@@ -3444,6 +3444,38 @@ def _update_session_attention(
 
 _TURN_STATE_CACHE: Dict[str, Tuple[int, int, str, bool, int, Dict[str, Any]]] = {}
 _TURN_STATE_CACHE_LOCK = threading.Lock()
+_MANUAL_INTERRUPTS: Dict[str, float] = {}
+_MANUAL_INTERRUPT_GRACE_SEC = 180.0
+
+
+def _record_manual_interrupt(conv_id: str) -> None:
+    """Record a recent user-initiated Esc/Ctrl+C stop so stall fallback won't false-fire."""
+    if not conv_id:
+        return
+    now_ts = time.time()
+    with _TURN_STATE_CACHE_LOCK:
+        _MANUAL_INTERRUPTS[conv_id] = now_ts
+        if len(_MANUAL_INTERRUPTS) > 256:
+            cutoff = now_ts - _MANUAL_INTERRUPT_GRACE_SEC
+            for k in [k for k, v in _MANUAL_INTERRUPTS.items() if v < cutoff]:
+                _MANUAL_INTERRUPTS.pop(k, None)
+        for ck in [ck for ck in _TURN_STATE_CACHE if f":{conv_id}:" in ck]:
+            _TURN_STATE_CACHE.pop(ck, None)
+
+
+def _has_recent_manual_interrupt(conv_id: str, last_event_ts: float) -> bool:
+    if not conv_id:
+        return False
+    with _TURN_STATE_CACHE_LOCK:
+        int_ts = _MANUAL_INTERRUPTS.get(conv_id, 0.0)
+    if not int_ts:
+        return False
+    now_ts = time.time()
+    if (now_ts - int_ts) > _MANUAL_INTERRUPT_GRACE_SEC:
+        with _TURN_STATE_CACHE_LOCK:
+            _MANUAL_INTERRUPTS.pop(conv_id, None)
+        return False
+    return last_event_ts <= 0.0 or int_ts >= (last_event_ts - 2.0)
 
 
 def _read_tail_jsonl(path: Optional[pathlib.Path], max_bytes: int = 65536) -> List[Dict[str, Any]]:
@@ -3700,6 +3732,8 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
                         ).strip()
                     if u_txt.startswith("[Request interrupted by user"):
                         last_role = "interrupted"
+                    elif u_txt.startswith(("<command-name>", "<local-command-stdout>", "<local-command-caveat>")):
+                        last_role = "compact"
                     else:
                         last_role = "user"
                     last_is_tool_result = False
@@ -3789,6 +3823,8 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
         age = max(0.0, now_ts - last_event_ts) if last_event_ts else 0.0
         if status_str in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING"):
             phase = "running"
+        elif last_step_status in ("CANCELED", "CANCELLED"):
+            phase = "idle"
         elif is_running_meta or has_running_step:
             phase = "waiting_bg"
         elif last_step_type == "CHECKPOINT":
@@ -3805,6 +3841,8 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
         elif last_step_type in ("GENERIC", "SYSTEM_MESSAGE"):
             if last_step_status == "RUNNING" or age < 6.0:
                 phase = "running"
+            elif last_step_status == "DONE":
+                phase = "idle"
             else:
                 phase = "awaiting_reply"
         elif objs:
@@ -3818,6 +3856,9 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
             sig_hash = hashlib.sha1(last_planner_text.encode("utf-8", errors="ignore")).hexdigest()[:10]
             res["turn_done_sig"] = f"agy:{last_planner_idx}:{sig_hash}"
             res["last_reply_text"] = last_planner_text
+
+    if res.get("phase") == "awaiting_reply" and _has_recent_manual_interrupt(conv.conv_id, float(res.get("last_event_ts") or 0.0)):
+        res["phase"] = "idle"
 
     with _TURN_STATE_CACHE_LOCK:
         if len(_TURN_STATE_CACHE) > 256:
@@ -4194,11 +4235,43 @@ def _inspect_pane_state(
     if not non_empty:
         return None, idle_act
 
+    def _is_divider_line(ln: str) -> bool:
+        s = ln.strip()
+        return bool(s) and set(s) <= set("─━═-_=·•│╭╮╰╯┌┐└┘├┤┬┴┼ ")
+
+    # Detect normal active input prompt bar (`>` / `›` / `❯`, or `> <draft>` sandwiched between horizontal dividers)
+    # BEFORE Layer 2 so assistant prose containing `esc to interrupt` or Braille chars cannot stuck `Working...`.
+    prompt_idx = -1
+    has_active_input_bar = False
+    for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 12), -1):
+        s_ln = non_empty[i].strip()
+        if s_ln in (">", "›", "❯"):
+            prompt_idx = i
+            has_active_input_bar = True
+            break
+        if re.match(r"^[>›❯]\s+\S", s_ln):
+            above_div = i > 0 and _is_divider_line(non_empty[i - 1])
+            below_div = any(
+                _is_divider_line(non_empty[j])
+                for j in range(i + 1, min(len(non_empty), i + 5))
+            )
+            is_codex_prompt = s_ln.startswith("›") and (
+                re.match(r"^›\s+(?:Ask Codex|Improve documentation|Explain this codebase|Find and fix|Summarize)\b", s_ln, re.I)
+                or any("for shortcuts" in non_empty[j].lower() or "context " in non_empty[j].lower() for j in range(i + 1, min(len(non_empty), i + 4)))
+            )
+            if (above_div and below_div) or is_codex_prompt:
+                prompt_idx = i
+                has_active_input_bar = True
+                break
+
     # Layer 2: Active execution / spinner line (agy Braille spinner or codex 'esc to interrupt')
-    # Pass 1: prefer the real spinner line (e.g. `⠋ Thinking...`) over footer tip lines below it
-    # such as AGY's `┕ Tip: Press Esc to interrupt generation.`.
+    # When structured turn_state is already `idle` AND an active input bar is visible, only scan
+    # below the input bar (status footer) so assistant prose / code blocks never trigger fake busy.
     activity = idle_act
-    recent_lines = non_empty[-12:]
+    if has_active_input_bar and ts_phase == "idle":
+        recent_lines = non_empty[prompt_idx + 1 :]
+    else:
+        recent_lines = non_empty[-12:]
     for ln in reversed(recent_lines):
         m_sp = _SPINNER_LINE_RE.match(ln)
         if m_sp:
@@ -4218,32 +4291,6 @@ def _inspect_pane_state(
 
     if activity["busy"]:
         return None, activity
-
-    def _is_divider_line(ln: str) -> bool:
-        s = ln.strip()
-        return bool(s) and set(s) <= set("─━═-_=·•│ ")
-
-    # Detect normal active input prompt bar (`>` / `›` / `❯`, or `> <draft>` sandwiched between horizontal dividers).
-    # Search up to bottom 12 non-empty lines so footer rows don't push `>` out of window.
-    prompt_idx = -1
-    has_active_input_bar = False
-    for i in range(len(non_empty) - 1, max(-1, len(non_empty) - 12), -1):
-        s_ln = non_empty[i].strip()
-        if s_ln in (">", "›", "❯"):
-            prompt_idx = i
-            has_active_input_bar = True
-            break
-        if re.match(r"^[>›❯]\s+\S", s_ln):
-            above_div = i > 0 and _is_divider_line(non_empty[i - 1])
-            below_div = i + 1 < len(non_empty) and _is_divider_line(non_empty[i + 1])
-            is_codex_prompt = s_ln.startswith("›") and (
-                re.match(r"^›\s+(?:Ask Codex|Improve documentation|Explain this codebase|Find and fix|Summarize)\b", s_ln, re.I)
-                or any("for shortcuts" in non_empty[j].lower() or "context " in non_empty[j].lower() for j in range(i + 1, min(len(non_empty), i + 4)))
-            )
-            if (above_div and below_div) or is_codex_prompt:
-                prompt_idx = i
-                has_active_input_bar = True
-                break
 
     # Layer 3: Interactive choice / permission approval menus
     tail = non_empty[-16:]
@@ -4401,15 +4448,36 @@ def _inspect_pane_state(
         raw_block.reverse()
 
         # 4a. Structured error lines (e.g. `⚠ NOT_FOUND (code 404): ...`, Codex `■ unexpected status 403 ...`)
+        # Never treat user-initiated interruptions or normal status notices (e.g. `■ Conversation interrupted`) as errors.
+        _non_err_notice_re = re.compile(
+            r"^[■⚠]\s*(?:Conversation\s+interrupted|Turn\s+interrupted|Interrupted\b|Model\s+changed|Switched\s+to\b|Cancelled\b|Canceled\b)",
+            re.I,
+        )
+        _strict_cli_err_re = re.compile(
+            r"^(?:■\s*(?:unexpected\s+status\s+[45]\d\d|Missing\s+environment\s+variable|stream\s+disconnected|error\b|failed\b|exceeded\b|rate\s+limit|unauthorized|forbidden)|⚠\s*(?:[A-Z][A-Z0-9_]{2,}\s*\(code\s+\d+\)|API\s+Error|Request\s+failed|Rate\s+limit|HTTP\s+[45]\d\d))",
+            re.I,
+        )
+        has_error_id = any(re.match(r"^Error\s+ID\s*:", bl, re.I) for bl in err_block)
         err_msg = ""
         err_detail = ""
         for idx_bl, bl in enumerate(err_block):
             if re.match(r"^Error\s+ID\s*:", bl, re.I):
                 err_detail = bl.strip()
-            elif bl.startswith(("⚠", "■")) or re.match(
-                r"^(?:API\s+Error|Error\s*:|Request\s+failed|Rate\s+limit|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|DEADLINE_EXCEEDED|HTTP\s+[45]\d\d|unexpected\s+status\s+[45]\d\d)\b",
-                bl,
-                re.I,
+            elif _non_err_notice_re.match(bl):
+                continue
+            elif (
+                _strict_cli_err_re.match(bl)
+                or (
+                    (ts_phase != "idle" or has_error_id)
+                    and (
+                        bl.startswith(("⚠", "■"))
+                        or re.match(
+                            r"^(?:API\s+Error|Error\s*:|Request\s+failed|Rate\s+limit|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|DEADLINE_EXCEEDED|HTTP\s+[45]\d\d|unexpected\s+status\s+[45]\d\d)\b",
+                            bl,
+                            re.I,
+                        )
+                    )
+                )
             ):
                 if not err_msg:
                     parts_err = [bl.lstrip("⚠■ ").strip()]
@@ -7766,6 +7834,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     stdout=subprocess.DEVNULL,
                 )
                 if key in ("esc", "ctrl_c"):
+                    _record_manual_interrupt(conv.conv_id)
                     _wake_queue_dispatcher(conv.conv_id)
                 flushed_queued = False
                 if key in ("esc", "ctrl_c") and body.get("flush_queued"):

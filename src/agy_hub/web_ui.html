@@ -3516,7 +3516,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           <div class="node-add" id="nodeCmdRow" hidden>
             <div class="push-row-title">安装命令</div>
             <ol class="node-steps">
-              <li>确认这台机器已安装并登录 abox-cli：未安装先执行 <code>curl -LsSf https://abox.tiktokr.org/bc/install.sh | sh</code>，再运行 <code>abox-cli login &lt;token&gt;</code></li>
+              <li>确认这台机器已安装并登录 abox-cli：未安装先执行 <code>curl -LsSf https://abox.tiktokr.org/bc/install.sh | sh</code>，再运行 <code>abox-cli login</code></li>
               <li>整段粘贴到终端执行, 日志出现 <code>online</code> 即接入成功</li>
             </ol>
             <div class="node-cmd-box">
@@ -4836,7 +4836,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         `  if ! command -v abox-cli >/dev/null 2>&1; then`,
         `    echo "未安装 abox-cli，请先安装: curl -LsSf https://abox.tiktokr.org/bc/install.sh | sh"`,
         `  fi`,
-        `  echo "未找到 ~/.abox/tokens/dev/${aboxBox}，请先运行: abox-cli login <token>"`,
+        `  echo "未找到 ~/.abox/tokens/dev/${aboxBox}，请先运行: abox-cli login"`,
         `fi`,
       ].join('\n');
       $('#nodeCmdRow').hidden = false;

@@ -7202,6 +7202,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
       const msgKey = msgEl.dataset.msgFp || msgEl.dataset.qid || msgEl.dataset.sqId || `idx:${idx}`;
       const isLatestAsst = isAsst && msgEl === lastAsstEl;
+      if (isLatestAsst && prefs && !prefs.has(msgKey)) {
+        // Lock the currently visible latest reply as expanded so sending a follow-up
+        // or receiving a new reply won't abruptly collapse what the user is still reading.
+        prefs.set(msgKey, true);
+      }
       const defaultExpanded = isLatestAsst;
       const expanded = prefs && prefs.has(msgKey) ? prefs.get(msgKey) : defaultExpanded;
 

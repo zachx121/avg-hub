@@ -5389,6 +5389,185 @@ def cmd_notify(argv: List[str]) -> None:
         sys.exit(1)
 
 
+DEV_TOOL_ORDER = ("abox-cli", "bytedcli", "briccli")
+
+
+def _build_tool_env() -> Dict[str, str]:
+    env = dict(os.environ)
+    home = pathlib.Path.home()
+    extra = [
+        str(home / ".npm-global" / "bin"),
+        str(home / ".local" / "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ]
+    cur_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+    merged: List[str] = []
+    for p in extra + cur_parts:
+        if p not in merged:
+            merged.append(p)
+    env["PATH"] = os.pathsep.join(merged)
+    return env
+
+
+def _ensure_npm_user_prefix(env: Dict[str, str]) -> Optional[str]:
+    """Ensure npm global prefix is under $HOME so `npm install -g` needs no root and persists across restarts."""
+    npm_bin = shutil.which("npm", path=env.get("PATH", ""))
+    if not npm_bin:
+        return None
+    home_str = str(pathlib.Path.home())
+    target_prefix = str(pathlib.Path.home() / ".npm-global")
+    try:
+        r = subprocess.run([npm_bin, "config", "get", "prefix"], env=env, capture_output=True, text=True, timeout=10)
+        cur_prefix = (r.stdout or "").strip()
+    except Exception:
+        cur_prefix = ""
+    if not cur_prefix or not cur_prefix.startswith(home_str):
+        try:
+            pathlib.Path(target_prefix).mkdir(parents=True, exist_ok=True)
+            subprocess.run([npm_bin, "config", "set", "prefix", target_prefix], env=env, capture_output=True, text=True, timeout=10)
+            # Persist PATH in shell rc files idempotently
+            line = 'export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$PATH"'
+            for rc_name in (".bashrc", ".zshrc"):
+                rc = pathlib.Path.home() / rc_name
+                if rc.exists():
+                    try:
+                        txt = rc.read_text(encoding="utf-8", errors="ignore")
+                        if ".npm-global/bin" not in txt:
+                            with rc.open("a", encoding="utf-8") as f:
+                                f.write(f"\n# agy-hub cli tools\n{line}\n")
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+    return npm_bin
+
+
+def _probe_tool_version(name: str, env: Dict[str, str]) -> Tuple[bool, str, str]:
+    bin_path = shutil.which(name, path=env.get("PATH", "")) or ""
+    if not bin_path:
+        return False, "", ""
+    ver = ""
+    try:
+        r = subprocess.run([bin_path, "--version"], env=env, capture_output=True, text=True, timeout=8)
+        out = (r.stdout or r.stderr or "").strip()
+        if out:
+            ver = out.splitlines()[0].strip()[:80]
+    except Exception:
+        pass
+    return True, bin_path, ver
+
+
+def check_dev_tools(names: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Inspect installation status and versions of abox-cli / bytedcli / briccli."""
+    env = _build_tool_env()
+    targets = [n for n in (names or list(DEV_TOOL_ORDER)) if n in DEV_TOOL_ORDER]
+    out: List[Dict[str, Any]] = []
+    for name in targets:
+        installed, bin_path, ver = _probe_tool_version(name, env)
+        out.append({"name": name, "installed": installed, "path": bin_path, "version": ver})
+    return out
+
+
+def install_dev_tools(
+    names: Optional[List[str]] = None,
+    progress_cb: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Install or upgrade latest abox-cli, bytedcli, and briccli."""
+    env = _build_tool_env()
+    targets = [n for n in (names or list(DEV_TOOL_ORDER)) if n in DEV_TOOL_ORDER]
+    npm_bin = _ensure_npm_user_prefix(env) if any(n in ("bytedcli", "briccli") for n in targets) else None
+    results: List[Dict[str, Any]] = []
+    for name in targets:
+        if progress_cb:
+            try:
+                progress_cb(name, "installing")
+            except Exception:
+                pass
+        ok = False
+        err = ""
+        try:
+            if name == "abox-cli":
+                r = subprocess.run(
+                    ["bash", "-lc", "curl -LsSf https://abox.tiktokr.org/bc/install.sh | sh"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                ok = r.returncode == 0
+                if not ok:
+                    err = (r.stderr or r.stdout or f"exit {r.returncode}").strip()[-240:]
+            elif name in ("bytedcli", "briccli"):
+                if not npm_bin:
+                    err = "未找到 npm，请先安装 Node.js / npm"
+                else:
+                    pkg = "@bytedance-dev/bytedcli@latest" if name == "bytedcli" else "@security_bric/briccli@latest"
+                    r = subprocess.run(
+                        [npm_bin, "install", "-g", pkg, "--registry", "https://bnpm.byted.org"],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                    )
+                    ok = r.returncode == 0
+                    if not ok:
+                        err = (r.stderr or r.stdout or f"exit {r.returncode}").strip()[-240:]
+        except subprocess.TimeoutExpired:
+            err = "安装超时"
+        except Exception as e:
+            err = str(e)[:240]
+        installed, bin_path, ver = _probe_tool_version(name, env)
+        item = {
+            "name": name,
+            "ok": bool(ok and installed),
+            "installed": installed,
+            "path": bin_path,
+            "version": ver,
+            "error": "" if (ok and installed) else (err or "未检测到可执行文件"),
+        }
+        results.append(item)
+        if progress_cb:
+            try:
+                progress_cb(name, "done" if item["ok"] else "failed")
+            except Exception:
+                pass
+    all_ok = all(r["ok"] for r in results) if results else False
+    return {"ok": all_ok, "tools": results}
+
+
+def cmd_tools(argv: List[str]) -> None:
+    p = argparse.ArgumentParser(prog="agy-hub tools", description="Install or inspect abox-cli, bytedcli, briccli.")
+    p.add_argument("action", nargs="?", default="status", choices=["status", "install"], help="Action (default: status)")
+    p.add_argument("--only", default="", help="Comma-separated subset: abox-cli,bytedcli,briccli")
+    p.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output")
+    args = p.parse_args(argv)
+    only = [x.strip() for x in args.only.split(",") if x.strip()] if args.only else None
+    if args.action == "status":
+        items = check_dev_tools(only)
+        if args.as_json:
+            print(json.dumps({"ok": True, "tools": items}, ensure_ascii=False, indent=2))
+            return
+        for it in items:
+            st = f"已安装 ({it['version'] or it['path']})" if it["installed"] else "未安装"
+            print(f"  {it['name']:<10} {st}")
+        return
+    if not args.as_json:
+        print("==> 安装/更新最新 CLI (abox-cli / bytedcli / briccli)...", flush=True)
+    res = install_dev_tools(only)
+    if args.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        for it in res["tools"]:
+            if it["ok"]:
+                print(f"  [OK]   {it['name']:<10} {it['version'] or it['path']}", flush=True)
+            else:
+                print(f"  [FAIL] {it['name']:<10} {it['error']}", flush=True)
+        print("  首次使用请按需登录: abox-cli login | bytedcli --site i18n-tt auth login | briccli login", flush=True)
+    if not res["ok"]:
+        sys.exit(1)
+
+
 def main() -> None:
     os.environ.setdefault("ESCDELAY", "25")
     locale.setlocale(locale.LC_ALL, "")
@@ -5423,6 +5602,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] == "_llmgw-exec":
         _llmgw_exec_main(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "tools":
+        cmd_tools(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "web":
         _this_dir = pathlib.Path(__file__).resolve().parent

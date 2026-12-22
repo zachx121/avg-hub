@@ -3502,7 +3502,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
       <!-- 4. 多端节点 -->
       <section class="settings-sec" id="setSecNodes">
-        <div class="settings-sec-title"><span>多端节点</span><span style="font-size:11px;font-weight:500;color:var(--ink3)">Mac 等本机 Agent 接入</span></div>
+        <div class="settings-sec-title">
+          <span>多端节点</span>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span style="font-size:11px;font-weight:500;color:var(--ink3)">Mac / DevBox 接入</span>
+            <button type="button" class="btn-ghost" id="aboxToolsSyncBtn" style="height:22px;padding:0 8px;font-size:11px;border-radius:5px" title="安装/更新本机最新 abox-cli / bytedcli / briccli">同步本机 CLI</button>
+          </div>
+        </div>
         <div class="push-card">
           <div id="nodeList"></div>
           <div class="node-add">
@@ -3516,8 +3522,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           <div class="node-add" id="nodeCmdRow" hidden>
             <div class="push-row-title">安装命令</div>
             <ol class="node-steps">
-              <li>确认这台机器已安装并登录 abox-cli：未安装先执行 <code>curl -LsSf https://abox.tiktokr.org/bc/install.sh | sh</code>，再运行 <code>abox-cli login</code></li>
-              <li>整段粘贴到终端执行, 日志出现 <code>online</code> 即接入成功</li>
+              <li>整段粘贴到目标机器终端执行（若未安装 <code>abox-cli</code> 会自动安装，首次登录需执行一次 <code>abox-cli login</code>）</li>
+              <li>接入时会自动安装/更新最新 <code>abox-cli</code> / <code>bytedcli</code> / <code>briccli</code>，日志出现 <code>online</code> 即接入成功</li>
             </ol>
             <div class="node-cmd-box">
               <pre id="nodeCmdText"></pre>
@@ -4783,6 +4789,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const cRem = cOn ? fmtCaffRem(c) : '';
       const cText = mac && cOn ? ` · ☕ 防休眠中 (${cRem})` : '';
       const cBtn = mac ? `<button class="btn-ghost" data-node-caff="${esc(n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0${cOn ? ';color:var(--ok);border-color:var(--ok)' : ''}" ${caffPending[n.node_id] ? 'disabled' : ''}>${cOn ? '☕ 关闭防休眠' : '☕ 防休眠'}</button>` : '';
+      const toolsBtn = n.online ? `<button class="btn-ghost" data-node-tools="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0" title="在该节点安装/更新最新 abox-cli / bytedcli / briccli" ${toolsPending[n.node_id] ? 'disabled' : ''}>${toolsPending[n.node_id] ? '同步中…' : '同步 CLI'}</button>` : '';
       const cmdBtn = `<button type="button" class="btn-ghost" data-node-cmd="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" data-node-online="${n.online ? '1' : '0'}" style="height:20px;padding:0 6px;font-size:11px;line-height:18px;border-radius:5px;color:var(--ink2);margin-left:6px;vertical-align:1px;font-weight:400">查看安装指令</button>`;
       return `
       <div class="push-row">
@@ -4792,6 +4799,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">
           ${cBtn}
+          ${toolsBtn}
           <button class="btn-ghost" data-node-rename="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0">改名</button>
           <button class="btn-ghost" data-node-rm="${esc(n.node_id)}" style="height:28px;padding:0 11px;font-size:12px;flex-shrink:0">移除</button>
         </div>
@@ -4799,6 +4807,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }).join('');
     $$('#nodeList [data-node-caff]').forEach(b => b.onclick = () => {
       toggleNodeCaffeinate(b.dataset.nodeCaff, 'toggle', getCaffDuration());
+    });
+    $$('#nodeList [data-node-tools]').forEach(b => b.onclick = () => {
+      syncNodeCliTools(b.dataset.nodeTools, b.dataset.nodeLabel || b.dataset.nodeTools);
     });
     $$('#nodeList [data-node-cmd]').forEach(b => b.onclick = async () => {
       const nid = b.dataset.nodeCmd;
@@ -4839,6 +4850,47 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const id = nodeSlug($('#nodeIdInput').value.trim() || 'Mac');
     $('#nodeIdPreview').textContent = id;
   });
+  const toolsPending = {};
+  async function syncNodeCliTools(nodeId, label) {
+    if (toolsPending[nodeId]) return;
+    toolsPending[nodeId] = true;
+    if (nodeId === 'abox') {
+      const b = $('#aboxToolsSyncBtn');
+      if (b) { b.disabled = true; b.textContent = '同步中…'; }
+    } else {
+      renderNodeList();
+    }
+    try {
+      await api(`api/nodes/${encodeURIComponent(nodeId)}/tools/install`, { method: 'POST', body: '{}' });
+      toast(`已在 ${label} 启动 CLI 更新 (abox-cli / bytedcli / briccli)…`);
+      const deadline = Date.now() + 240000;
+      let finalRes = null;
+      while (Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 2500));
+        const st = await api(`api/nodes/${encodeURIComponent(nodeId)}/tools/status`).catch(() => null);
+        if (st && !st.running) { finalRes = st; break; }
+      }
+      if (finalRes && Array.isArray(finalRes.tools)) {
+        const parts = finalRes.tools.map(t => t.ok ? `${t.name}✓` : `${t.name}✗(${t.error || '失败'})`);
+        toast(`${label} CLI 同步完成: ${parts.join(' · ')}`, !finalRes.last_ok);
+      } else {
+        toast(`${label} CLI 仍在后台安装，稍后可查看版本`);
+      }
+    } catch (e) {
+      toast(`${label} CLI 同步失败: ${e.message || e}`, true);
+    } finally {
+      toolsPending[nodeId] = false;
+      if (nodeId === 'abox') {
+        const b = $('#aboxToolsSyncBtn');
+        if (b) { b.disabled = false; b.textContent = '同步本机 CLI'; }
+      } else {
+        renderNodeList();
+      }
+    }
+  }
+  const _aboxToolsBtn = $('#aboxToolsSyncBtn');
+  if (_aboxToolsBtn) _aboxToolsBtn.onclick = () => syncNodeCliTools('abox', 'Abox');
+
   async function generateNodeInstallCmd(nodeId, label) {
     try {
       const d = await api('api/nodes/add', { method: 'POST', body: JSON.stringify({ node_id: nodeId, label }) });
@@ -4848,6 +4900,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const aboxBox = seg.includes('_') ? seg.slice(seg.indexOf('_') + 1) : seg;
       $('#nodeCmdText').textContent = [
         // if/else instead of exit: the user pastes this into an interactive shell, exit would close it
+        `export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"`,
+        `if ! command -v abox-cli >/dev/null 2>&1; then`,
+        `  echo "==> 未检测到 abox-cli，自动安装中..."`,
+        `  curl -LsSf https://abox.tiktokr.org/bc/install.sh | sh`,
+        `fi`,
         `if [ -s ~/.abox/tokens/dev/${aboxBox} ]; then`,
         `  export ABOX_TOKEN="$(cat ~/.abox/tokens/dev/${aboxBox})"`,
         `  curl -fsSL -H "Authorization: Bearer $ABOX_TOKEN" \\`,
@@ -4855,9 +4912,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         `    | HUB_URL="${hub}" NODE_ID="${d.node_id}" \\`,
         `      NODE_TOKEN="${d.node_token}" bash`,
         `else`,
-        `  if ! command -v abox-cli >/dev/null 2>&1; then`,
-        `    echo "未安装 abox-cli，请先安装: curl -LsSf https://abox.tiktokr.org/bc/install.sh | sh"`,
-        `  fi`,
         `  echo "未找到 ~/.abox/tokens/dev/${aboxBox}，请先运行: abox-cli login"`,
         `fi`,
       ].join('\n');

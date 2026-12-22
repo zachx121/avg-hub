@@ -107,7 +107,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
     <string>$PY</string><string>$PKG/hub.py</string><string>node</string><string>connect</string>
   </array>
   <key>EnvironmentVariables</key><dict>
-    <key>PATH</key><string>$BIN:/opt/homebrew/bin:/usr/local/bin:$PATH</string>
+    <key>PATH</key><string>$BIN:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH</string>
     <key>LANG</key><string>en_US.UTF-8</string>
   </dict>
   <key>WorkingDirectory</key><string>$HOME</string>
@@ -133,7 +133,7 @@ PY="$PY"
 PKG="$PKG"
 LOG="$LOG"
 PIDF="$PIDF"
-export PATH="$BIN:\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:\$PATH"
+export PATH="$BIN:\$HOME/.npm-global/bin:\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:\$PATH"
 
 is_running() {
   [ -f "\$PIDF" ] && kill -0 "\$(cat "\$PIDF" 2>/dev/null)" 2>/dev/null
@@ -180,7 +180,7 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=$HOME
-Environment=PATH=$BIN:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=$BIN:$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=$PY $PKG/hub.py node connect
 Restart=always
 RestartSec=5
@@ -220,3 +220,7 @@ fi
 sleep 5
 echo "==> 最近日志 ($LOG):"
 tail -n 5 "$LOG" 2>/dev/null || true
+
+if [ "${SKIP_TOOLS:-0}" != "1" ]; then
+  "$PY" "$PKG/hub.py" tools install || echo "!! 部分 CLI 安装失败（不影响节点运行），可稍后重跑: agy-hub tools install"
+fi

@@ -221,6 +221,58 @@ def control_caffeinate(action: str = "toggle", duration_s: int = 7200) -> Tuple[
         }
 
 
+# ---------------------------------------------------------------------------
+# Dev CLI tools sync (abox-cli / bytedcli / briccli) — local & edge node
+# ---------------------------------------------------------------------------
+_TOOLS_SYNC_LOCK = threading.Lock()
+_TOOLS_SYNC_STATE: Dict[str, Any] = {
+    "running": False,
+    "current": "",
+    "started_at": 0.0,
+    "finished_at": 0.0,
+    "last_ok": None,
+    "tools": [],
+}
+
+
+def get_tools_sync_status() -> Dict[str, Any]:
+    with _TOOLS_SYNC_LOCK:
+        snap = dict(_TOOLS_SYNC_STATE)
+        snap["tools"] = list(_TOOLS_SYNC_STATE.get("tools") or [])
+    if not snap["running"] and not snap["tools"]:
+        snap["tools"] = _hub.check_dev_tools()
+    return {"ok": True, **snap}
+
+
+def start_tools_sync(only: Optional[List[str]] = None) -> Tuple[int, Dict[str, Any]]:
+    with _TOOLS_SYNC_LOCK:
+        if _TOOLS_SYNC_STATE["running"]:
+            return 200, {"ok": True, "already_running": True, **_TOOLS_SYNC_STATE}
+        _TOOLS_SYNC_STATE["running"] = True
+        _TOOLS_SYNC_STATE["current"] = "starting"
+        _TOOLS_SYNC_STATE["started_at"] = time.time()
+        _TOOLS_SYNC_STATE["last_ok"] = None
+
+    def _worker() -> None:
+        def _cb(name: str, stage: str) -> None:
+            with _TOOLS_SYNC_LOCK:
+                _TOOLS_SYNC_STATE["current"] = f"{name} ({stage})"
+
+        try:
+            res = _hub.install_dev_tools(only, progress_cb=_cb)
+        except Exception as e:
+            res = {"ok": False, "tools": [], "error": str(e)}
+        with _TOOLS_SYNC_LOCK:
+            _TOOLS_SYNC_STATE["running"] = False
+            _TOOLS_SYNC_STATE["current"] = ""
+            _TOOLS_SYNC_STATE["finished_at"] = time.time()
+            _TOOLS_SYNC_STATE["last_ok"] = bool(res.get("ok"))
+            _TOOLS_SYNC_STATE["tools"] = res.get("tools") or []
+
+    threading.Thread(target=_worker, name="tools-sync", daemon=True).start()
+    return 200, get_tools_sync_status()
+
+
 def _deliver_local_message(target: str, text: str, wake: bool, sender: str) -> Tuple[int, Dict[str, Any]]:
     """Deliver an already-formatted message to a conversation on THIS machine via `agy-hub send --raw`."""
     cmd = [sys.executable, str(_THIS_DIR / "hub.py"), "send", target, "--raw", "--stdin", "--allow-self"]
@@ -6049,8 +6101,19 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
     def _handle_node_routes(self, method: str, parsed: urllib.parse.SplitResult) -> bool:
         """Multi-node relay endpoints and transparent forwarding of `<node>:<conv_id>` requests. True if handled."""
         path = parsed.path
-        if not (path.startswith("/api/node") or path.startswith("/api/sessions") or path == "/api/caffeinate"):
+        if not (path.startswith("/api/node") or path.startswith("/api/sessions") or path == "/api/caffeinate" or path.startswith("/api/tools/")):
             return False
+
+        # --- local host dev CLI tools sync (abox-cli / bytedcli / briccli) ---
+        if path == "/api/tools/status" and method == "GET":
+            self._send_json(get_tools_sync_status())
+            return True
+        if path == "/api/tools/install" and method == "POST":
+            body = self._read_json_body()
+            only = body.get("only") if isinstance(body.get("only"), list) else None
+            st, res = start_tools_sync(only)
+            self._send_json(res, status=st)
+            return True
 
         # --- local host caffeinate (executed on macOS edge node or local macOS Hub) ---
         if path == "/api/caffeinate":
@@ -6132,6 +6195,23 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             st, res = _RELAY.call(node_id, method, "/api/caffeinate", body, timeout=15)
             if st == 200 and isinstance(res, dict) and res.get("ok"):
                 _RELAY.set_caffeinate(node_id, res)
+            self._send_json(res if isinstance(res, dict) else {"ok": False, "detail": str(res)}, status=st)
+            return True
+
+        m_tools = re.fullmatch(r"/api/nodes/([^/]+)/tools/(status|install)", path)
+        if m_tools and method in ("GET", "POST"):
+            node_id = urllib.parse.unquote(m_tools.group(1)).strip().lower()
+            sub = m_tools.group(2)
+            body = self._read_json_body() if method == "POST" else None
+            if node_id in ("abox", _relay.LOCAL_NODE_ID):
+                if sub == "status":
+                    self._send_json(get_tools_sync_status())
+                else:
+                    only = body.get("only") if isinstance(body, dict) and isinstance(body.get("only"), list) else None
+                    st, res = start_tools_sync(only)
+                    self._send_json(res, status=st)
+                return True
+            st, res = _RELAY.call(node_id, method, f"/api/tools/{sub}", body, timeout=20)
             self._send_json(res if isinstance(res, dict) else {"ok": False, "detail": str(res)}, status=st)
             return True
 

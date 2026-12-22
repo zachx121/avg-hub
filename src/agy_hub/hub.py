@@ -485,6 +485,34 @@ def sync_claude_resume_fork(
         except Exception:
             pass
 
+    # Migrate project assignment, workspace milestones & resources onto the forked session
+    projects_path = HUB_DATA_DIR / "session-projects.json"
+    try:
+        if projects_path.is_file():
+            pdata = json.loads(projects_path.read_text(encoding="utf-8"))
+            assigns = pdata.get("assignments") if isinstance(pdata, dict) else None
+            if isinstance(assigns, dict) and old_conv_id in assigns:
+                proj_name = assigns.pop(old_conv_id)
+                if proj_name:
+                    assigns[new_conv_id] = proj_name
+                tmp_p = projects_path.with_suffix(".tmp")
+                tmp_p.write_text(json.dumps(pdata, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp_p, projects_path)
+    except Exception:
+        pass
+    try:
+        ms, _ = load_hub_tasklist(old_conv_id)
+        if ms:
+            save_hub_tasklist(new_conv_id, ms)
+    except Exception:
+        pass
+    try:
+        res_items, _ = load_hub_resources(old_conv_id)
+        if res_items:
+            save_hub_resources(new_conv_id, res_items, preserve_user_renamed=False)
+    except Exception:
+        pass
+
     # Archive the superseded old shell (new session already contains its full transcript)
     _save_ext_meta_field(old_uid, "archived", True)
     return new_conv_id, new_conv_id[:8]

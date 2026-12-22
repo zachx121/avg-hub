@@ -4588,6 +4588,11 @@ def _finalize_new_session_bg(
                     was_pinned=bool(handoff_from.get("pinned")),
                     new_conv=matched,
                 )
+            else:
+                try:
+                    _migrate_session_project(f"pending-{win_id}", matched.conv_id)
+                except Exception:
+                    pass
             _invalidate_sessions_cache()
             return
         if not has_win and (time.time() - _FRESH_LAUNCH_WINDOWS.get(win_id, 0.0)) > 5.0:
@@ -4668,7 +4673,9 @@ def _send_to_conv(conv: _hub.Conversation, message: str, session: str) -> Tuple[
             _migrate_session_project(conv.conv_id, bound_conv.conv_id)
             _invalidate_sessions_cache()
             res["new_conv_id"] = bound_conv.conv_id
-            res["session"] = _serialize_conv(bound_conv)
+            ser = _serialize_conv(bound_conv)
+            ser["project"] = _load_session_projects()["assignments"].get(bound_conv.conv_id, "")
+            res["session"] = ser
         return True, res
 
     # Deliver using agy-hub send --raw --stdin so user sees their exact prompt (no cross-agent envelope)
@@ -6180,6 +6187,16 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             res = _relay.prefix_ids(res, target_node)
             if isinstance(res.get("session"), dict):
                 res["session"]["node"] = target_node
+            if m and res.get("new_conv_id"):
+                old_ns_id = urllib.parse.unquote(m.group(1))
+                new_ns_id = str(res["new_conv_id"])
+                if new_ns_id and new_ns_id != old_ns_id:
+                    try:
+                        _migrate_session_project(old_ns_id, new_ns_id)
+                    except Exception:
+                        pass
+                    if isinstance(res.get("session"), dict) and not res["session"].get("project"):
+                        res["session"]["project"] = _load_session_projects()["assignments"].get(new_ns_id, "")
         self._send_json(res if res is not None else {"ok": False, "error": "empty_reply"}, status=status)
         return True
 

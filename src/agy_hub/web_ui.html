@@ -8102,7 +8102,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (sendRes && sendRes.new_conv_id && (state.selectedId === targetConvId || state.selectedId === convId)) {
         const newId = sendRes.new_conv_id;
         const oldStub = state.sessions.find(x => x.conv_id === targetConvId || x.conv_id === convId);
-        const migratedStub = sendRes.session || (oldStub ? {
+        const migratedStub = sendRes.session ? {
+          ...sendRes.session,
+          project: sendRes.session.project || (oldStub && oldStub.project) || '',
+        } : (oldStub ? {
           ...oldStub,
           conv_id: newId,
           short_id: newId.split(':').pop().slice(0, 8),

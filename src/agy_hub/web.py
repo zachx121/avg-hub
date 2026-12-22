@@ -6574,7 +6574,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                             not show_arch
                             and c.step_count == 0
                             and not c.tmux_window_id
-                            and c.status not in ("working", "STARTING", "CASCADE_RUN_STATUS_RUNNING")
+                            and not c.is_open_lock
+                            and not c.conv_id.startswith("pending-")
                             and not c.resident_info
                             and not c.pinned
                         ):

@@ -1228,7 +1228,7 @@ def _find_codex_state_db() -> Optional[pathlib.Path]:
 def available_engines() -> List[str]:
     """Return list of locally available CLI agent engines in priority order."""
     engines: List[str] = ["agy"]
-    if shutil.which("codex") or _find_codex_state_db() is not None:
+    if shutil.which("codex") or _find_ttadk_bin() or _find_codex_state_db() is not None:
         engines.append("codex")
     return engines
 
@@ -1257,6 +1257,8 @@ def _find_ttadk_bin() -> str:
         return found
     for cand in (
         pathlib.Path.home() / ".npm-global" / "bin" / "ttadk",
+        pathlib.Path.home() / ".local" / "bin" / "ttadk",
+        pathlib.Path("/opt/homebrew/bin/ttadk"),
         pathlib.Path("/usr/local/bin/ttadk"),
     ):
         try:
@@ -1265,6 +1267,39 @@ def _find_ttadk_bin() -> str:
         except OSError:
             pass
     return ""
+
+
+def _is_llmbox_codex_wrapper(codex_bin: str) -> bool:
+    """Return True if `codex` is Abox's llmbox wrapper script (e.g. exec $HOME/.llmbox/bin/codex-launcher)."""
+    if not codex_bin:
+        return False
+    try:
+        p = pathlib.Path(codex_bin)
+        if p.is_file() and p.stat().st_size <= 4096:
+            head = p.read_text(encoding="utf-8", errors="ignore")[:512]
+            if "codex-launcher" in head or ".llmbox" in head or "ttadk" in head:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _default_codex_cmd() -> List[str]:
+    """Resolve base command for Codex: honor AGY_HUB_CODEX_CMD, keep Abox llmbox wrapper, else prefer `ttadk codex`."""
+    override = (os.environ.get("AGY_HUB_CODEX_CMD") or "").strip()
+    if override:
+        return shlex.split(override)
+    codex_bin = shutil.which("codex") or ""
+    if codex_bin and _is_llmbox_codex_wrapper(codex_bin):
+        return ["codex"]
+    ttadk_bin = _find_ttadk_bin()
+    if ttadk_bin:
+        return [ttadk_bin, "codex"]
+    return ["codex"]
+
+
+def _is_ttadk_codex_cmd(base: List[str]) -> bool:
+    return len(base) >= 2 and pathlib.Path(base[0]).name == "ttadk" and base[1] == "codex"
 
 
 def _read_ttadk_sso_token(allow_cli: bool = False) -> Tuple[str, str]:
@@ -1625,7 +1660,11 @@ def _llmgw_exec_main(argv: List[str]) -> None:
 
 def engine_resume_cmd(conv: Conversation, model: Optional[str] = None) -> List[str]:
     if conv.engine == "codex":
-        base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
+        base = _default_codex_cmd()
+        if _is_ttadk_codex_cmd(base):
+            resolved_m = resolve_model_alias("codex", model) if model else (conv.model_label or "gpt-5.6-terra")
+            if resolved_m:
+                base = base + ["-m", resolved_m]
         return base + ["--dangerously-bypass-approvals-and-sandbox", "-c", "check_for_update_on_startup=false", "resume", conv.conv_id]
     agy_args = ["agy", "--dangerously-skip-permissions", "-r", conv.conv_id]
     resolved_m = resolve_model_alias("agy", model) if model else None
@@ -1706,10 +1745,13 @@ def engine_new_cmd(engine: str, prompt: str, model: Optional[str] = None, effort
         return _wrap_agy_cmd(cmd, llmgw_app=eff_app, model=resolved_model)
     resolved_model = resolve_model_alias(engine, model)
     if engine == "codex":
-        base = shlex.split(os.environ.get("AGY_HUB_CODEX_CMD", "codex"))
+        base = _default_codex_cmd()
+        if _is_ttadk_codex_cmd(base):
+            eff_model = resolved_model or "gpt-5.6-terra"
+            base = base + ["-m", eff_model]
+        elif resolved_model:
+            base = base + ["-m", resolved_model]
         base += ["--dangerously-bypass-approvals-and-sandbox", "-c", "check_for_update_on_startup=false"]
-        if resolved_model:
-            base += ["-m", resolved_model]
         eff = (effort or "medium").strip()
         if eff:
             base += ["-c", f"model_reasoning_effort={eff}"]

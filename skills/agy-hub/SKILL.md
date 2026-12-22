@@ -82,6 +82,7 @@ EOF
 - `--effort`：思考深度（`low|medium|high|xhigh|max`）；`codex` 引擎未显式指定时默认 **`medium`**（覆盖各模型自身的 `low`/`high` 默认值）。
 - `--title`：新会话初始化后自动重命名为该标题。
 - `--cwd`：工作目录（默认当前目录；**推荐优先传已信任的 `/root/workspace`**，避免首次进入子目录触发 AGY 的「信任此文件夹」交互弹窗）。
+- `--node <node_id>`：在远程节点（如 `boe-devbox`、`macbook-office`）上拉起新对话（`--cwd` 省略时用该节点默认目录）。**⚠️ 跨节点回信必须带节点前缀**：在 prompt 中让对方回信时，务必写 `agy-hub send abox:<你的short_id>`（不要漏掉 `abox:` 前缀，否则对方会在自己本机查找并报 `not_found`）。
 - 后台静默拉起（`-d`，不抢用户当前屏幕焦点），默认最多等 10 秒绑定并返回 JSON（含 `conversation_id`、`short_id`、`tmux_target`），后续可用 `agy-hub send <short_id>` 跟进。
 
 ## 4. 收到跨对话来信时的回复约定

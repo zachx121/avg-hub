@@ -4194,7 +4194,7 @@ def _inspect_pane_state(
     footer_text = "\n".join(tail[-5:])
 
     modal_footer_re = re.compile(
-        r"enter\s+(?:to\s+)?(?:select|confirm|submit)|↑/↓\s*(?:to\s*)?(?:navigate|move|select)|use\s+arrow\s+keys|esc\s+to\s+cancel|tab\s+to\s+toggle|\[y/n\]|\(y/n\)",
+        r"enter\s+(?:to\s+)?(?:select|confirm|submit|continue)|↑/↓\s*(?:to\s*)?(?:navigate|move|select)|use\s+arrow\s+keys|esc\s+to\s+cancel|tab\s+to\s+toggle|\[y/n\]|\(y/n\)",
         re.I,
     )
     has_modal_footer = bool(modal_footer_re.search(footer_text))

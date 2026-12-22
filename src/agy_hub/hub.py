@@ -5568,6 +5568,30 @@ def cmd_tools(argv: List[str]) -> None:
         sys.exit(1)
 
 
+def cmd_nodes(argv: List[str]) -> None:
+    p = argparse.ArgumentParser(prog="agy-hub nodes", description="List connected edge nodes and their available engines.")
+    p.add_argument("--json", action="store_true", dest="as_json", help="Print raw JSON output")
+    args = p.parse_args(argv)
+    status, res = _hub_call("GET", "api/nodes")
+    if status != 200 or not isinstance(res, dict) or not res.get("ok"):
+        sys.stderr.write(json.dumps({"ok": False, "error": res.get("error") if isinstance(res, dict) else f"http_{status}", "detail": res}, ensure_ascii=False) + "\n")
+        sys.exit(1)
+    nodes = res.get("nodes") if isinstance(res.get("nodes"), list) else []
+    if args.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    if not nodes:
+        print("暂无接入的远程节点（当前仅本机 abox 可用）。")
+        return
+    for n in nodes:
+        nid = str(n.get("node_id") or "")
+        lbl = str(n.get("label") or nid)
+        st = "online" if n.get("online") else "offline"
+        engs = ",".join(n.get("engines") or []) or "-"
+        cwd = str(n.get("default_cwd") or "")
+        print(f"  {nid:<18} {st:<8} engines=[{engs}]  label={lbl}  cwd={cwd}")
+
+
 def main() -> None:
     os.environ.setdefault("ESCDELAY", "25")
     locale.setlocale(locale.LC_ALL, "")
@@ -5602,6 +5626,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] == "_llmgw-exec":
         _llmgw_exec_main(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "nodes":
+        cmd_nodes(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "tools":
         cmd_tools(sys.argv[2:])

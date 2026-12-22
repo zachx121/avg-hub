@@ -6995,6 +6995,22 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             if engine not in ("agy", "codex", "claude"):
                 self._send_json({"ok": False, "error": "invalid_engine"}, status=400)
                 return
+            installed_engines = [
+                e for e, ok_e in (
+                    ("agy", bool(shutil.which("agy"))),
+                    ("codex", bool(shutil.which("codex") or _hub._find_ttadk_bin())),
+                    ("claude", bool(shutil.which("claude"))),
+                ) if ok_e
+            ]
+            if engine not in installed_engines:
+                avail_s = ", ".join(installed_engines) if installed_engines else "无"
+                self._send_json({
+                    "ok": False,
+                    "error": "engine_not_installed",
+                    "detail": f"当前节点未安装 {engine}，可用引擎: {avail_s}",
+                    "available_engines": installed_engines,
+                }, status=400)
+                return
             model = str(body.get("model") or "").strip() or None
             effort = str(body.get("effort") or "").strip() or None
             title = str(body.get("title") or "").strip() or None

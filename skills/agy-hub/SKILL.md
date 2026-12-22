@@ -82,7 +82,9 @@ EOF
 - `--effort`：思考深度（`low|medium|high|xhigh|max`）；`codex` 引擎未显式指定时默认 **`medium`**（覆盖各模型自身的 `low`/`high` 默认值）。
 - `--title`：新会话初始化后自动重命名为该标题。
 - `--cwd`：工作目录（默认当前目录；**推荐优先传已信任的 `/root/workspace`**，避免首次进入子目录触发 AGY 的「信任此文件夹」交互弹窗）。
-- `--node <node_id>`：在远程节点（如 `boe-devbox`、`macbook-office`）上拉起新对话（`--cwd` 省略时用该节点默认目录）。**⚠️ 跨节点回信必须带节点前缀**：在 prompt 中让对方回信时，务必写 `agy-hub send abox:<你的short_id>`（不要漏掉 `abox:` 前缀，否则对方会在自己本机查找并报 `not_found`）。
+- `--node <node_id>`：在远程节点（如 `boe-devbox`、`macbook-office`）上拉起新对话（`--cwd` 省略时用该节点默认目录）。
+  - **⚠️ 拉起前先查节点可用引擎**：先执行 `agy-hub nodes` 查看目标节点在线状态与 `engines` 列表（例如 `boe-devbox` 仅装了 `codex` 未装 `agy`），**只能选用目标节点已安装的引擎**；在 `codex` 引擎下用 Gemini（`gemini-4-neon`）时保持 `--engine codex --model gemini-4-neon`，不要误切 `--engine agy`。
+  - **⚠️ 跨节点回信必须带节点前缀**：在 prompt 中让对方回信时，务必写 `agy-hub send abox:<你的short_id>`（不要漏掉 `abox:` 前缀，否则对方会在自己本机查找并报 `not_found`）。
 - 后台静默拉起（`-d`，不抢用户当前屏幕焦点），默认最多等 10 秒绑定并返回 JSON（含 `conversation_id`、`short_id`、`tmux_target`），后续可用 `agy-hub send <short_id>` 跟进。
 
 ## 4. 收到跨对话来信时的回复约定
@@ -97,7 +99,8 @@ EOF
 
 ### 4.1 跨机器节点（Abox / Mac 等）
 
-Abox 上的 AGY Hub 是中心节点（节点名 `abox`），Mac 等机器以「节点」身份接入（在 WebApp 设置 -> 多端节点里生成安装命令）。跨机器时 ID 带节点前缀 `<节点>:<short_id>`：
+Abox 上的 AGY Hub 是中心节点（节点名 `abox`），Mac / BOE-Devbox 等机器以「节点」身份接入（在 WebApp 设置 -> 多端节点里生成安装命令）。跨机器时 ID 带节点前缀 `<节点>:<short_id>`：
+- `agy-hub nodes`（或 `--json`）：查看所有接入节点的在线状态、可用 `engines`（如 `codex` / `agy` / `claude`）及默认目录；跨节点拉起对话前先查它，避免选到未安装的引擎。
 - `agy-hub list` 末尾会列出其他节点的对话（如 `mac:3f9a12c0`）；`--json` 中带 `node` 字段。
 - `agy-hub send mac:3f9a12c0 "..."`：经 Hub 转发到 Mac 本机投递；在 Mac 上给 Abox 对话发消息用 `abox:<short_id>`。不带前缀的 ID 只在本机查找。
 - `agy-hub new --node mac --engine claude --title "..." "<首条消息>"`：在 Mac 上拉起新对话（`--cwd` 省略时用该节点默认目录）。

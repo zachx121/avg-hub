@@ -22,8 +22,8 @@ import pathlib
 import platform
 import shutil
 import socket
+import subprocess
 import sys
-import tarfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -63,7 +63,7 @@ class EdgeNode:
     def run(self) -> None:
         from agy_hub import web as _web
 
-        if (_THIS_DIR / ".node-bundle").exists():
+        if (_THIS_DIR / ".node-bundle").exists() or (pathlib.Path.home() / ".agy-hub" / ".node-git-managed").exists():
             _ensure_cli_wrapper()
             _ensure_skill_links()
 
@@ -120,45 +120,27 @@ class EdgeNode:
         if status != 200:
             raise RuntimeError(self._explain(status, res))
         hub_ver = str(res.get("hub_version") or "")
-        # Only installs made by node_install.sh carry the marker; never overwrite a git checkout.
-        managed = (_THIS_DIR / ".node-bundle").exists()
-        if self.auto_update and managed and hub_ver and hub_ver != info["version"]:
-            self._self_update(hub_ver)
+        # Only managed installs created by node_install.sh auto-update; never overwrite a user's working checkout.
+        repo_dir = pathlib.Path.home() / ".agy-hub" / "node-repo"
+        managed_git = (pathlib.Path.home() / ".agy-hub" / ".node-git-managed").exists() and (repo_dir / ".git").exists()
+        if self.auto_update and managed_git and hub_ver and hub_ver != info["version"]:
+            self._self_update(hub_ver, repo_dir)
 
-    def _self_update(self, hub_ver: str) -> None:
-        """Replace our package files with the Hub's bundle and exit; launchd (KeepAlive) restarts the new code."""
+    def _self_update(self, hub_ver: str, repo_dir: pathlib.Path) -> None:
+        """Pull latest main in the managed node-repo and re-exec; avoids gateway-blocked tar.gz downloads."""
         try:
-            conn_status, raw = self._fetch_bundle()
-            if conn_status != 200 or not raw:
-                _log(f"[node] self-update skipped: bundle HTTP {conn_status}")
+            r1 = subprocess.run(["git", "-C", str(repo_dir), "fetch", "--depth", "1", "origin", "main"], capture_output=True, text=True, timeout=30)
+            if r1.returncode != 0:
+                _log(f"[node] git fetch skipped: {(r1.stderr or r1.stdout).strip()[:160]}")
                 return
-            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tar:
-                for m in tar.getmembers():
-                    name = pathlib.PurePosixPath(m.name)
-                    if not m.isfile() or name.parent.name != "agy_hub" or len(name.parts) != 2:
-                        continue
-                    data = tar.extractfile(m).read()  # type: ignore[union-attr]
-                    tmp = _THIS_DIR / (name.name + ".new")
-                    tmp.write_bytes(data)
-                    tmp.replace(_THIS_DIR / name.name)
-            _log(f"[node] updated to hub version {hub_ver}; restarting")
+            r2 = subprocess.run(["git", "-C", str(repo_dir), "reset", "--hard", "origin/main"], capture_output=True, text=True, timeout=15)
+            if r2.returncode != 0:
+                _log(f"[node] git reset failed: {(r2.stderr or r2.stdout).strip()[:160]}")
+                return
+            _log(f"[node] git-updated to hub version {hub_ver}; restarting")
             os.execv(sys.executable, [sys.executable] + sys.argv)
         except Exception as e:
             _log(f"[node] self-update failed: {e}")
-
-    def _fetch_bundle(self):
-        import http.client
-        import ssl
-
-        base = self.hub.base
-        conn = http.client.HTTPSConnection(base.netloc, timeout=60, context=ssl.create_default_context()) \
-            if base.scheme == "https" else http.client.HTTPConnection(base.netloc, timeout=60)
-        try:
-            conn.request("GET", base.path + "api/node/bundle.tar.gz", headers=self.hub.headers)
-            resp = conn.getresponse()
-            return resp.status, resp.read()
-        finally:
-            conn.close()
 
     # ---- work ----
     def _execute(self, req: Dict[str, Any]) -> None:
@@ -226,6 +208,8 @@ def _ensure_cli_wrapper() -> None:
 def _ensure_skill_links() -> None:
     """Install/sync the bundled agy-hub SKILL.md into ~/.agents/skills/agy-hub and ~/.claude/skills/agy-hub."""
     src_skill = _THIS_DIR / "SKILL.md"
+    if not src_skill.is_file():
+        src_skill = _THIS_DIR.parent.parent / "skills" / "agy-hub" / "SKILL.md"
     if not src_skill.is_file():
         return
     skill_dir = pathlib.Path.home() / ".agy-hub" / "skill"

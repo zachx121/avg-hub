@@ -14,6 +14,7 @@ set -euo pipefail
 HUB_URL="${HUB_URL%/}"
 
 DATA_DIR="$HOME/.agy-hub"
+REPO_DIR="$DATA_DIR/node-repo"
 APP_DIR="$DATA_DIR/node-app"
 PKG="$APP_DIR/agy_hub"
 LOG="$DATA_DIR/node.log"
@@ -21,11 +22,29 @@ PY="$(command -v python3 || true)"
 
 [ -n "$PY" ] || { echo "需要 python3 (>=3.9)"; exit 1; }
 "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { echo "python3 版本需 >= 3.9: $("$PY" -V)"; exit 1; }
+command -v git >/dev/null || { echo "需要 git"; exit 1; }
 
-echo "==> 下载 agy-hub 代码包"
-mkdir -p "$PKG"
-curl -fsSL -H "Authorization: Bearer $ABOX_TOKEN" "$HUB_URL/api/node/bundle.tar.gz" | tar -xz -C "$APP_DIR"
-touch "$PKG/.node-bundle"   # marks a managed install: allows self-update from the Hub
+echo "==> 从 Git 仓库拉取 agy-hub 源码"
+mkdir -p "$DATA_DIR" "$APP_DIR"
+if [ -d "$REPO_DIR/.git" ]; then
+  git -C "$REPO_DIR" fetch --depth 1 origin main && git -C "$REPO_DIR" reset --hard origin/main
+else
+  rm -rf "$REPO_DIR"
+  CLONED=0
+  for U in ${REPO_URL:+"$REPO_URL"} "git@code.byted.org:tong.zhou1/agy-hub.git" "https://github.com/zachx121/avg-hub.git"; do
+    echo "    尝试: $U"
+    if git clone --depth 1 "$U" "$REPO_DIR"; then
+      CLONED=1
+      break
+    fi
+  done
+  [ "$CLONED" = "1" ] || { echo "拉取 agy-hub 源码失败，请确认本机 git SSH/网络权限或指定 REPO_URL"; exit 1; }
+fi
+if [ -d "$PKG" ] && [ ! -L "$PKG" ]; then
+  rm -rf "$PKG"
+fi
+ln -sfn "$REPO_DIR/src/agy_hub" "$PKG"
+touch "$DATA_DIR/.node-git-managed"   # marks a managed git install: allows git self-update
 
 echo "==> 写入节点配置 $DATA_DIR/node.json (权限 600)"
 ( umask 077
@@ -52,10 +71,16 @@ else
   echo "==> 已存在非本脚本生成的 $BIN/agy-hub, 未覆盖; 可用: $PY $PKG/hub.py"
 fi
 
-if [ -f "$PKG/SKILL.md" ]; then
+SKILL_SRC=""
+if [ -f "$REPO_DIR/skills/agy-hub/SKILL.md" ]; then
+  SKILL_SRC="$REPO_DIR/skills/agy-hub/SKILL.md"
+elif [ -f "$PKG/SKILL.md" ]; then
+  SKILL_SRC="$PKG/SKILL.md"
+fi
+if [ -n "$SKILL_SRC" ]; then
   SKILL_STAGE="$DATA_DIR/skill"
   mkdir -p "$SKILL_STAGE"
-  ln -sfn "$PKG/SKILL.md" "$SKILL_STAGE/SKILL.md"
+  ln -sfn "$SKILL_SRC" "$SKILL_STAGE/SKILL.md"
   for SBASE in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
     mkdir -p "$SBASE"
     if [ -L "$SBASE/agy-hub" ] || [ ! -e "$SBASE/agy-hub" ]; then

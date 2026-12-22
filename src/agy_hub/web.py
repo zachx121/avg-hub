@@ -6609,6 +6609,32 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             })
             return
 
+        m_pane = re.fullmatch(r"/api/sessions/([^/]+)/pane", path)
+        if m_pane:
+            conv_id = urllib.parse.unquote(m_pane.group(1))
+            lines_n = max(10, min(200, int((qs.get("lines") or ["40"])[0] or 40)))
+            conv = _find_conv_by_id(conv_id, server.tmux_session)
+            if not conv or not conv.tmux_window_id:
+                self._send_json({"ok": False, "error": "no_active_terminal"}, status=404)
+                return
+            try:
+                cap = subprocess.check_output(
+                    ["tmux", "capture-pane", "-p", "-t", conv.tmux_window_id, "-S", f"-{lines_n}"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=2.0,
+                )
+            except (subprocess.SubprocessError, FileNotFoundError) as e:
+                self._send_json({"ok": False, "error": "capture_failed", "detail": str(e)}, status=500)
+                return
+            self._send_json({
+                "ok": True,
+                "window_id": conv.tmux_window_id,
+                "pane_cmd": _get_pane_current_command(conv.tmux_window_id),
+                "text": cap,
+            })
+            return
+
         m_tasks = re.fullmatch(r"/api/sessions/([^/]+)/tasks", path)
         if m_tasks:
             conv_id = urllib.parse.unquote(m_tasks.group(1))

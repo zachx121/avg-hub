@@ -3762,8 +3762,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (!ct.includes('application/json')) {
-        const ae = new Error(res.ok ? '登录可能已过期（返回非 JSON）' : `HTTP ${res.status}`);
-        if (ct.includes('text/html')) ae.authExpired = true;
+        const isGatewayRestart = res.status >= 500;
+        const ae = new Error(
+          isGatewayRestart
+            ? `服务重连中 (HTTP ${res.status})`
+            : (res.ok ? '登录可能已过期（返回非 JSON）' : `HTTP ${res.status}`)
+        );
+        if (ct.includes('text/html') && !isGatewayRestart && res.status !== 404) {
+          ae.authExpired = true;
+        }
         throw ae;
       }
       const data = await res.json().catch(() => ({ ok: false, error: 'invalid_json' }));

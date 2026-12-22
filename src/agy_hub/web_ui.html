@@ -4783,16 +4783,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const cRem = cOn ? fmtCaffRem(c) : '';
       const cText = mac && cOn ? ` · ☕ 防休眠中 (${cRem})` : '';
       const cBtn = mac ? `<button class="btn-ghost" data-node-caff="${esc(n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0${cOn ? ';color:var(--ok);border-color:var(--ok)' : ''}" ${caffPending[n.node_id] ? 'disabled' : ''}>${cOn ? '☕ 关闭防休眠' : '☕ 防休眠'}</button>` : '';
-      const cmdBtn = n.online ? '' : `<button class="btn-ghost" data-node-cmd="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0">安装指令</button>`;
+      const cmdBtn = `<button type="button" class="btn-ghost" data-node-cmd="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" data-node-online="${n.online ? '1' : '0'}" style="height:20px;padding:0 6px;font-size:11px;line-height:18px;border-radius:5px;color:var(--ink2);margin-left:6px;vertical-align:1px;font-weight:400">查看安装指令</button>`;
       return `
       <div class="push-row">
         <div class="push-row-info">
-          <div class="push-row-title"><span class="badge node" style="margin-right:6px">${esc(n.node_id.toUpperCase())}</span>${esc(n.label || n.node_id)}</div>
+          <div class="push-row-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:2px"><span class="badge node" style="margin-right:4px">${esc(n.node_id.toUpperCase())}</span><span>${esc(n.label || n.node_id)}</span>${cmdBtn}</div>
           <div class="push-row-sub ${n.online ? 'ok' : ''}">${n.online ? `在线 · ${esc(n.hostname || '')} · ${n.session_count || 0} 个对话 · 引擎 ${esc((n.engines || []).join('/') || '-')}${n.tmux === false ? ' · 无 tmux (仅 CC 可用)' : ''}${esc(cText)}` : (n.last_seen ? `离线 · 最后在线 ${esc(relTime(n.last_seen))}` : '未连接 · 等待在该机器运行安装命令')}</div>
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">
           ${cBtn}
-          ${cmdBtn}
           <button class="btn-ghost" data-node-rename="${esc(n.node_id)}" data-node-label="${esc(n.label || n.node_id)}" style="height:28px;padding:0 10px;font-size:12px;flex-shrink:0">改名</button>
           <button class="btn-ghost" data-node-rm="${esc(n.node_id)}" style="height:28px;padding:0 11px;font-size:12px;flex-shrink:0">移除</button>
         </div>
@@ -4804,6 +4803,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     $$('#nodeList [data-node-cmd]').forEach(b => b.onclick = async () => {
       const nid = b.dataset.nodeCmd;
       const lbl = b.dataset.nodeLabel || nid;
+      if (b.dataset.nodeOnline === '1' && !confirm(`节点 ${lbl} 当前在线，重新生成安装指令会轮换该节点密钥，需用新命令在该机器重跑一次。确定继续吗？`)) return;
       await generateNodeInstallCmd(nid, lbl);
     });
     $$('#nodeList [data-node-rename]').forEach(b => b.onclick = async () => {

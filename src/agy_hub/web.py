@@ -4396,19 +4396,25 @@ def _inspect_pane_state(
         err_block.reverse()
         raw_block.reverse()
 
-        # 4a. Structured error lines (e.g. `⚠ NOT_FOUND (code 404): ...` + `Error ID: ...`)
+        # 4a. Structured error lines (e.g. `⚠ NOT_FOUND (code 404): ...`, Codex `■ unexpected status 403 ...`)
         err_msg = ""
         err_detail = ""
-        for bl in err_block:
+        for idx_bl, bl in enumerate(err_block):
             if re.match(r"^Error\s+ID\s*:", bl, re.I):
                 err_detail = bl.strip()
-            elif bl.startswith("⚠") or re.match(
-                r"^(?:API\s+Error|Error\s*:|Request\s+failed|Rate\s+limit|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|DEADLINE_EXCEEDED|HTTP\s+[45]\d\d)\b",
+            elif bl.startswith(("⚠", "■")) or re.match(
+                r"^(?:API\s+Error|Error\s*:|Request\s+failed|Rate\s+limit|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|DEADLINE_EXCEEDED|HTTP\s+[45]\d\d|unexpected\s+status\s+[45]\d\d)\b",
                 bl,
                 re.I,
             ):
                 if not err_msg:
-                    err_msg = bl.lstrip("⚠ ").strip()
+                    parts_err = [bl.lstrip("⚠■ ").strip()]
+                    if bl.startswith("■"):
+                        for cont in err_block[idx_bl + 1 : idx_bl + 4]:
+                            if cont.startswith(("■", "⚠", "•", "○", "●")) or re.match(r"^Error\s+ID\s*:", cont, re.I):
+                                break
+                            parts_err.append(cont.strip())
+                    err_msg = " ".join(p for p in parts_err if p)
         if err_msg:
             return None, {
                 **activity,

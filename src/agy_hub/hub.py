@@ -1662,7 +1662,7 @@ def engine_resume_cmd(conv: Conversation, model: Optional[str] = None) -> List[s
     if conv.engine == "codex":
         base = _default_codex_cmd()
         if _is_ttadk_codex_cmd(base):
-            resolved_m = resolve_model_alias("codex", model) if model else (conv.model_label or "gpt-5.6-terra")
+            resolved_m = resolve_model_alias("codex", model) if model else (conv.model_label or "gemini-4-neon")
             if resolved_m:
                 base = base + ["-m", resolved_m]
         return base + ["--dangerously-bypass-approvals-and-sandbox", "-c", "check_for_update_on_startup=false", "resume", conv.conv_id]
@@ -1747,7 +1747,7 @@ def engine_new_cmd(engine: str, prompt: str, model: Optional[str] = None, effort
     if engine == "codex":
         base = _default_codex_cmd()
         if _is_ttadk_codex_cmd(base):
-            eff_model = resolved_model or "gpt-5.6-terra"
+            eff_model = resolved_model or "gemini-4-neon"
             base = base + ["-m", eff_model]
         elif resolved_model:
             base = base + ["-m", resolved_model]

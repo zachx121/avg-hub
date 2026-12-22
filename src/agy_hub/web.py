@@ -4236,7 +4236,11 @@ def _inspect_pane_state(
         if re.match(r"^[>›❯]\s+\S", s_ln):
             above_div = i > 0 and _is_divider_line(non_empty[i - 1])
             below_div = i + 1 < len(non_empty) and _is_divider_line(non_empty[i + 1])
-            if above_div and below_div:
+            is_codex_prompt = s_ln.startswith("›") and (
+                re.match(r"^›\s+(?:Ask Codex|Improve documentation|Explain this codebase|Find and fix|Summarize)\b", s_ln, re.I)
+                or any("for shortcuts" in non_empty[j].lower() or "context " in non_empty[j].lower() for j in range(i + 1, min(len(non_empty), i + 4)))
+            )
+            if (above_div and below_div) or is_codex_prompt:
                 prompt_idx = i
                 has_active_input_bar = True
                 break

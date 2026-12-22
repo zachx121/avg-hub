@@ -667,11 +667,31 @@ body.sess-dragging-unpinned .pinned-drop-zone.empty-zone {
 .badge.cc { background: var(--b-cc-bg); color: var(--b-cc-fg); }
 .badge.bot { background: var(--b-bot-bg); color: var(--b-bot-fg); }
 .badge.node { background: transparent; color: var(--ink2); box-shadow: inset 0 0 0 1px var(--line2); max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node-bar { padding: 0 12px 8px; flex-shrink: 0; }
+.node-bar { padding: 0 10px 8px; flex-shrink: 0; }
 #nodeBar[hidden], #newNodeField[hidden], #newPermField[hidden], #nodeCmdRow[hidden] { display: none !important; }
-.node-bar .seg { flex-wrap: wrap; }
-.node-bar .seg button .nd { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; background: var(--ink3); vertical-align: 1px; }
-.node-bar .seg button .nd.on { background: var(--ok); }
+.node-tabs {
+  display: flex; align-items: stretch; gap: 2px;
+  overflow-x: auto; scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+}
+.node-tabs::-webkit-scrollbar { display: none; }
+.node-tab {
+  position: relative; display: inline-flex; align-items: center; gap: 5px;
+  flex-shrink: 0; padding: 7px 10px 8px;
+  border: none; border-radius: 6px 6px 0 0; background: transparent;
+  color: var(--ink2); font-size: 12px; font-weight: 500;
+  white-space: nowrap; cursor: pointer;
+  transition: color .15s, background .15s, opacity .15s;
+}
+.node-tab:hover { color: var(--ink); background: var(--hover); }
+.node-tab.off:not(.on) { opacity: .68; }
+.node-tab.on { color: var(--ink); font-weight: 600; opacity: 1; }
+.node-tab.on::after {
+  content: ''; position: absolute; left: 6px; right: 6px; bottom: 0;
+  height: 2px; border-radius: 2px 2px 0 0; background: var(--accent);
+}
+.node-tab .nd { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ink3); flex-shrink: 0; }
+.node-tab .nd.on { background: var(--ok); }
 .node-caff-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; position: relative; }
 #nodeCaffRow[hidden] { display: none !important; }
 .caff-pill {
@@ -2890,7 +2910,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </div>
     </div>
 
-    <div class="node-bar" id="nodeBar" hidden><div class="seg" id="nodeSeg"></div><div class="node-caff-row" id="nodeCaffRow" hidden></div></div>
+    <div class="node-bar" id="nodeBar" hidden><div class="node-tabs" id="nodeSeg" role="tablist" aria-label="节点选项卡"></div><div class="node-caff-row" id="nodeCaffRow" hidden></div></div>
 
     <div class="sess-list" id="sessList">
       <div class="sk-sess-list" aria-hidden="true">
@@ -3496,7 +3516,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           <div class="node-add" id="nodeCmdRow" hidden>
             <div class="push-row-title">安装命令</div>
             <ol class="node-steps">
-              <li>确认这台机器已用 abox-cli 登录过 (第一行读取它存的 token; 没有则先运行 <code>abox-cli login</code>)</li>
+              <li>确认这台机器已安装并登录 abox-cli：未安装先执行 <code>curl -LsSf https://abox.tiktokr.org/bc/install.sh | sh</code>，再运行 <code>abox-cli login &lt;token&gt;</code></li>
               <li>整段粘贴到终端执行, 日志出现 <code>online</code> 即接入成功</li>
             </ol>
             <div class="node-cmd-box">
@@ -3599,7 +3619,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     selectedSection: '',
     mode: 'chat',
     engineFilter: 'all',
-    nodeFilter: (() => { try { return localStorage.getItem('agyhub.nodeFilter') || 'all'; } catch { return 'all'; } })(),
+    nodeFilter: (() => { try { const v = localStorage.getItem('agyhub.nodeFilter'); return (v && v !== 'all') ? v : 'abox'; } catch { return 'abox'; } })(),
     newNode: 'abox',
     allWorkspaces: localStorage.getItem('agyhub.allWs') !== '0',
     messengerOpen: false,
@@ -4214,7 +4234,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const list = state.sessions.filter(s => {
       if (archivingIds.has(s.conv_id)) return false;
       if (state.engineFilter !== 'all' && s.engine !== state.engineFilter) return false;
-      if (state.nodeFilter !== 'all' && (s.node || 'abox') !== state.nodeFilter) return false;
+      if (knownNodes().length > 0 && (s.node || 'abox') !== (state.nodeFilter || 'abox')) return false;
       if (!q && s.spawned_by && !s.pinned && !s.is_resident) return false;
       if (q && !(s.title.toLowerCase().includes(q) || s.short_id.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q))) return false;
       return true;
@@ -4698,16 +4718,31 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const nodes = knownNodes();
     const bar = $('#nodeBar');
     bar.hidden = !nodes.length;
-    if (!nodes.length) return;
-    if (state.nodeFilter !== 'all' && state.nodeFilter !== 'abox' && !nodes.some(n => n.node_id === state.nodeFilter)) state.nodeFilter = 'all';
-    const opts = [{ id: 'all', label: '全部' }, { id: 'abox', label: 'Abox', online: true }]
+    if (!nodes.length) {
+      state.nodeFilter = 'abox';
+      return;
+    }
+    if (!state.nodeFilter || state.nodeFilter === 'all' || (state.nodeFilter !== 'abox' && !nodes.some(n => n.node_id === state.nodeFilter))) {
+      state.nodeFilter = 'abox';
+    }
+    const opts = [{ id: 'abox', label: 'Abox', online: true }]
       .concat(nodes.map(n => ({ id: n.node_id, label: n.label || n.node_id, online: n.online })));
-    $('#nodeSeg').innerHTML = opts.map(o => `<button data-node="${esc(o.id)}" class="${state.nodeFilter === o.id ? 'on' : ''}">${o.id === 'all' ? '' : `<span class="nd${o.online ? ' on' : ''}"></span>`}${esc(o.label)}</button>`).join('');
+    $('#nodeSeg').innerHTML = opts.map(o => {
+      const on = state.nodeFilter === o.id;
+      return `<button type="button" role="tab" aria-selected="${on ? 'true' : 'false'}" data-node="${esc(o.id)}" class="node-tab${on ? ' on' : ''}${o.online ? '' : ' off'}" title="${esc(o.label)}${o.online ? ' (在线)' : ' (离线)'}"><span class="nd${o.online ? ' on' : ''}"></span><span>${esc(o.label)}</span></button>`;
+    }).join('');
     $$('#nodeSeg button').forEach(b => b.onclick = () => {
-      state.nodeFilter = b.dataset.node;
+      const targetId = b.dataset.node;
+      state.nodeFilter = targetId;
       try { localStorage.setItem('agyhub.nodeFilter', state.nodeFilter); } catch {}
+      const hit = opts.find(x => x.id === targetId);
+      if (hit && hit.online) state.newNode = targetId;
       renderNodeBar();
       renderSessions();
+      const activeTab = $(`#nodeSeg button[data-node="${CSS.escape(targetId)}"]`);
+      if (activeTab) {
+        try { activeTab.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' }); } catch {}
+      }
     });
     renderNodeCaff();
   }
@@ -4798,7 +4833,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         `    | HUB_URL="${hub}" NODE_ID="${d.node_id}" \\`,
         `      NODE_TOKEN="${d.node_token}" bash`,
         `else`,
-        `  echo "本机没有做 abox-cli 登录 (未找到 ~/.abox/tokens/dev/${aboxBox}), 请先运行: abox-cli login"`,
+        `  if ! command -v abox-cli >/dev/null 2>&1; then`,
+        `    echo "未安装 abox-cli，请先安装: curl -LsSf https://abox.tiktokr.org/bc/install.sh | sh"`,
+        `  fi`,
+        `  echo "未找到 ~/.abox/tokens/dev/${aboxBox}，请先运行: abox-cli login <token>"`,
         `fi`,
       ].join('\n');
       $('#nodeCmdRow').hidden = false;
@@ -5392,6 +5430,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       saveDraftText(prevId, ta.value);
     }
     state.selectedId = convId;
+    const pickedSess = state.sessions.find(x => x.conv_id === convId);
+    if (pickedSess && knownNodes().length > 0) {
+      const targetNode = pickedSess.node || 'abox';
+      if (state.nodeFilter !== targetNode) {
+        state.nodeFilter = targetNode;
+        try { localStorage.setItem('agyhub.nodeFilter', state.nodeFilter); } catch {}
+        renderNodeBar();
+      }
+    }
     if (typeof sendPushHeartbeat === 'function') sendPushHeartbeat();
     if (changed) {
       if (ta) {

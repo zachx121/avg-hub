@@ -1598,6 +1598,7 @@ mark.comment-hl:hover {
 
 /* Inline chat images & fullscreen lightbox */
 .md-img-card {
+  position: relative;
   display: inline-flex; flex-direction: column; gap: 4px;
   margin: 8px 0; max-width: 100%;
   border: 1px solid var(--line); border-radius: 10px;
@@ -1615,6 +1616,10 @@ mark.comment-hl:hover {
 .user-img-thumbs {
   display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;
 }
+.user-img-item {
+  position: relative; display: inline-block; line-height: 0;
+  border-radius: 8px;
+}
 .user-img-thumbs img {
   max-width: 180px; max-height: 150px; object-fit: cover;
   border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in;
@@ -1624,6 +1629,7 @@ mark.comment-hl:hover {
   display: flex; flex-direction: column; gap: 8px; margin-top: 8px;
 }
 .user-video-card {
+  position: relative;
   max-width: min(100%, 380px);
   border-radius: 9px; border: 1px solid var(--line);
   background: var(--bg); overflow: hidden;
@@ -1645,6 +1651,67 @@ mark.comment-hl:hover {
   flex: 0 0 auto; color: var(--accent); text-decoration: none; font-weight: 500;
 }
 .user-video-open:hover { text-decoration: underline; }
+.user-file-list {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;
+}
+.user-file-chip {
+  position: relative;
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: min(100%, 320px);
+  padding: 5px 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--surface);
+  color: var(--ink); font-size: 12px; line-height: 1.35;
+}
+.user-file-chip > svg {
+  width: 14px; height: 14px; stroke: var(--ink3); fill: none;
+  stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
+}
+.user-file-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.media-cm-btn {
+  position: absolute; top: 8px; right: 8px; z-index: 4;
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px; padding: 0 9px; border-radius: 99px;
+  border: 1px solid var(--line2);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  color: var(--ink); font-size: 11.5px; font-weight: 550; line-height: 1;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
+  cursor: pointer; user-select: none; -webkit-user-select: none;
+  opacity: 0; pointer-events: none; transform: translateY(-2px);
+  transition: opacity .14s ease, transform .14s ease, border-color .12s, color .12s;
+}
+.media-cm-btn svg {
+  width: 12px; height: 12px; stroke: currentColor; fill: none;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
+}
+.media-cm-btn:hover, .media-cm-btn:active {
+  border-color: var(--acc); color: var(--acc);
+}
+.user-file-chip .media-cm-btn {
+  position: static; transform: none;
+  height: 22px; padding: 0 7px; font-size: 11px; margin-left: 2px;
+  box-shadow: none; flex-shrink: 0;
+}
+.md-img-card:hover > .media-cm-btn,
+.md-img-card:focus-within > .media-cm-btn,
+.user-img-item:hover > .media-cm-btn,
+.user-img-item:focus-within > .media-cm-btn,
+.user-video-card:hover > .media-cm-btn,
+.user-video-card:focus-within > .media-cm-btn,
+.user-file-chip:hover > .media-cm-btn,
+.user-file-chip:focus-within > .media-cm-btn {
+  opacity: 1; pointer-events: auto; transform: translateY(0);
+}
+@media (hover: none) {
+  .media-cm-btn { opacity: 0.88; pointer-events: auto; transform: none; }
+}
+.media-cm-flash {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+  transition: outline-color .4s ease;
+}
 .img-lightbox {
   position: fixed; top: 56px; bottom: 88px; left: 0; right: 0; z-index: 220;
   display: none; flex-direction: column; align-items: center; justify-content: center;
@@ -3995,15 +4062,21 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   const imgDimCache = new Map(); // resolved src -> { w, h } to prevent layout jump on innerHTML re-render
   let stickPinState = { convId: '', until: 0 };
 
+  function mediaCommentBtnHtml(kind, label, rawPath) {
+    const title = kind === 'image' ? '评论这张图片' : '评论这个附件';
+    return `<button type="button" class="media-cm-btn" data-cm-kind="${esc(kind)}" data-cm-label="${esc(label || '')}" data-cm-path="${esc(rawPath || '')}" title="${title}"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>评论</span></button>`;
+  }
+
   function renderUserBubbleHtml(text) {
     const raw = stripPastedWrap(text);
     const imgs = [];
     const videos = [];
+    const files = [];
     let cleaned = raw.replace(/\[已上传图片:\s*(\/[^\]\n]+)\]/g, (m, p) => {
       const tp = p.trim();
       const src = resolveImgUrl(tp);
       if (src) {
-        imgs.push({ src, name: cleanUploadDisplayName(tp) });
+        imgs.push({ src, name: cleanUploadDisplayName(tp), rawPath: tp });
         return '';
       }
       const vsrc = resolveVideoUrl(tp);
@@ -4011,7 +4084,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         videos.push({ src: vsrc, name: cleanUploadDisplayName(tp), rawPath: tp });
         return '';
       }
-      return m;
+      files.push({ name: cleanUploadDisplayName(tp), rawPath: tp });
+      return '';
     });
     cleaned = cleaned.replace(/\[已上传文件:\s*(\/[^\]\n]+)\]/g, (m, p) => {
       const tp = p.trim();
@@ -4022,22 +4096,24 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       const isrc = resolveImgUrl(tp);
       if (isrc) {
-        imgs.push({ src: isrc, name: cleanUploadDisplayName(tp) });
+        imgs.push({ src: isrc, name: cleanUploadDisplayName(tp), rawPath: tp });
         return '';
       }
-      return m;
+      files.push({ name: cleanUploadDisplayName(tp), rawPath: tp });
+      return '';
     }).replace(/\n{3,}/g, '\n\n').trim();
     const txtHtml = cleaned ? `<div>${esc(cleaned)}</div>` : '';
     const imgHtml = imgs.length
       ? `<div class="user-img-thumbs">${imgs.map(im => {
           const d = imgDimCache.get(im.src);
           const dimStyle = (d && d.w > 0 && d.h > 0) ? ` style="width:${d.w}px;height:${d.h}px"` : '';
-          return `<img src="${esc(im.src)}" data-raw-src="${esc(im.src)}" alt="${esc(im.name)}" data-lightbox="1" data-cap="${esc(im.name)}" loading="lazy"${dimStyle}>`;
+          return `<div class="user-img-item" data-media-ref="${esc(im.rawPath)}"><img src="${esc(im.src)}" data-raw-src="${esc(im.src)}" alt="${esc(im.name)}" data-lightbox="1" data-cap="${esc(im.name)}" loading="lazy"${dimStyle}>${mediaCommentBtnHtml('image', im.name, im.rawPath)}</div>`;
         }).join('')}</div>`
       : '';
     const videoHtml = videos.length
       ? `<div class="user-video-list">${videos.map(v => `
-          <div class="user-video-card">
+          <div class="user-video-card" data-media-ref="${esc(v.rawPath)}">
+            ${mediaCommentBtnHtml('attachment', v.name, v.rawPath)}
             <video controls playsinline preload="metadata" src="${esc(v.src)}" data-raw-src="${esc(v.src)}"></video>
             <div class="user-video-cap">
               <span class="user-video-name" title="${esc(v.rawPath)}">${esc(v.name)}</span>
@@ -4045,7 +4121,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             </div>
           </div>`).join('')}</div>`
       : '';
-    return txtHtml + imgHtml + videoHtml || esc(raw);
+    const fileHtml = files.length
+      ? `<div class="user-file-list">${files.map(f => `
+          <div class="user-file-chip" data-media-ref="${esc(f.rawPath)}" title="${esc(f.rawPath)}">
+            <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            <span class="user-file-name">${esc(f.name)}</span>
+            ${mediaCommentBtnHtml('attachment', f.name, f.rawPath)}
+          </div>`).join('')}</div>`
+      : '';
+    return txtHtml + imgHtml + videoHtml + fileHtml || esc(raw);
   }
 
   function renderMd(src) {
@@ -4129,7 +4213,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const srcUrl = resolveImgUrl(url);
         if (!srcUrl) return m;
         const cap = (alt || url.split('/').pop() || '').trim();
-        imgs.push(`<figure class="md-img-card"><img src="${esc(srcUrl)}" alt="${esc(cap)}" data-lightbox="1" data-cap="${esc(cap)}" loading="lazy">${cap ? `<figcaption class="md-img-cap">${esc(cap)}</figcaption>` : ''}</figure>`);
+        imgs.push(`<figure class="md-img-card" data-media-ref="${esc(url)}"><img src="${esc(srcUrl)}" alt="${esc(cap)}" data-lightbox="1" data-cap="${esc(cap)}" loading="lazy">${mediaCommentBtnHtml('image', cap, url)}${cap ? `<figcaption class="md-img-cap">${esc(cap)}</figcaption>` : ''}</figure>`);
         return `\x00IM${imgs.length - 1}\x00`;
       });
 
@@ -7372,16 +7456,17 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     pop.style.top = Math.round(top) + 'px';
   }
 
-  function openCommentPop({ kind = 'quote', quote = '', hlQuote = '', comment = '', editId = null, anchorRect = null, msgFp = '', msgOffset = -1 }) {
+  function openCommentPop({ kind = 'quote', quote = '', hlQuote = '', comment = '', editId = null, anchorRect = null, msgFp = '', msgOffset = -1, mediaRef = '' }) {
     const s = currentSession();
     if (!s || s._preparing) return;
     hideSelCommentBtn();
-    commentPopCtx = { convId: s.conv_id, kind, quote, hlQuote, editId, anchorRect, msgFp, msgOffset };
+    commentPopCtx = { convId: s.conv_id, kind, quote, hlQuote, editId, anchorRect, msgFp, msgOffset, mediaRef };
     const pop = $('#commentPop');
     const qEl = $('#commentPopQuote');
     const ta = $('#commentPopInput');
     const addBtn = $('#commentPopAdd');
-    qEl.textContent = quote;
+    const qPrefix = kind === 'image' ? '[图片] ' : (kind === 'attachment' ? '[附件] ' : '');
+    qEl.textContent = qPrefix + quote;
     ta.value = comment || '';
     addBtn.textContent = editId ? '保存' : '添加';
     pop.classList.add('open');
@@ -7410,7 +7495,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       ta.focus();
       return;
     }
-    const { convId, kind, quote, hlQuote = '', editId, msgFp = '', msgOffset = -1 } = commentPopCtx;
+    const { convId, kind, quote, hlQuote = '', editId, msgFp = '', msgOffset = -1, mediaRef = '' } = commentPopCtx;
     if (!state.draftComments[convId]) state.draftComments[convId] = [];
     const list = state.draftComments[convId];
     if (editId) {
@@ -7425,6 +7510,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         comment: text,
         msgFp,
         msgOffset,
+        mediaRef,
       });
     }
     closeCommentPop();
@@ -7717,6 +7803,26 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   }
 
   $('#chatInner').addEventListener('click', e => {
+    const mediaBtn = e.target.closest('.media-cm-btn');
+    if (mediaBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const kind = mediaBtn.dataset.cmKind || 'attachment';
+      const label = (mediaBtn.dataset.cmLabel || '').trim();
+      const rawPath = (mediaBtn.dataset.cmPath || '').trim();
+      const quote = (label && rawPath && !rawPath.endsWith('/' + label) && label !== rawPath)
+        ? `${label} (${rawPath})`
+        : (rawPath || label);
+      const anchorEl = mediaBtn.closest('[data-media-ref]') || mediaBtn;
+      const r = anchorEl.getBoundingClientRect();
+      openCommentPop({
+        kind,
+        quote,
+        anchorRect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height },
+        mediaRef: rawPath,
+      });
+      return;
+    }
     const foldBtn = e.target.closest('.msg-expand-btn[data-fold-toggle]');
     if (foldBtn) {
       e.stopPropagation();
@@ -7757,7 +7863,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
     bodyEl.innerHTML = comments.map(c => {
       const isAct = c.id === state.activeCommentId;
-      const prefix = c.kind === 'subagent' ? '[子代理] ' : '';
+      const prefix = c.kind === 'subagent' ? '[子代理] ' : (c.kind === 'image' ? '[图片] ' : (c.kind === 'attachment' ? '[附件] ' : ''));
       return `<div class="cm-card${isAct ? ' active' : ''}" data-cm-card="${esc(c.id)}">
         <div class="cm-card-hdr">
           <button type="button" class="cm-quote-btn" data-cm-locate="${esc(c.id)}" title="点击定位原文">${esc(prefix + c.quote)}</button>
@@ -7873,7 +7979,27 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         void hl.offsetWidth;
         hl.classList.add('flash');
       } else {
-        toast('未在当前可视消息中定位到该引用');
+        const hit = getDraftComments().find(c => c.id === cid);
+        const mediaEl = hit && hit.mediaRef
+          ? $(`#chatInner [data-media-ref="${CSS.escape(hit.mediaRef)}"]`)
+          : null;
+        if (mediaEl) {
+          const collapsedBox = mediaEl.closest('.msg-collapsible.collapsed');
+          if (collapsedBox) {
+            collapsedBox.classList.remove('collapsed');
+            collapsedBox.classList.add('expanded');
+            const lbl = collapsedBox.querySelector('.msg-expand-btn span');
+            if (lbl) lbl.textContent = '收起';
+            const prefs = getMsgFoldPrefMap(state.selectedId);
+            if (prefs && collapsedBox.dataset.foldKey) prefs.set(collapsedBox.dataset.foldKey, true);
+          }
+          if (NARROW.matches) closeCommentsDrawer();
+          mediaEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          mediaEl.classList.add('media-cm-flash');
+          setTimeout(() => mediaEl.classList.remove('media-cm-flash'), 1200);
+        } else {
+          toast('未在当前可视消息中定位到该引用');
+        }
       }
       return;
     }
@@ -8314,7 +8440,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     let msg = '';
     if (draftComments.length) {
       const fmtBlock = (c, prefix = '') => {
-        const refTag = c.kind === 'subagent' ? '[引用子代理]' : '[引用前文]';
+        const refTag = c.kind === 'subagent' ? '[引用子代理]'
+          : (c.kind === 'image' ? '[引用图片]' : (c.kind === 'attachment' ? '[引用附件]' : '[引用前文]'));
         const qText = String(c.quote || '').trim();
         const cText = String(c.comment || '').trim();
         const sep = (/^(\||```|\$\$)/.test(qText) || qText.includes('\n| ')) ? '\n' : ' ';

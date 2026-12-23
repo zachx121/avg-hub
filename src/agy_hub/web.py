@@ -960,7 +960,7 @@ def _idle_auto_compact_loop(tmux_session: str) -> None:
                         continue
                     turn_state = _inspect_structured_turn_state(conv)
                     phase = str(turn_state.get("phase") or "unknown")
-                    if phase in ("running", "awaiting_reply", "waiting_bg"):
+                    if phase in ("running", "awaiting_reply"):
                         continue
                     last_ev_ts = float(turn_state.get("last_event_ts") or 0.0)
                     last_act = max(mtime, last_ev_ts, _to_epoch(conv.last_modified))
@@ -1025,7 +1025,7 @@ def _idle_auto_compact_loop(tmux_session: str) -> None:
                                 live_cc.get("busy")
                                 or live_cc.get("pending_prompt")
                                 or live_cc.get("has_draft")
-                                or live_cc.get("ui_state") != "idle"
+                                or live_cc.get("ui_state") not in ("idle", "waiting_bg")
                             ):
                                 continue
                             ok, _ = _send_to_claude(csess, "/compact", verify_delivery=False)
@@ -6806,7 +6806,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     ],
                     "claude": [
                         {"id": "claude-fable-5-2", "label": "Claude Fable 5.2", "desc": "最高旗舰 · 深度推理"},
-                        {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "desc": "主力旗舰 · 强综合能力"},
+                        {"id": "claude-opus-5-6", "label": "Claude Opus 5.6", "desc": "最新主力旗舰 · 强综合能力"},
+                        {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "desc": "主力旗舰 · 稳定版本"},
                         {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "desc": "均衡主力 · 日常高效"},
                         {"id": "claude-opus-5", "label": "Claude Opus 5", "desc": "经典版本 · 更多模型"},
                         {"id": "claude-sonnet-5", "label": "Claude Sonnet 5", "desc": "经典版本 · 更多模型"},

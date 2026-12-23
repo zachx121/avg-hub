@@ -8587,11 +8587,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (exact) return exact.id;
     if (eng === 'claude') {
       if (/fable/.test(low) && hasId('claude-fable-5-2')) return 'claude-fable-5-2';
+      if (/opus[-_. ]?5[-_. ]?6/.test(low) && hasId('claude-opus-5-6')) return 'claude-opus-5-6';
       if (/opus[-_. ]?5[-_. ]?5/.test(low) && hasId('claude-opus-5-5')) return 'claude-opus-5-5';
       if (/sonnet[-_. ]?5[-_. ]?5/.test(low) && hasId('claude-sonnet-5-5')) return 'claude-sonnet-5-5';
       if ((/opus[-_. ]?5\b/.test(low) || low === 'claude-opus-5') && hasId('claude-opus-5')) return 'claude-opus-5';
       if ((/sonnet[-_. ]?5\b/.test(low) || low === 'claude-sonnet-5') && hasId('claude-sonnet-5')) return 'claude-sonnet-5';
-      if (/opus/.test(low) && hasId('claude-opus-5-5')) return 'claude-opus-5-5';
+      if (/opus/.test(low)) return hasId('claude-opus-5-6') ? 'claude-opus-5-6' : (hasId('claude-opus-5-5') ? 'claude-opus-5-5' : models[0]?.id || '');
       if (/sonnet/.test(low) && hasId('claude-sonnet-5-5')) return 'claude-sonnet-5-5';
     } else if (eng === 'agy') {
       if (/orchestrator-neon/.test(low) && hasId('gemini-pro-orchestrator-neon')) return 'gemini-pro-orchestrator-neon';

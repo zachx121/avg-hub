@@ -3603,12 +3603,22 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
               <span class="push-switch-track"></span>
             </span>
           </label>
-          <div class="push-row" style="padding:9px 13px;background:var(--rail);gap:10px">
-            <div class="push-row-sub" style="margin:0;flex:1" id="autoCompactLastRun">空闲阈值（5 ~ 1440 分钟，默认 30）</div>
-            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-              <input type="number" id="autoCompactMinInp" min="5" max="1440" step="5" value="30"
-                style="width:68px;height:28px;padding:0 8px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);color:var(--ink);font-size:12.5px;text-align:center;font-variant-numeric:tabular-nums">
-              <span style="font-size:12px;color:var(--ink3)">分钟</span>
+          <div class="push-row" style="padding:9px 13px;background:var(--rail);gap:10px;flex-wrap:wrap">
+            <div class="push-row-sub" style="margin:0;flex:1;min-width:140px" id="autoCompactLastRun">空闲阈值（5 ~ 1440 分钟，上下文 10 ~ 95%）</div>
+            <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
+              <div style="display:flex;align-items:center;gap:5px">
+                <input type="number" id="autoCompactMinInp" min="5" max="1440" step="5" value="30"
+                  title="空闲时长阈值（5 ~ 1440 分钟）"
+                  style="width:62px;height:28px;padding:0 6px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);color:var(--ink);font-size:12.5px;text-align:center;font-variant-numeric:tabular-nums">
+                <span style="font-size:12px;color:var(--ink3)">分钟</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:5px">
+                <span style="font-size:12px;color:var(--ink3)">≥</span>
+                <input type="number" id="autoCompactPctInp" min="10" max="95" step="5" value="35"
+                  title="上下文占比阈值（10 ~ 95%）"
+                  style="width:56px;height:28px;padding:0 6px;border-radius:7px;border:1px solid var(--line2);background:var(--surface);color:var(--ink);font-size:12.5px;text-align:center;font-variant-numeric:tabular-nums">
+                <span style="font-size:12px;color:var(--ink3)">%</span>
+              </div>
             </div>
           </div>
         </div>
@@ -12335,6 +12345,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   function renderAutoCompactSettings() {
     const chk = $('#autoCompactChk');
     const inp = $('#autoCompactMinInp');
+    const pctInp = $('#autoCompactPctInp');
     const sub = $('#autoCompactSub');
     const badge = $('#autoCompactBadge');
     const lastEl = $('#autoCompactLastRun');
@@ -12342,8 +12353,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const minCtx = Number(autoCompactState.min_context_pct) || 35;
     if (chk) chk.checked = !!autoCompactState.enabled;
     if (inp && document.activeElement !== inp) inp.value = String(mins);
+    if (pctInp && document.activeElement !== pctInp) pctInp.value = String(minCtx);
     if (sub) sub.textContent = `所有在线对话空闲满 ${mins} 分钟且上下文 ≥ ${minCtx}% 时自动执行 /compact`;
-    if (badge) badge.textContent = autoCompactState.enabled ? `已开启 · ${mins}m` : '未开启';
+    if (badge) badge.textContent = autoCompactState.enabled ? `已开启 · ${mins}m / ≥${minCtx}%` : '未开启';
     if (lastEl) {
       const lr = autoCompactState.last_run;
       if (lr && lr.ts) {
@@ -12352,7 +12364,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const mm = String(d.getMinutes()).padStart(2, '0');
         lastEl.textContent = `上次触发：${lr.title || lr.conv_id?.slice(0, 8) || ''} (${lr.ctx_pct ?? '?'}%) · ${hh}:${mm}`;
       } else {
-        lastEl.textContent = '空闲阈值（5 ~ 1440 分钟，默认 30）';
+        lastEl.textContent = '空闲阈值（5 ~ 1440 分钟，上下文 10 ~ 95%）';
       }
     }
   }
@@ -12846,15 +12858,19 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
     const acChk = $('#autoCompactChk');
     const acInp = $('#autoCompactMinInp');
+    const acPctInp = $('#autoCompactPctInp');
     async function saveAutoCompact(showToast = true) {
       const rawMins = Number(acInp ? acInp.value : autoCompactState.idle_minutes);
       const mins = Math.max(5, Math.min(1440, Number.isFinite(rawMins) ? Math.round(rawMins) : 30));
       if (acInp) acInp.value = String(mins);
+      const rawPct = Number(acPctInp ? acPctInp.value : autoCompactState.min_context_pct);
+      const minCtx = Math.max(10, Math.min(95, Number.isFinite(rawPct) ? Math.round(rawPct) : 35));
+      if (acPctInp) acPctInp.value = String(minCtx);
       const enabled = acChk ? !!acChk.checked : autoCompactState.enabled;
       try {
         const res = await api('api/auto-compact', {
           method: 'POST',
-          body: JSON.stringify({ enabled, idle_minutes: mins }),
+          body: JSON.stringify({ enabled, idle_minutes: mins, min_context_pct: minCtx }),
         });
         if (res && res.ok && res.config) {
           autoCompactState.enabled = !!res.config.enabled;
@@ -12863,7 +12879,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           autoCompactState.last_run = res.last_run || null;
           renderAutoCompactSettings();
           if (showToast) {
-            toast(autoCompactState.enabled ? `已开启自动空闲 Compact（${autoCompactState.idle_minutes} 分钟）` : '已关闭自动空闲 Compact');
+            toast(autoCompactState.enabled
+              ? `已开启自动空闲 Compact（${autoCompactState.idle_minutes} 分钟 · ≥${autoCompactState.min_context_pct}%）`
+              : '已关闭自动空闲 Compact');
           }
         }
       } catch (err) {
@@ -12876,6 +12894,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       acInp.onchange = () => { void saveAutoCompact(true); };
       acInp.onkeydown = (e) => {
         if (e.key === 'Enter') { e.preventDefault(); acInp.blur(); }
+      };
+    }
+    if (acPctInp) {
+      acPctInp.onchange = () => { void saveAutoCompact(true); };
+      acPctInp.onkeydown = (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); acPctInp.blur(); }
       };
     }
 

@@ -913,6 +913,22 @@ def _get_auto_compact_status() -> Dict[str, Any]:
     return {"config": cfg, "last_run": last}
 
 
+def _tmux_pane_has_draft(win_id: str) -> bool:
+    """Return True if the AGY/Codex tmux prompt box has user-typed draft text (or cursor is not at an empty prompt)."""
+    try:
+        xy = subprocess.check_output(
+            ["tmux", "display-message", "-p", "-t", win_id, "#{cursor_x} #{cursor_y}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.5,
+        ).strip().split()
+        if len(xy) != 2:
+            return False
+        return not _hub.is_pane_prompt_empty(win_id, int(xy[0]), int(xy[1]))
+    except (subprocess.SubprocessError, FileNotFoundError, ValueError):
+        return False
+
+
 def _idle_auto_compact_loop(tmux_session: str) -> None:
     """Background sweeper: auto-send /compact to online idle sessions once idle >= configured minutes & ctx >= threshold."""
     time.sleep(20.0)
@@ -954,7 +970,7 @@ def _idle_auto_compact_loop(tmux_session: str) -> None:
                     if prev and ((now - prev[0]) < cooldown_s or last_act <= prev[1] + 5.0):
                         continue
                     pending_prompt, activity = _inspect_pane_state(conv.tmux_window_id, turn_state=turn_state)
-                    if pending_prompt or activity.get("busy"):
+                    if pending_prompt or activity.get("busy") or _tmux_pane_has_draft(conv.tmux_window_id):
                         continue
                     ok, _ = _send_to_conv(conv, "/compact", tmux_session)
                     if ok:

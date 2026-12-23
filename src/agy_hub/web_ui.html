@@ -9930,7 +9930,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     selectSession(id);
   });
 
-  // --- FLIP drag-to-reorder for Pinned sessions (mobile long-press + desktop immediate mouse drag) ---
+  let openConfirmMoveProjModal = null;
+
+  // --- FLIP drag-to-reorder for Pinned sessions & drag into Projects (mobile long-press + desktop immediate mouse drag) ---
   (() => {
     const listEl = $('#sessList');
     const LONG_PRESS_MS = 240;
@@ -9951,6 +9953,18 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
     function pinnedItems() {
       return [...listEl.querySelectorAll('.sess-item[data-pinned="1"]')];
+    }
+
+    function customProjGroups() {
+      return [...listEl.querySelectorAll('.proj-group[data-proj-draggable="1"]')];
+    }
+
+    function clearProjDropTargets() {
+      listEl.querySelectorAll('.proj-group.drop-target').forEach(g => g.classList.remove('drop-target'));
+    }
+
+    function canStartPinDrag() {
+      return pinnedItems().length >= 2 || customProjGroups().length > 0;
     }
 
     function flipReorder(placeholder, targetEl, insertAfter) {
@@ -9983,15 +9997,35 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       });
     }
 
-    function updateGhostAndSwap(clientY) {
+    function updateGhostAndSwap(clientX, clientY) {
       if (!pd) return;
+      pd.curX = clientX;
       pd.curY = clientY;
       const dy = clientY - pd.grabY;
       pd.ghost.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0) scale(1.03)`;
 
+      // Check if dragging over a custom Project directory
+      clearProjDropTargets();
+      pd.hoverProj = '';
+      let overProjArea = false;
+      for (const g of customProjGroups()) {
+        const r = g.getBoundingClientRect();
+        if (clientX >= r.left - 16 && clientX <= r.right + 16 && clientY >= r.top && clientY <= r.bottom) {
+          overProjArea = true;
+          const pName = g.dataset.projGroup || '';
+          if (pName && pName !== pd.origProj) {
+            g.classList.add('drop-target');
+            pd.hoverProj = pName;
+          }
+          break;
+        }
+      }
+      if (overProjArea) return;
+
+      const items = pinnedItems();
+      if (items.length < 2) return;
       const gRect = pd.ghost.getBoundingClientRect();
       const gMidY = gRect.top + gRect.height / 2;
-      const items = pinnedItems();
       const pIdx = items.indexOf(pd.el);
       if (pIdx < 0) return;
 
@@ -10030,15 +10064,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       if (delta !== 0) {
         listEl.scrollTop += delta;
-        updateGhostAndSwap(pd.curY);
+        updateGhostAndSwap(pd.curX, pd.curY);
       }
       scrollRaf = requestAnimationFrame(autoScrollLoop);
     }
 
     function activateDrag(item, clientX, clientY, pointerKind) {
       clearArm();
-      const items = pinnedItems();
-      if (items.length < 2) return; // single pinned item doesn't need reordering
+      if (!canStartPinDrag()) return;
+      const convId = item.dataset.id || '';
+      const sess = state.sessions.find(x => x.conv_id === convId) || null;
       const rect = item.getBoundingClientRect();
       const ghost = item.cloneNode(true);
       ghost.classList.remove('pin-armed', 'pick-focus');
@@ -10057,12 +10092,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
       pd = {
         el: item,
+        sess,
+        origProj: ((sess && sess.project) || '').trim(),
         ghost,
         kind: pointerKind,
         grabY: clientY,
+        curX: clientX,
         curY: clientY,
         origTop: rect.top,
         changed: false,
+        hoverProj: '',
       };
       // Trigger lift spring on next frame
       requestAnimationFrame(() => {
@@ -10083,6 +10122,18 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const cur = pd;
       pd = null;
       suppressSessClickUntil = Date.now() + 360;
+      clearProjDropTargets();
+
+      // Dropped onto a custom Project directory -> keep pinned AND assign to Project
+      if (cur.hoverProj && cur.hoverProj !== cur.origProj && cur.sess && openConfirmMoveProjModal) {
+        cur.ghost.remove();
+        cur.el.classList.remove('pin-placeholder-slot');
+        document.body.classList.remove('pin-reordering');
+        pinDragActive = false;
+        renderSessions();
+        openConfirmMoveProjModal(cur.sess.conv_id, cur.sess.title || cur.sess.short_id, cur.hoverProj);
+        return;
+      }
 
       const targetRect = cur.el.getBoundingClientRect();
       const finalDy = targetRect.top - cur.origTop;
@@ -10117,7 +10168,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
     function beginPress(item, clientX, clientY, kind) {
       if (state.search.trim()) return; // disable drag while filtering
-      if (pinnedItems().length < 2) return;
+      if (!canStartPinDrag()) return;
       clearArm();
       armedEl = item;
       armedKind = kind;
@@ -10146,7 +10197,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (pd && pd.kind === 'touch') {
         if (e.touches.length !== 1) { finishDrag(); return; }
         e.preventDefault();
-        updateGhostAndSwap(e.touches[0].clientY);
+        updateGhostAndSwap(e.touches[0].clientX, e.touches[0].clientY);
         return;
       }
       if (armedEl && e.touches.length === 1) {
@@ -10178,7 +10229,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     window.addEventListener('mousemove', e => {
       if (pd && pd.kind === 'mouse') {
         e.preventDefault();
-        updateGhostAndSwap(e.clientY);
+        updateGhostAndSwap(e.clientX, e.clientY);
         return;
       }
       if (armedEl && armedKind === 'mouse') {
@@ -10186,7 +10237,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           e.preventDefault();
           const el = armedEl;
           activateDrag(el, startX, startY, 'mouse');
-          if (pd) updateGhostAndSwap(e.clientY);
+          if (pd) updateGhostAndSwap(e.clientX, e.clientY);
         }
       }
     });
@@ -10230,6 +10281,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       $('#confirmMoveProjModal')?.classList.add('open');
       setTimeout(() => $('#okMoveProjBtn')?.focus(), 20);
     }
+    openConfirmMoveProjModal = openConfirmMoveModal;
 
     function closeConfirmMoveModal() {
       pendingMove = null;

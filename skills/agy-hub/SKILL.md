@@ -102,6 +102,7 @@ EOF
 Abox 上的 AGY Hub 是中心节点（节点名 `abox`），Mac / BOE-Devbox 等机器以「节点」身份接入（在 WebApp 设置 -> 多端节点里生成安装命令）。跨机器时 ID 带节点前缀 `<节点>:<short_id>`：
 - `agy-hub nodes`（或 `--json`）：查看所有接入节点的在线状态、可用 `engines`（如 `codex` / `agy` / `claude`）及默认目录；跨节点拉起对话前先查它，避免选到未安装的引擎。
 - `agy-hub list` 末尾会列出其他节点的对话（如 `mac:3f9a12c0`）；`--json` 中带 `node` 字段。
+- `agy-hub read <节点>:<short_id> [-n 10] [--tools] [--thinking] [--json]`（别名 `agy-hub tail`）：**跨节点/本机拉取任意对话的最近聊天记录、工具调用摘要与实时运行状态**（例如 `agy-hub read macbook-office:f78b4f44 -n 8 --tools`，不带前缀则优先查本机对话；单条默认截断 2000 字，传 `--max-chars 0` 看全文）。当需要核查其他容器里的对话卡在哪一步、是否已产出结论时直接用它，不必让用户手动切 WebApp。
 - `agy-hub send mac:3f9a12c0 "..."`：经 Hub 转发到 Mac 本机投递；在 Mac 上给 Abox 对话发消息用 `abox:<short_id>`。不带前缀的 ID 只在本机查找。
 - `agy-hub new --node mac --engine claude --title "..." "<首条消息>"`：在 Mac 上拉起新对话（`--cwd` 省略时用该节点默认目录）。
 - 跨机器来信的回信提示已带前缀，**原样照抄**提示里的 `agy-hub send <节点>:<short_id>` 即可。

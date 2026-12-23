@@ -5568,6 +5568,163 @@ def cmd_tools(argv: List[str]) -> None:
         sys.exit(1)
 
 
+def _resolve_hub_session(target: str) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], str]:
+    """Resolve `<node>:<id|title>` or `<id|title>` via Hub `api/node/sessions`. Returns (match, candidates, err)."""
+    raw = target.strip()
+    if not raw:
+        return None, [], "empty_target"
+    node_filter = ""
+    needle = raw
+    if ":" in raw:
+        left, right = raw.split(":", 1)
+        if left and right and re.fullmatch(r"[A-Za-z0-9._-]+", left):
+            node_filter = left.strip().lower()
+            needle = right.strip()
+
+    status, res = _hub_call("GET", "api/node/sessions", timeout=20)
+    if status != 200 or not isinstance(res, dict):
+        return None, [], f"hub_error: HTTP {status}"
+    sessions = res.get("sessions") if isinstance(res.get("sessions"), list) else []
+
+    me = _my_node_id()
+    pool: List[Dict[str, Any]] = []
+    for s in sessions:
+        if not isinstance(s, dict):
+            continue
+        cid = str(s.get("conv_id") or "")
+        s_node, s_raw = cid.split(":", 1) if ":" in cid else (me, cid)
+        if node_filter and s_node.lower() != node_filter:
+            continue
+        pool.append({"_node": s_node, "_raw": s_raw, **s})
+
+    def _match_in(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        nl = needle.lower()
+        exact_id = [x for x in items if x["_raw"].lower() == nl or str(x.get("conv_id") or "").lower() == raw.lower()]
+        if exact_id:
+            return exact_id
+        if len(nl) >= 6:
+            pref = [x for x in items if x["_raw"].lower().startswith(nl)]
+            if pref:
+                return pref
+        exact_title = [x for x in items if str(x.get("title") or "").strip().lower() == nl]
+        if exact_title:
+            return exact_title
+        sub_title = [x for x in items if nl in str(x.get("title") or "").lower()]
+        return sub_title
+
+    if not node_filter:
+        local_pool = [x for x in pool if x["_node"] == me]
+        hits = _match_in(local_pool) or _match_in(pool)
+    else:
+        hits = _match_in(pool)
+
+    if len(hits) == 1:
+        return hits[0], hits, ""
+    if len(hits) > 1:
+        return None, hits, "ambiguous_target"
+    # Fallback: if user passed a full UUID (with or without node prefix), let Hub try directly (e.g. offline session)
+    if len(needle) >= 20 and " " not in needle:
+        ns_id = f"{node_filter}:{needle}" if node_filter else needle
+        return {"conv_id": ns_id, "_node": node_filter or me, "_raw": needle, "title": ""}, [], ""
+    return None, [], "target_not_found"
+
+
+def cmd_read(argv: List[str]) -> None:
+    p = argparse.ArgumentParser(
+        prog="agy-hub read",
+        description="Read recent messages / transcript of a local or remote-node conversation.",
+    )
+    p.add_argument("target", help="Target conversation: <node>:<id|title> or local <id|title>")
+    p.add_argument("-n", "--limit", type=int, default=10, help="Number of latest messages to fetch (default: 10)")
+    p.add_argument("--tools", action="store_true", help="Show tool call summaries on assistant turns")
+    p.add_argument("--thinking", action="store_true", help="Show thinking snippets on assistant turns")
+    p.add_argument("--max-chars", type=int, default=2000, help="Truncate single message body at N chars (0 = no limit)")
+    p.add_argument("--json", action="store_true", dest="as_json", help="Output raw JSON from Hub API")
+    args = p.parse_args(argv)
+
+    match, candidates, err = _resolve_hub_session(args.target)
+    if err:
+        out: Dict[str, Any] = {"ok": False, "error": err, "target": args.target}
+        if candidates:
+            out["candidates"] = [
+                {
+                    "id": f"{c['_node']}:{c['_raw'][:8]}",
+                    "engine": c.get("engine") or "",
+                    "title": c.get("title") or "",
+                }
+                for c in candidates[:10]
+            ]
+        sys.stderr.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+        sys.exit(1)
+
+    import urllib.parse
+
+    assert match is not None
+    limit = max(1, min(200, int(args.limit or 10)))
+    node_id = str(match.get("_node") or "")
+    raw_id = str(match.get("_raw") or "")
+    req_id = raw_id if node_id in ("", _relay_mod().LOCAL_NODE_ID) else f"{node_id}:{raw_id}"
+    q_path = f"api/sessions/{urllib.parse.quote(req_id, safe=':')}/messages?limit={limit}&show_agent=1"
+    status, res = _hub_call("GET", q_path, timeout=30)
+    if status != 200 or not isinstance(res, dict) or not res.get("ok"):
+        sys.stderr.write(json.dumps({"ok": False, "status": status, "error": res.get("error") if isinstance(res, dict) else "read_failed", "detail": res}, ensure_ascii=False, indent=2) + "\n")
+        sys.exit(1)
+
+    if args.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+
+    sess = res.get("session") if isinstance(res.get("session"), dict) else {}
+    title = str(sess.get("title") or match.get("title") or raw_id[:8])
+    engine = str(sess.get("engine") or match.get("engine") or "?")
+    ui_state = str(sess.get("ui_state") or sess.get("status") or match.get("status") or "unknown")
+    act = res.get("activity") if isinstance(res.get("activity"), dict) else {}
+    ctx = res.get("context") if isinstance(res.get("context"), dict) else {}
+    ctx_pct = ctx.get("used_pct") if ctx else sess.get("context_pct")
+    msgs = res.get("messages") if isinstance(res.get("messages"), list) else []
+    total = int(res.get("total") or len(msgs))
+    label_id = f"{node_id}:{raw_id[:8]}" if node_id else raw_id[:8]
+    act_str = f"运行中 ({act.get('label') or 'Working'})" if act.get("busy") else "空闲"
+    ctx_str = f"{ctx_pct}%" if ctx_pct is not None else "-"
+    print(f"[{engine}] {title} ({label_id}) | 状态: {ui_state} | 实时: {act_str} | Ctx: {ctx_str} | 共 {total} 条 (展示最近 {len(msgs)} 条)")
+    pp = res.get("pending_prompt")
+    if isinstance(pp, dict) and pp:
+        print(f"⚠️ 待人工确认: {pp.get('title') or pp.get('prompt') or json.dumps(pp, ensure_ascii=False)[:160]}")
+    print("-" * 72)
+
+    max_chars = int(args.max_chars or 0)
+    for idx, m in enumerate(msgs):
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "unknown").upper()
+        ts = str(m.get("ts") or "")
+        ts_short = ts[5:19].replace("T", " ") if len(ts) >= 19 else ts
+        model = str(m.get("model") or "")
+        hdr = f"[{ts_short}] {role}" + (f" ({model})" if model else "")
+        print(hdr)
+        if args.thinking and m.get("thinking"):
+            th = str(m.get("thinking") or "").strip()
+            if max_chars > 0 and len(th) > max_chars:
+                th = th[:max_chars] + f"... (truncated {len(th)} chars)"
+            print(f"  [thinking] {th}")
+        tools = m.get("tools") if isinstance(m.get("tools"), list) else []
+        txt = str(m.get("text") or "").strip()
+        show_tools = args.tools or (not txt and bool(tools)) or (idx == len(msgs) - 1 and bool(act.get("busy")) and bool(tools))
+        if show_tools and tools:
+            for t in tools:
+                if isinstance(t, dict):
+                    tname = str(t.get("name") or "tool")
+                    tsum = str(t.get("summary") or "").strip()
+                    print(f"  [tool] {tname}: {tsum[:200]}")
+        if txt:
+            if max_chars > 0 and len(txt) > max_chars:
+                txt = txt[:max_chars] + f"\n... (共 {len(txt)} 字，传 --max-chars 0 查看全文)"
+            print(txt)
+        elif not (show_tools and tools):
+            print("  (空内容)")
+        print()
+
+
 def cmd_nodes(argv: List[str]) -> None:
     p = argparse.ArgumentParser(prog="agy-hub nodes", description="List connected edge nodes and their available engines.")
     p.add_argument("--json", action="store_true", dest="as_json", help="Print raw JSON output")
@@ -5601,6 +5758,9 @@ def main() -> None:
         return
     if len(sys.argv) > 1 and sys.argv[1] == "send":
         cmd_send(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] in ("read", "tail"):
+        cmd_read(sys.argv[2:])
         return
     if len(sys.argv) > 1 and sys.argv[1] == "new":
         cmd_new(sys.argv[2:])

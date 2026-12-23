@@ -371,24 +371,9 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   border-radius: 8px;
   transition: background .12s, box-shadow .12s;
 }
-.pinned-drop-zone.empty-zone {
-  display: none;
-  margin: 4px 4px 6px;
-  padding: 10px 12px;
-  border: 1.5px dashed var(--line2);
-  border-radius: 8px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--ink3);
-}
-body.sess-dragging-unpinned .pinned-drop-zone.empty-zone {
-  display: block;
-}
-.pinned-drop-zone.empty-zone.drop-target {
-  border-style: solid;
-  border-color: var(--acc);
-  color: var(--acc);
-  font-weight: 560;
+body.sess-dragging-unpinned .pinned-drop-zone:not(.drop-target) {
+  background: color-mix(in srgb, var(--acc) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc) 35%, transparent);
 }
 .sess-item.pin-insert-before {
   box-shadow: 0 -2px 0 0 var(--acc);
@@ -4777,9 +4762,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const showPinned = state.pinnedOpen || Boolean(q);
     const showWorking = state.workingOpen || Boolean(q);
     const showCompleted = state.completedOpen || Boolean(q);
-    const pinnedHtml = pinned.length
-      ? `<div class="pinned-drop-zone" data-pin-zone="1">${renderGroup('Pinned', pinned, 'pinned', showPinned)}</div>`
-      : (!q ? `<div class="pinned-drop-zone empty-zone" data-pin-zone="1">拖到此处置顶到 PINNED</div>` : '');
+    const pinnedHtml = (pinned.length || !q)
+      ? `<div class="pinned-drop-zone" data-pin-zone="1">${renderGroup('Pinned', pinned, 'pinned', showPinned, !q)}</div>`
+      : '';
     const html =
       pinnedHtml +
       renderProjectsSection() +

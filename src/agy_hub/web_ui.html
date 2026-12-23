@@ -1605,6 +1605,31 @@ mark.comment-hl:hover {
   border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in;
   display: block; background: var(--bg);
 }
+.user-video-list {
+  display: flex; flex-direction: column; gap: 8px; margin-top: 8px;
+}
+.user-video-card {
+  max-width: min(100%, 380px);
+  border-radius: 9px; border: 1px solid var(--line);
+  background: var(--bg); overflow: hidden;
+}
+.user-video-card video {
+  display: block; width: 100%; max-height: 280px;
+  background: #000; outline: none;
+}
+.user-video-cap {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 9px; font-size: 11px; color: var(--ink3);
+  border-top: 1px solid var(--line); background: var(--panel);
+}
+.user-video-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0; flex: 1 1 auto;
+}
+.user-video-open {
+  flex: 0 0 auto; color: var(--accent); text-decoration: none; font-weight: 500;
+}
+.user-video-open:hover { text-decoration: underline; }
 .img-lightbox {
   position: fixed; top: 56px; bottom: 88px; left: 0; right: 0; z-index: 220;
   display: none; flex-direction: column; align-items: center; justify-content: center;
@@ -3900,6 +3925,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   }
 
   const IMG_EXT_RE = /\.(png|jpe?g|webp|gif|svg|bmp)(\?[^)\s]*)?$/i;
+  const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|ogv|mkv)(\?[^)\s]*)?$/i;
   function resolveImgUrl(rawUrl) {
     const u = String(rawUrl || '').trim();
     if (!u) return '';
@@ -3914,6 +3940,25 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     return '';
   }
 
+  function resolveVideoUrl(rawUrl) {
+    const u = String(rawUrl || '').trim();
+    if (!u) return '';
+    if (/^https?:\/\//i.test(u) && VIDEO_EXT_RE.test(u)) return u;
+    let p = u;
+    if (/^file:\/\//i.test(p)) {
+      try { p = decodeURIComponent(new URL(p).pathname); } catch { p = p.replace(/^file:\/\//i, ''); }
+    }
+    if (p.startsWith('/') && VIDEO_EXT_RE.test(p)) {
+      return `api/local-media?path=${encodeURIComponent(p.split('?')[0])}`;
+    }
+    return '';
+  }
+
+  function cleanUploadDisplayName(filePath) {
+    const base = String(filePath || '').trim().split('/').pop() || '视频';
+    return base.replace(/^\d{10,15}_\d{3,6}_/, '') || base;
+  }
+
   function stripPastedWrap(text) {
     return String(text || '')
       .replace(/<pasted_content\b[^>]*>\r?\n?/gi, '')
@@ -3926,12 +3971,34 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   function renderUserBubbleHtml(text) {
     const raw = stripPastedWrap(text);
     const imgs = [];
-    const cleaned = raw.replace(/\[已上传图片:\s*(\/[^\]\n]+)\]/g, (m, p) => {
-      const src = resolveImgUrl(p.trim());
-      if (!src) return m;
-      const name = p.trim().split('/').pop() || '图片';
-      imgs.push({ src, name });
-      return '';
+    const videos = [];
+    let cleaned = raw.replace(/\[已上传图片:\s*(\/[^\]\n]+)\]/g, (m, p) => {
+      const tp = p.trim();
+      const src = resolveImgUrl(tp);
+      if (src) {
+        imgs.push({ src, name: cleanUploadDisplayName(tp) });
+        return '';
+      }
+      const vsrc = resolveVideoUrl(tp);
+      if (vsrc) {
+        videos.push({ src: vsrc, name: cleanUploadDisplayName(tp), rawPath: tp });
+        return '';
+      }
+      return m;
+    });
+    cleaned = cleaned.replace(/\[已上传文件:\s*(\/[^\]\n]+)\]/g, (m, p) => {
+      const tp = p.trim();
+      const vsrc = resolveVideoUrl(tp);
+      if (vsrc) {
+        videos.push({ src: vsrc, name: cleanUploadDisplayName(tp), rawPath: tp });
+        return '';
+      }
+      const isrc = resolveImgUrl(tp);
+      if (isrc) {
+        imgs.push({ src: isrc, name: cleanUploadDisplayName(tp) });
+        return '';
+      }
+      return m;
     }).replace(/\n{3,}/g, '\n\n').trim();
     const txtHtml = cleaned ? `<div>${esc(cleaned)}</div>` : '';
     const imgHtml = imgs.length
@@ -3941,7 +4008,17 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           return `<img src="${esc(im.src)}" data-raw-src="${esc(im.src)}" alt="${esc(im.name)}" data-lightbox="1" data-cap="${esc(im.name)}" loading="lazy"${dimStyle}>`;
         }).join('')}</div>`
       : '';
-    return txtHtml + imgHtml || esc(raw);
+    const videoHtml = videos.length
+      ? `<div class="user-video-list">${videos.map(v => `
+          <div class="user-video-card">
+            <video controls playsinline preload="metadata" src="${esc(v.src)}" data-raw-src="${esc(v.src)}"></video>
+            <div class="user-video-cap">
+              <span class="user-video-name" title="${esc(v.rawPath)}">${esc(v.name)}</span>
+              <a class="user-video-open" href="${esc(v.src)}" target="_blank" rel="noopener">新窗口</a>
+            </div>
+          </div>`).join('')}</div>`
+      : '';
+    return txtHtml + imgHtml + videoHtml || esc(raw);
   }
 
   function renderMd(src) {
@@ -6021,7 +6098,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const raw = String(m.from_agent ? (m.from_agent.body || '') : (m.text || '')).replace(/\s+/g, ' ').trim();
         return `${m.role || 'x'}:${raw.length}:${raw.slice(0, 24)}`;
       };
-      $('#chatInner').innerHTML = olderBarHtml + msgs.map(m => {
+      // Preserve live <video> DOM nodes across innerHTML re-renders so streaming updates don't interrupt playback
+      const preservedVideos = new Map();
+      const chatInnerEl = $('#chatInner');
+      chatInnerEl.querySelectorAll('video[data-raw-src]').forEach(v => {
+        const key = v.getAttribute('data-raw-src') || '';
+        if (!key) return;
+        if (!preservedVideos.has(key)) preservedVideos.set(key, []);
+        preservedVideos.get(key).push(v);
+      });
+      chatInnerEl.innerHTML = olderBarHtml + msgs.map(m => {
         const tStr = fmtMsgTime(m.ts);
         if (m.role === 'system') {
           const lbl = tStr ? `${m.text} · ${tStr}` : m.text;
@@ -6054,6 +6140,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const metaHtml = metaParts.length ? `<div class="msg-meta"><span>${esc(metaParts.join(' · '))}</span></div>` : '';
         return `<div class="msg assistant"${fpAttr}><div class="msg-asst-wrap">${traceHtml}${bodyHtml}${metaHtml}</div></div>`;
       }).join('') + queuedHtml;
+      if (preservedVideos.size) {
+        chatInnerEl.querySelectorAll('video[data-raw-src]').forEach(v => {
+          const key = v.getAttribute('data-raw-src') || '';
+          const list = preservedVideos.get(key);
+          if (list && list.length) v.replaceWith(list.shift());
+        });
+      }
       if (typeof applyCommentHighlights === 'function') applyCommentHighlights();
       applyLongMsgCollapse(id);
 

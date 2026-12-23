@@ -990,7 +990,12 @@ def _idle_auto_compact_loop(tmux_session: str) -> None:
                     ctx_pct = csess.get("context_pct")
                     if not isinstance(ctx_pct, (int, float)) or float(ctx_pct) < min_ctx:
                         continue
-                    last_act = float(csess.get("mtime") or _to_epoch(csess.get("last_modified")) or 0.0)
+                    last_act = float(
+                        csess.get("updated_at")
+                        or csess.get("mtime")
+                        or _to_epoch(csess.get("last_modified"))
+                        or 0.0
+                    )
                     if last_act <= 0.0 or (now - last_act) < idle_s:
                         continue
                     prev = _AUTO_COMPACT_HISTORY.get(cid)
@@ -1000,7 +1005,12 @@ def _idle_auto_compact_loop(tmux_session: str) -> None:
                     try:
                         with _cc_state.cc_session_lock(bg_lock_key):
                             live_cc = _inspect_claude_live_state(csess, force_fg=True)
-                            if live_cc.get("busy") or live_cc.get("pending_prompt") or live_cc.get("ui_state") != "idle":
+                            if (
+                                live_cc.get("busy")
+                                or live_cc.get("pending_prompt")
+                                or live_cc.get("has_draft")
+                                or live_cc.get("ui_state") != "idle"
+                            ):
                                 continue
                             ok, _ = _send_to_claude(csess, "/compact", verify_delivery=False)
                     except Exception:
@@ -3781,7 +3791,7 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
                     if agy_objs or bigger >= size:
                         break
 
-        active_bg_tasks: set = set()
+        active_bg_tasks: Dict[str, bool] = {}  # task_id -> is_recurring_cron
         last_step_type = ""
         last_step_status = ""
         last_step_has_tools = False
@@ -3795,14 +3805,30 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
             if ts > last_event_ts:
                 last_event_ts = ts
             content_s = str(o.get("content") or "")
+            content_low = content_s.lower()
             if sstatus == "RUNNING":
                 m_tid = re.search(r"task id:\s*(\S+)", content_s, re.I)
-                active_bg_tasks.add(m_tid.group(1) if m_tid else f"step-{o.get('step_index')}")
-            elif stype == "SYSTEM_MESSAGE" and "finished" in content_s.lower():
-                for m_done in re.finditer(r'Task id\s+"([^"]+)"\s+finished|sender=([^\s\]]+)', content_s, re.I):
-                    tid = m_done.group(1) or m_done.group(2)
-                    if tid:
-                        active_bg_tasks.discard(tid)
+                tid_key = m_tid.group(1) if m_tid else f"step-{o.get('step_index')}"
+                is_cron = bool(re.search(r"Task Description:\s*Cron\b", content_s, re.I))
+                active_bg_tasks[tid_key] = is_cron
+            elif stype == "SYSTEM_MESSAGE":
+                # Explicit terminal notifications (finished / canceled / failed / stopped)
+                for m_done in re.finditer(
+                    r'Task id\s+"([^"]+)"\s+(?:finished|was\s+cancel+ed|failed|stopped|completed)',
+                    content_s,
+                    re.I,
+                ):
+                    active_bg_tasks.pop(m_done.group(1), None)
+                # One-shot timers & bg tasks notify via sender=<task_id> without "finished"
+                # (skip periodic progress pings that say "still running", and keep recurring crons alive)
+                if "still running" not in content_low:
+                    for m_snd in re.finditer(r"sender=([^\s\]]+)", content_s, re.I):
+                        tid_s = m_snd.group(1)
+                        if tid_s in active_bg_tasks and not active_bg_tasks[tid_s]:
+                            active_bg_tasks.pop(tid_s, None)
+            elif stype == "GENERIC" and ("cancelled" in content_low or "canceled" in content_low):
+                for m_kill in re.finditer(r'Task\s+"([^"]+)"\s+cancel+ed', content_s, re.I):
+                    active_bg_tasks.pop(m_kill.group(1), None)
             last_step_type = stype
             last_step_status = sstatus
             last_step_has_tools = bool(o.get("tool_calls"))
@@ -6153,6 +6179,164 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         raw, gz, etag = _load_static_cached(fpath, content_type)
         self._send_bytes(raw, content_type, cache_control=cache_control, etag=etag, gz_body=gz)
 
+    def _send_file_range(
+        self,
+        fpath: pathlib.Path,
+        content_type: str,
+        cache_control: str = "private, max-age=300",
+        head_only: bool = False,
+    ) -> None:
+        """Stream a local file with HTTP Range (206 Partial Content) support for video seeking."""
+        try:
+            file_size = fpath.stat().st_size
+        except OSError:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        range_hdr = (self.headers.get("Range") or "").strip()
+        start = 0
+        end = max(0, file_size - 1)
+        status = 200
+        if range_hdr and file_size > 0:
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_hdr)
+            if not m or (not m.group(1) and not m.group(2)):
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            s_str, e_str = m.group(1), m.group(2)
+            if not s_str:
+                suffix = int(e_str)
+                if suffix <= 0:
+                    self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                start = max(0, file_size - suffix)
+                end = file_size - 1
+            else:
+                start = int(s_str)
+                end = int(e_str) if e_str else file_size - 1
+                if start >= file_size or end < start:
+                    self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                end = min(end, file_size - 1)
+            status = 206
+
+        length = (end - start + 1) if file_size > 0 else 0
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", cache_control)
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.end_headers()
+        if head_only or length <= 0:
+            return
+        try:
+            with fpath.open("rb") as fh:
+                if start > 0:
+                    fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+    def _serve_local_media(self, qs: Dict[str, List[str]], head_only: bool = False) -> None:
+        raw_p = urllib.parse.unquote((qs.get("path") or [""])[0] or "").strip()
+        if raw_p.startswith("file://"):
+            raw_p = urllib.parse.unquote(urllib.parse.urlsplit(raw_p).path)
+        if not raw_p or not raw_p.startswith("/"):
+            self.send_error(HTTPStatus.BAD_REQUEST, "invalid media path")
+            return
+        try:
+            fpath = pathlib.Path(raw_p).resolve()
+        except Exception:
+            self.send_error(HTTPStatus.BAD_REQUEST, "invalid media path")
+            return
+        home_dir = pathlib.Path.home().resolve()
+        allowed_roots = (
+            (home_dir / "workspace").resolve(),
+            pathlib.Path("/tmp").resolve(),
+            (home_dir / ".gemini").resolve(),
+            (home_dir / ".claude").resolve(),
+            (home_dir / ".codex").resolve(),
+            (home_dir / ".agents").resolve(),
+            _hub.HUB_DATA_DIR.resolve(),
+        )
+        if not any(fpath == r or r in fpath.parents for r in allowed_roots):
+            self.send_error(HTTPStatus.FORBIDDEN, "path outside allowed roots")
+            return
+        ext_map = {
+            ".mp4": "video/mp4",
+            ".m4v": "video/mp4",
+            ".webm": "video/webm",
+            ".mov": "video/quicktime",
+            ".ogv": "video/ogg",
+            ".mkv": "video/x-matroska",
+        }
+        ctype = ext_map.get(fpath.suffix.lower())
+        if not ctype:
+            self.send_error(HTTPStatus.FORBIDDEN, "unsupported media type")
+            return
+        if not fpath.is_file():
+            self.send_error(HTTPStatus.NOT_FOUND, "media not found")
+            return
+        try:
+            if fpath.stat().st_size > 500 * 1024 * 1024:
+                self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "media too large")
+                return
+        except OSError:
+            self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "failed to stat media")
+            return
+        self._send_file_range(fpath, ctype, cache_control="private, max-age=300", head_only=head_only)
+
+    def do_HEAD(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        if path == "/api/local-media":
+            self._serve_local_media(qs, head_only=True)
+            return
+        if path.startswith("/api/uploads/"):
+            rel = urllib.parse.unquote(path[len("/api/uploads/"):]).lstrip("/")
+            try:
+                target = (UPLOAD_ROOT_DIR / rel).resolve()
+                root = UPLOAD_ROOT_DIR.resolve()
+                if not str(target).startswith(str(root) + os.sep) or not target.is_file():
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                ext = target.suffix.lower()
+                ctype = {
+                    ".png": "image/png",
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                    ".webp": "image/webp",
+                    ".gif": "image/gif",
+                    ".pdf": "application/pdf",
+                    ".mp4": "video/mp4",
+                    ".m4v": "video/mp4",
+                    ".webm": "video/webm",
+                    ".mov": "video/quicktime",
+                    ".ogv": "video/ogg",
+                    ".mkv": "video/x-matroska",
+                }.get(ext, "application/octet-stream")
+                self._send_file_range(target, ctype, cache_control="public, max-age=3600", head_only=True)
+            except OSError:
+                self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+
     def _read_json_body(self, max_bytes: int = 2 * 1024 * 1024) -> Dict[str, Any]:
         pre = getattr(self, "_prefetched_body", None)
         if pre is not None:
@@ -6416,8 +6600,17 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     ".webp": "image/webp",
                     ".gif": "image/gif",
                     ".pdf": "application/pdf",
+                    ".mp4": "video/mp4",
+                    ".m4v": "video/mp4",
+                    ".webm": "video/webm",
+                    ".mov": "video/quicktime",
+                    ".ogv": "video/ogg",
+                    ".mkv": "video/x-matroska",
                 }.get(ext, "application/octet-stream")
-                self._send_bytes(target.read_bytes(), ctype, cache_control="public, max-age=3600")
+                if ctype.startswith("video/"):
+                    self._send_file_range(target, ctype, cache_control="public, max-age=3600")
+                else:
+                    self._send_bytes(target.read_bytes(), ctype, cache_control="public, max-age=3600")
             except OSError:
                 self.send_error(HTTPStatus.NOT_FOUND)
             return
@@ -6499,6 +6692,10 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             return
 
         # REST API
+        if path == "/api/local-media":
+            self._serve_local_media(qs, head_only=False)
+            return
+
         if path == "/api/local-image":
             raw_p = urllib.parse.unquote((qs.get("path") or [""])[0] or "").strip()
             if raw_p.startswith("file://"):

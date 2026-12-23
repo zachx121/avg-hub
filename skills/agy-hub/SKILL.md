@@ -154,9 +154,10 @@ agy-hub milestone clear
 **分级合并与排序设计原则**：
 - 右侧空间有限，**必须先按资源性质合并到二级分栏**（默认折叠，点开看紧凑列表行），不要把所有链接和路径平铺成一长串。
 - **三级子级折叠（按 `tag` 自动聚合）**：WebApp 前端会自动把 `线上资源` 下带 `tag` 的条目按 `tag` 聚合成子级折叠分组（默认折叠、带计数、展开后条目不再重复显示同名 tag 徽标，保持首次出现顺序）；其他分栏当条目数 `>= 6` 且包含 `>= 2` 种不同 `tag` 时也会自动触发同样的子级折叠。因此同平台/同类条目务必使用一致的 `tag` 命名。
+- **单条资源的父子分层折叠（`children` 字段）**：当某个资源下有多个需要独立索引的子入口时（最典型如：一个 WebApp 审阅台的多个子页面 `/v40`、`/st9008`，或主文档/主服务的下属子页），**不要平铺成多条同级资源**，而是收进父条目的 `children` 数组（最多嵌套 1 层）。前端会在父条目左侧显示折叠箭头 `▸`、右侧显示子项计数胶囊（默认折叠），父条目本身与每个子条目都支持独立点击打开和 `✎` 改名。
 - 推荐按以下 4 个标准二级分栏归类（若项目有特殊模块，也允许自定义简洁的中文 `group` 名），并遵循各分栏内部排序范式：
   1. **`线上资源`**（`group: "线上资源"`）：一切**在线运行/调度的生产与准生产实体**——按 `tag` 聚成子级分组（`Merlin` / `TCC` / `Maxwell` / `Dorado` / `Cron` / `TensorTok` / `TCE` / `Aeolus` / `Viking` 等），同平台条目收在一组；`title` 必须写明真实服务名/配置名/因子名/规则名及关键 ID（如 `solicitation_qwen35_2b_sft_post_render (2B)`、`2B Factor: solicitation_qwen35_2b_post_render_sft (24577)`），不要只写泛称。
-  2. **`WebApp`**（`group: "WebApp"`）：给人打开浏览、复核、交互的 Web 页面——写 ABox 实际访问路径（如 `https://devbox.tiktok-row.net/<user>/_a/<app>/`）或妙搭 URL，`description` 简写核心 Tab/用途。
+  2. **`WebApp`**（`group: "WebApp"`）：给人打开浏览、复核、交互的 Web 页面——写 ABox 实际访问路径（如 `https://devbox.tiktok-row.net/<user>/_a/<app>/`）或妙搭 URL，`description` 简写核心 Tab/用途。同一 WebApp 下若需独立索引多个子页面（如 `/v40`、`/st9008`），将其作为 `children` 挂在主 WebApp 条目下折叠收纳。
   3. **`文档`**（`group: "文档"`）：飞书文档/表格/Wiki/Base（`tag: "飞书"`）以及本机 `.md` / `.pdf` / `.json` 评测报告与设计文档（`tag: "MD"`）。**最新、最核心的结论报告置顶**；飞书文档保持原标题；本机文件务必写**绝对路径**（如 `/root/workspace/.../report.md`），WebApp 会自动让资源名称可直接点击在 File Browser 中打开。
   4. **`代码与数据`**（`group: "代码与数据"`）：按 **核心资产优先** 排序，推荐顺序：
      1. `tag: "数据集"` 置顶（最新 Goldenset / 最新正式训练集 / 全量测试集目录，写明版本与条数）
@@ -169,6 +170,7 @@ agy-hub milestone clear
   - `links`（可选）：单条资源挂多个独立跳转链接（例如同一线上服务的 ROW / EU 入口），格式为 `[{"label": "ROW", "url": "https://..."}, {"label": "EU", "url": "https://..."}]`；前端会在标题右侧将每个 `label` 渲染为蓝色带下划线的独立可点击链接（`target="_blank"`），无 `target` 时标题纯文本展示不误跳。
   - `tag`（可选）：2~8 字简短微标，用于区分同组内的具体平台或格式（如 `Merlin` / `TCC` / `Maxwell` / `Dorado` / `Cron` / `MD` / `飞书` / `数据集` / `TOS` / `Repo` / `Dir`）；同组无需区分时（如 `WebApp`）可省略。
   - `description` / `--note`（可选）：一句极简说明（用途、分支、调度时间或关键版本），不重复路径。
+  - `children`（可选）：挂在父资源下的子条目数组（最多 1 层，如同一 WebApp 的多个子页面），每条支持 `title`、`target`、`links`、`tag`、`description`；自动编号为 `<父id>.<子序号>`（如 `7.1`、`7.2`），支持按 `id` 或 `target` 独立删除与重命名。
 
 **内部平台可点击跳转 URL 拼接模板**：
 能拼出浏览器直达链接的线上资源，**优先填完整 `https://...` 作为 `target`**，点击名称即可直达对应页面；若缺少关键 ID 或拼不出来，**不要瞎猜**，留纯文本标识并询问用户：
@@ -194,7 +196,10 @@ agy-hub resource set --stdin <<'EOF'
   {"group": "线上资源", "tag": "Maxwell", "title": "2B Factor: solicitation_qwen35_2b_post_render_sft (24577)", "target": "https://bric-sg.tiktok-row.net/maxwell/ns/1311/risk-defence/factors?is_mine=all&keyword=solicitation_qwen35_2b_post_render_sft&pn=1&rn=10&total=1", "description": "Scene 1311, ROW 50% 分流"},
   {"group": "线上资源", "tag": "Dorado",  "title": "Scene1311 每日导出任务 (308673834)", "target": "https://dataleap-sg.tiktok-row.net/dorado/development/node/308673834?project=12345", "description": "09:10 导出并触发 ABox + GPU 聚类"},
   {"group": "线上资源", "tag": "Cron",    "title": "Scene1311 兜底补漏定时任务", "target": "abox cron: scene1311_catchup", "description": "每 2 小时扫描 TOS 待消费日期"},
-  {"group": "WebApp",   "title": "zp-bench 审阅台", "target": "https://devbox.tiktok-row.net/bric_tong.zhou1/zp-bench", "description": "规则命中 / 每日Trend / 冲突簇复核"},
+  {"group": "WebApp",   "title": "zp-bench 审阅台", "target": "https://devbox.tiktok-row.net/bric_tong.zhou1/_a/zp-bench/", "description": "规则命中 / 每日Trend / 冲突簇复核", "children": [
+    {"title": "V4.0 多帧三臂对照页 (/v40)", "target": "https://devbox.tiktok-row.net/bric_tong.zhou1/_a/zp-bench/v40", "description": "Arm B vs Arm A vs V3.4 对照"},
+    {"title": "多帧时空对抗验证页 (/st9008)", "target": "https://devbox.tiktok-row.net/bric_tong.zhou1/_a/zp-bench/st9008", "description": "双路验证结果"}
+  ]},
   {"group": "文档",     "tag": "MD",     "title": "20.36k 纯血三集冲突审计报告 (v6.3)", "target": "/root/workspace/reports/conflict_report_v63.md", "description": "含 Top 15 高优冲突簇明细"},
   {"group": "文档",     "tag": "飞书",   "title": "项目主方案文档", "target": "https://bytedance.my.larkoffice.com/docx/xxxx", "description": "整体架构与评测结论"},
   {"group": "代码与数据", "tag": "数据集", "title": "Goldenset v3.1 (4,200 条)", "target": "/root/workspace/data/goldenset_v31", "description": "最新线上评测基准"},
@@ -207,10 +212,12 @@ EOF
 agy-hub resource add "每日导出任务" "https://dataleap-sg.tiktok-row.net/..." --group "线上资源" --tag "Dorado" --note "09:10 触发"
 agy-hub resource add "[TCE] post_render渲染服务" --link "ROW=https://..." --link "EU=https://..." --group "线上资源" --tag "线上服务"
 agy-hub resource add "评测报告" "/root/workspace/reports/eval.md" --group "文档" --tag "MD"
+# 往已有父资源下追加/更新子页面（--parent 可填父条目 id、title 或 target）
+agy-hub resource add "V4.0 对照页 (/v40)" "https://devbox.tiktok-row.net/bric_tong.zhou1/_a/zp-bench/v40" --parent "zp-bench 审阅台" --note "三臂对照"
 
-# 查看 / 删除 / 清空
+# 查看 / 删除（支持删父条目如 2 或删子条目如 7.1）/ 清空
 agy-hub resource list
-agy-hub resource remove 2
+agy-hub resource remove 7.1
 agy-hub resource clear
 ```
 

@@ -901,51 +901,75 @@ def _res_identity_key(rec: Dict[str, Any]) -> str:
     return ""
 
 
+def _normalize_resource_item(item: Any, rid: str, *, include_group: bool = True) -> Optional[Dict[str, Any]]:
+    if not isinstance(item, dict):
+        return None
+    title = str(item.get("title") or item.get("name") or "").strip()
+    target = str(item.get("target") or item.get("url") or item.get("path") or "").strip()
+    raw_links = item.get("links")
+    links: List[Dict[str, str]] = []
+    if isinstance(raw_links, list):
+        for lk in raw_links:
+            if not isinstance(lk, dict):
+                continue
+            l_url = str(lk.get("url") or lk.get("target") or lk.get("href") or lk.get("path") or "").strip()
+            if not l_url:
+                continue
+            l_label = str(lk.get("label") or lk.get("name") or lk.get("title") or "").strip()[:24]
+            if not l_label:
+                l_label = "链接"
+            links.append({"label": l_label, "url": l_url})
+    if not title and not target and not links:
+        return None
+    if not title:
+        title = target or links[0]["label"]
+    rec: Dict[str, Any] = {"id": rid}
+    if include_group:
+        rec["group"] = _norm_resource_group(item.get("group"))
+    rec["title"] = title
+    rec["target"] = target
+    if links:
+        rec["links"] = links
+    tag = str(item.get("tag") or item.get("type") or "").strip()[:20]
+    if tag:
+        rec["tag"] = tag
+    desc = str(item.get("description") or item.get("note") or "").strip()
+    if desc:
+        rec["description"] = desc[:240]
+    if item.get("user_renamed"):
+        rec["user_renamed"] = True
+    return rec
+
+
 def _normalize_resources(raw_items: Any) -> List[Dict[str, Any]]:
     if not isinstance(raw_items, list):
         return []
     out: List[Dict[str, Any]] = []
-    for idx, item in enumerate(raw_items, 1):
-        if not isinstance(item, dict):
+    for item in raw_items:
+        rid = str(len(out) + 1)
+        rec = _normalize_resource_item(item, rid, include_group=True)
+        if not rec:
             continue
-        title = str(item.get("title") or item.get("name") or "").strip()
-        target = str(item.get("target") or item.get("url") or item.get("path") or "").strip()
-        raw_links = item.get("links")
-        links: List[Dict[str, str]] = []
-        if isinstance(raw_links, list):
-            for lk in raw_links:
-                if not isinstance(lk, dict):
-                    continue
-                l_url = str(lk.get("url") or lk.get("target") or lk.get("href") or lk.get("path") or "").strip()
-                if not l_url:
-                    continue
-                l_label = str(lk.get("label") or lk.get("name") or lk.get("title") or "").strip()[:24]
-                if not l_label:
-                    l_label = "链接"
-                links.append({"label": l_label, "url": l_url})
-        if not title and not target and not links:
-            continue
-        if not title:
-            title = target or links[0]["label"]
-        group = _norm_resource_group(item.get("group"))
-        tag = str(item.get("tag") or item.get("type") or "").strip()[:20]
-        rec: Dict[str, Any] = {
-            "id": str(idx),
-            "group": group,
-            "title": title,
-            "target": target,
-        }
-        if links:
-            rec["links"] = links
-        if tag:
-            rec["tag"] = tag
-        desc = str(item.get("description") or item.get("note") or "").strip()
-        if desc:
-            rec["description"] = desc[:240]
-        if item.get("user_renamed"):
-            rec["user_renamed"] = True
+        raw_children = item.get("children") if isinstance(item, dict) else None
+        if isinstance(raw_children, list) and raw_children:
+            children: List[Dict[str, Any]] = []
+            for ch in raw_children:
+                cid = f"{rid}.{len(children) + 1}"
+                crec = _normalize_resource_item(ch, cid, include_group=False)
+                if crec:
+                    children.append(crec)
+            if children:
+                rec["children"] = children
         out.append(rec)
     return out
+
+
+def _iter_resource_records(items: List[Dict[str, Any]]):
+    for rec in items:
+        yield rec
+        for ch in (rec.get("children") or []):
+            if isinstance(ch, dict):
+                yield ch
 
 
 def load_hub_resources(conv_id: str) -> Tuple[List[Dict[str, Any]], float]:
@@ -977,11 +1001,11 @@ def save_hub_resources(
         existing, _ = load_hub_resources(conv_id)
         renamed_by_key = {
             _res_identity_key(r): r["title"]
-            for r in existing
+            for r in _iter_resource_records(existing)
             if r.get("user_renamed") and _res_identity_key(r)
         }
         if renamed_by_key:
-            for rec in norm:
+            for rec in _iter_resource_records(norm):
                 key = _res_identity_key(rec)
                 if key and key in renamed_by_key and not rec.get("user_renamed"):
                     rec["title"] = renamed_by_key[key]
@@ -1008,17 +1032,18 @@ def rename_hub_resource(
     matched: Optional[Dict[str, Any]] = None
     rid = str(res_id or "").strip()
     tgt = str(target or "").strip()
-    for rec in existing:
+    all_recs = list(_iter_resource_records(existing))
+    for rec in all_recs:
         if rid and str(rec.get("id") or "") == rid and (not tgt or rec.get("target") == tgt):
             matched = rec
             break
     if matched is None and tgt:
-        for rec in existing:
+        for rec in all_recs:
             if rec.get("target") == tgt:
                 matched = rec
                 break
     if matched is None and rid:
-        for rec in existing:
+        for rec in all_recs:
             if str(rec.get("id") or "") == rid:
                 matched = rec
                 break
@@ -1042,6 +1067,7 @@ def cmd_resources(argv: List[str]) -> None:
     p.add_argument("--group", default="", help="2nd-level section name: 线上资源|WebApp|文档|代码与数据 (or custom group name)")
     p.add_argument("--tag", "--type", dest="tag", default="", help="Optional short badge label (e.g. Dorado, Merlin, Cron, MD, 飞书, Repo)")
     p.add_argument("--note", default="", help="Optional short description")
+    p.add_argument("--parent", default="", help="For 'add': attach as a child of an existing resource (by parent id, title, or target)")
     p.add_argument("--link", action="append", default=[], help="Repeatable multi-link entry for 'add': 'LABEL=URL' (e.g. --link 'ROW=https://...' --link 'EU=https://...')")
     p.add_argument("--json", dest="json_payload", default="", help="JSON array for 'set', or JSON output for 'list'")
     p.add_argument("--stdin", action="store_true", help="Read JSON array from stdin for 'set'")
@@ -1051,6 +1077,14 @@ def cmd_resources(argv: List[str]) -> None:
     if not conv_id:
         print("Error: could not detect current conversation ID. Pass --conv <conv_id>.", file=sys.stderr)
         sys.exit(1)
+
+    def _fmt_res_dest(r: Dict[str, Any]) -> str:
+        dest_parts: List[str] = []
+        if r.get("target"):
+            dest_parts.append(str(r["target"]))
+        if r.get("links"):
+            dest_parts.append(" ".join(f"[{lk['label']}]({lk['url']})" for lk in r["links"]))
+        return " | ".join(dest_parts)
 
     if args.action == "list":
         res, updated_at = load_hub_resources(conv_id)
@@ -1065,13 +1099,14 @@ def cmd_resources(argv: List[str]) -> None:
             grp = r.get("group", "其他")
             tag = f"/{r['tag']}" if r.get("tag") else ""
             renamed_flag = " [用户改名]" if r.get("user_renamed") else ""
-            dest_parts: List[str] = []
-            if r.get("target"):
-                dest_parts.append(str(r["target"]))
-            if r.get("links"):
-                dest_parts.append(" ".join(f"[{lk['label']}]({lk['url']})" for lk in r["links"]))
-            dest = " | ".join(dest_parts)
+            dest = _fmt_res_dest(r)
             print(f"{r['id']}. [{grp}{tag}] {r['title']}{renamed_flag} -> {dest}{note}")
+            for ch in (r.get("children") or []):
+                cnote = f"  ({ch['description']})" if ch.get("description") else ""
+                ctag = f"[{ch['tag']}] " if ch.get("tag") else ""
+                crenamed = " [用户改名]" if ch.get("user_renamed") else ""
+                cdest = _fmt_res_dest(ch)
+                print(f"   {ch['id']}. {ctag}{ch['title']}{crenamed} -> {cdest}{cnote}")
         return
 
     if args.action == "clear":
@@ -1110,17 +1145,19 @@ def cmd_resources(argv: List[str]) -> None:
             parsed_links.append({"label": l_lbl or "链接", "url": l_url})
         if parsed_links:
             if len(args.items) < 1:
-                print('Usage: agy-hub resource add "<title>" [url] --link "ROW=https://..." --link "EU=https://..." --group "<分组>" [--tag "<标签>"]', file=sys.stderr)
+                print('Usage: agy-hub resource add "<title>" [url] --link "ROW=https://..." --link "EU=https://..." --group "<分组>" [--tag "<标签>"] [--parent "<id_or_target>"]', file=sys.stderr)
                 sys.exit(1)
             title = args.items[0].strip()
             target = args.items[1].strip() if len(args.items) >= 2 else ""
         else:
             if len(args.items) < 2:
-                print('Usage: agy-hub resource add "<title>" "<url_or_path>" --group "<分组>" [--tag "<标签>"] [--note "..."]', file=sys.stderr)
+                print('Usage: agy-hub resource add "<title>" "<url_or_path>" --group "<分组>" [--tag "<标签>"] [--note "..."] [--parent "<id_or_target>"]', file=sys.stderr)
                 sys.exit(1)
             title, target = args.items[0].strip(), args.items[1].strip()
         res, _ = load_hub_resources(conv_id)
-        new_rec: Dict[str, Any] = {"group": _norm_resource_group(args.group), "title": title, "target": target}
+        new_rec: Dict[str, Any] = {"title": title, "target": target}
+        if not args.parent.strip():
+            new_rec["group"] = _norm_resource_group(args.group)
         if parsed_links:
             new_rec["links"] = parsed_links
         if args.tag.strip():
@@ -1128,6 +1165,36 @@ def cmd_resources(argv: List[str]) -> None:
         if args.note.strip():
             new_rec["description"] = args.note.strip()
         new_key = _res_identity_key(new_rec)
+        parent_needle = args.parent.strip().lstrip("#")
+        if parent_needle:
+            parent_rec: Optional[Dict[str, Any]] = None
+            for r in res:
+                if str(r.get("id")) == parent_needle or r.get("target") == parent_needle or r.get("title") == parent_needle:
+                    parent_rec = r
+                    break
+            if parent_rec is None:
+                print(f"Error: parent resource '{parent_needle}' not found", file=sys.stderr)
+                sys.exit(1)
+            children = list(parent_rec.get("children") or [])
+            updated = False
+            for ch in children:
+                same = (target and ch.get("target") == target) or (new_key and _res_identity_key(ch) == new_key)
+                if same:
+                    ch["title"] = title
+                    if parsed_links:
+                        ch["links"] = parsed_links
+                    if args.tag.strip():
+                        ch["tag"] = args.tag.strip()
+                    if args.note.strip():
+                        ch["description"] = args.note.strip()
+                    updated = True
+                    break
+            if not updated:
+                children.append(new_rec)
+            parent_rec["children"] = children
+            saved, _ = save_hub_resources(conv_id, res)
+            print(f"{'Updated' if updated else 'Added'} child resource under #{parent_rec['id']} ({parent_rec['title']}): {title}")
+            return
         updated = False
         for r in res:
             same = (target and r.get("target") == target) or (new_key and _res_identity_key(r) == new_key)
@@ -1162,8 +1229,23 @@ def cmd_resources(argv: List[str]) -> None:
                 if isinstance(lk, dict) and lk.get("url") == needle:
                     return True
             return False
-        kept = [r for r in res if not _matches_needle(r)]
-        if len(kept) == len(res):
+        removed_any = False
+        kept: List[Dict[str, Any]] = []
+        for r in res:
+            if _matches_needle(r):
+                removed_any = True
+                continue
+            children = r.get("children")
+            if isinstance(children, list) and children:
+                kept_ch = [ch for ch in children if not _matches_needle(ch)]
+                if len(kept_ch) != len(children):
+                    removed_any = True
+                    if kept_ch:
+                        r["children"] = kept_ch
+                    else:
+                        r.pop("children", None)
+            kept.append(r)
+        if not removed_any:
             print(f"Error: resource '{needle}' not found", file=sys.stderr)
             sys.exit(1)
         saved, _ = save_hub_resources(conv_id, kept)

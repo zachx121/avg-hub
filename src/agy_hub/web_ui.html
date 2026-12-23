@@ -2769,6 +2769,37 @@ a.td-res-name:hover { color: var(--acc); text-decoration: underline; }
   font-size: 11px; color: var(--ink3); line-height: 1.4;
   word-break: break-word; padding-right: 4px;
 }
+.td-res-exp {
+  width: 18px; height: 20px; border-radius: 4px;
+  border: none; background: transparent; color: var(--ink3);
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; padding: 0; flex-shrink: 0; margin-left: -2px;
+  transition: color .14s, background .14s;
+}
+.td-res-exp:hover { color: var(--ink); background: var(--surface2); }
+.td-res-row.has-children.open > .td-res-row-top .td-res-exp .td-res-grp-chev { transform: rotate(90deg); }
+.td-res-child-cnt {
+  font-family: var(--mono); font-size: 10px; font-weight: 600;
+  color: var(--ink3); background: var(--surface2);
+  padding: 0 5px; border-radius: 99px; line-height: 16px;
+  cursor: pointer; user-select: none; flex-shrink: 0;
+  transition: color .14s, background .14s;
+}
+.td-res-child-cnt:hover { color: var(--acc); background: var(--acc-soft); }
+.td-res-row.has-children.open > .td-res-row-top .td-res-child-cnt {
+  color: var(--acc); background: var(--acc-soft);
+}
+.td-res-children {
+  display: none;
+  margin: 4px 0 2px 7px;
+  padding-left: 9px;
+  border-left: 1.5px solid var(--line);
+  flex-direction: column;
+}
+.td-res-row.has-children.open > .td-res-children { display: flex; }
+.td-res-row.is-child { padding: 4px 2px; }
+.td-res-row.is-child .td-res-name { font-size: 11.5px; font-weight: 500; }
+.td-res-row.is-child .td-res-note { font-size: 10.5px; }
 /* Feishu-style Comments Drawer & Header Badge & Compact Composer Summary Chip */
 .hdr-icon-wrap { position: relative; display: inline-flex; }
 .hdr-cnt-badge {
@@ -10676,6 +10707,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     body.querySelectorAll('details.td-res-subgrp[data-res-subgrp]').forEach(el => {
       prevResSubGrpOpen[el.dataset.resSubgrp] = el.open;
     });
+    const prevResItemOpen = {};
+    body.querySelectorAll('.td-res-row.has-children[data-res-item-key]').forEach(el => {
+      prevResItemOpen[el.dataset.resItemKey] = el.classList.contains('open');
+    });
     const prevLogs = {};
     body.querySelectorAll('.td-log[data-log-id]').forEach(el => {
       const lid = el.dataset.logId;
@@ -10785,7 +10820,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           ${sortedResGroups.map(([gName, items]) => {
             const meta = resGroupMeta[gName] || { cls: 'other' };
             const isOpen = (gName in prevResGrpOpen) ? prevResGrpOpen[gName] : false;
-            const renderResRow = (r, hideBadge = false) => {
+            const renderResRow = (r, hideBadge = false, isChild = false) => {
               const target = String(r.target || '');
               const isUrl = /^https?:\/\//i.test(target);
               const boxUrl = !isUrl ? buildBoxFileUrl(target) : '';
@@ -10810,15 +10845,33 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
                 }).join('');
                 mainHtml = `<span class="td-res-main">${nameHtml}<span class="td-res-links">${linksInner}</span></span>`;
               }
+              const children = (!isChild && Array.isArray(r.children)) ? r.children : [];
+              const hasChildren = children.length > 0;
+              const itemKey = hasChildren ? `${gName}::${target || r.id || r.title}` : '';
+              const itemOpen = hasChildren && (itemKey in prevResItemOpen) ? prevResItemOpen[itemKey] : false;
+              const expBtn = hasChildren
+                ? `<button class="td-res-exp" type="button" data-res-toggle="1" aria-expanded="${itemOpen ? 'true' : 'false'}" title="展开/收起 ${children.length} 个子项"><span class="td-res-grp-chev">▸</span></button>`
+                : '';
+              const childCntHtml = hasChildren
+                ? `<span class="td-res-child-cnt" data-res-toggle="1" title="展开/收起 ${children.length} 个子项">${children.length}</span>`
+                : '';
               const editBtn = `<button class="td-res-btn" type="button" data-edit-res-id="${esc(r.id || '')}" data-edit-res-target="${esc(target)}" data-edit-res-title="${esc(r.title || '')}" title="编辑名称">✎</button>`;
               const noteHtml = r.description ? `<div class="td-res-note">${esc(r.description)}</div>` : '';
-              return `<div class="td-res-row">
+              const childrenHtml = hasChildren
+                ? `<div class="td-res-children">${children.map(ch => renderResRow(ch, false, true)).join('')}</div>`
+                : '';
+              const rowCls = `td-res-row${isChild ? ' is-child' : ''}${hasChildren ? ' has-children' : ''}${itemOpen ? ' open' : ''}`;
+              const keyAttr = hasChildren ? ` data-res-item-key="${esc(itemKey)}"` : '';
+              return `<div class="${rowCls}"${keyAttr}>
                 <div class="td-res-row-top">
+                  ${expBtn}
                   ${badgeHtml}
                   ${mainHtml}
+                  ${childCntHtml}
                   <span class="td-res-acts">${editBtn}</span>
                 </div>
                 ${noteHtml}
+                ${childrenHtml}
               </div>`;
             };
             // Sub-group by `tag` for 线上资源 (whenever tagged items exist) or any large group (>=6 items & >=2 distinct tags)
@@ -11069,6 +11122,18 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   $('#closeTasksBtn').onclick = closeTasksDrawer;
   $('#tasksRefreshBtn').onclick = () => loadTasks(false);
   $('#tasksBody').addEventListener('click', e => {
+    const toggleBtn = e.target.closest('[data-res-toggle]');
+    if (toggleBtn) {
+      e.stopPropagation();
+      const row = toggleBtn.closest('.td-res-row.has-children');
+      if (row) {
+        const nextOpen = !row.classList.contains('open');
+        row.classList.toggle('open', nextOpen);
+        const exp = row.querySelector(':scope > .td-res-row-top .td-res-exp');
+        if (exp) exp.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      }
+      return;
+    }
     const editBtn = e.target.closest('[data-edit-res-id]');
     if (editBtn) {
       e.stopPropagation();

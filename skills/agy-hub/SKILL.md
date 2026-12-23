@@ -114,6 +114,7 @@ Abox 上的 AGY Hub 是中心节点（节点名 `abox`），Mac / BOE-Devbox 等
 
 **组织原则**：
 - 按项目主线建**一级 Milestone**（建议 3~7 条，避免平铺十几条流水账）；同一主线下的阶段/实验放入**二级 `children`**，并用 `description`/`--note` 记录日期与关键结论。
+- **`description` / `--note` 支持 Markdown 渲染**：WebApp 侧边栏会用 Markdown 渲染正文（支持 `- ` 无序列表、`**加粗**`、`` `code` ``、链接）。当一条 Milestone 包含多个要点、实验指标或后续步骤时，**请用 `\n` 分行写 Markdown 无序列表（`- ...`）**，不要用分号挤成一整块纯文本。
 - 带 `children` 的一级会自动聚合状态和 `done/total` 进度（WebApp 中**已完成默认折叠、进行中默认展开**，收起态仅展示标题 + `done/total` 计数）。
 
 ```bash
@@ -123,14 +124,14 @@ agy-hub milestone set --stdin <<'EOF'
   {
     "title": "v5.3 (4B DPO) 上线 ROW 生产环境",
     "status": "done",
-    "description": "2026-12-10: F1 95.06%, ROW 3 机房全量生效"
+    "description": "- **2026-12-10**：F1 `95.06%`，ROW 3 机房全量生效"
   },
   {
     "title": "Qwen3.5-2B 模型迭代与上线 (v6.0)",
     "children": [
-      {"title": "同源 SFT 训练与回测", "status": "done", "description": "12-10: v3.1 F1 94.51%"},
-      {"title": "训练集 Rollout 与 DPO", "status": "done", "description": "12-11: v3.1 F1 94.83%, v3.0 F1 96.21%"},
-      {"title": "部署 v6.0 与 ROW 50/50 双跑", "status": "in_progress", "description": "12-11: A10G vLLM 0.31.0 实测中"}
+      {"title": "同源 SFT 训练与回测", "status": "done", "description": "- 12-10: v3.1 F1 `94.51%`"},
+      {"title": "训练集 Rollout 与 DPO", "status": "done", "description": "- 12-11: v3.1 F1 `94.83%`\n- v3.0 F1 `96.21%`"},
+      {"title": "部署 v6.0 与 ROW 50/50 双跑", "status": "in_progress", "description": "- 12-11: A10G vLLM `0.31.0` 实测中\n- 待推进：观察 48h 无回退后切全量"}
     ]
   }
 ]

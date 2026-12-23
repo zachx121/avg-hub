@@ -2501,26 +2501,57 @@ mark.comment-hl:hover {
 }
 .td-task-item {
   display: flex; align-items: flex-start; gap: 8px;
-  font-size: 12.5px; line-height: 1.45; color: var(--ink2);
+  font-size: 12.5px; line-height: 1.45; color: var(--ink);
 }
-.td-task-item.done { color: var(--ink3); }
-.td-task-item.in_progress { color: var(--ink); font-weight: 560; }
+.td-task-item.done { color: var(--ink2); }
+.td-task-item.in_progress { color: var(--ink); }
 .td-task-item.failed { color: var(--err); }
 .td-task-ico {
   width: 15px; text-align: center; flex-shrink: 0;
   font-size: 12px; line-height: 1.45;
+  margin-top: 1px;
 }
 .td-task-item.done .td-task-ico { color: var(--ok); }
 .td-task-item.in_progress .td-task-ico { color: var(--acc); }
 .td-task-item.failed .td-task-ico { color: var(--err); }
 .td-task-main { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+.td-task-title {
+  font-size: 12.5px; font-weight: 600; line-height: 1.4;
+  color: var(--ink);
+}
+.td-task-item.done .td-task-title { font-weight: 560; color: var(--ink2); }
+.td-task-item.in_progress .td-task-title { font-weight: 640; color: var(--ink); }
+.td-task-item.failed .td-task-title { font-weight: 620; color: var(--err); }
 .td-task-id {
   font-family: var(--mono); font-size: 10.5px; color: var(--ink3);
   margin-right: 4px;
 }
 .td-task-desc {
-  margin-top: 2px; font-size: 11px; font-weight: 400; color: var(--ink3);
-  line-height: 1.45; word-break: break-word;
+  margin-top: 5px; padding-top: 5px;
+  border-top: 1px dashed var(--line);
+  font-size: 11.5px; font-weight: 400; color: var(--ink2);
+  line-height: 1.52; word-break: break-word;
+}
+.td-task-desc > :first-child { margin-top: 0; }
+.td-task-desc > :last-child { margin-bottom: 0; }
+.td-task-desc p { margin: 0 0 4px; }
+.td-task-desc ul, .td-task-desc ol { margin: 2px 0 4px; padding-left: 16px; }
+.td-task-desc li { margin: 2px 0; }
+.td-task-desc li::marker { color: var(--ink3); }
+.td-task-desc strong { color: var(--ink); font-weight: 600; }
+.td-task-desc code {
+  font-family: var(--mono); font-size: 10.5px;
+  padding: 1px 4px; border-radius: 4px;
+  background: var(--surface2); color: var(--ink);
+}
+.td-task-desc a { color: var(--acc); text-decoration: none; }
+.td-task-desc a:hover { text-decoration: underline; }
+.td-task-desc pre {
+  margin: 4px 0; padding: 6px 8px; border-radius: 6px;
+  font-size: 10.5px; overflow-x: auto;
+}
+.td-task-desc h1, .td-task-desc h2, .td-task-desc h3, .td-task-desc h4 {
+  font-size: 11.5px; font-weight: 600; margin: 5px 0 3px; color: var(--ink);
 }
 .td-ms-group {
   display: block;
@@ -2528,13 +2559,13 @@ mark.comment-hl:hover {
 .td-ms-sum {
   list-style: none; cursor: pointer; user-select: none;
   display: flex; align-items: flex-start; gap: 8px;
-  font-size: 12.5px; line-height: 1.45; color: var(--ink2);
+  font-size: 13px; font-weight: 600; line-height: 1.45; color: var(--ink);
   padding: 2px 0; border-radius: 6px;
 }
 .td-ms-sum::-webkit-details-marker { display: none; }
 .td-ms-sum:hover { color: var(--ink); }
-.td-ms-sum.done { color: var(--ink3); }
-.td-ms-sum.in_progress { color: var(--ink); font-weight: 560; }
+.td-ms-sum.done { color: var(--ink2); font-weight: 560; }
+.td-ms-sum.in_progress { color: var(--ink); font-weight: 640; }
 .td-ms-sum.failed { color: var(--err); }
 .td-ms-sum.done .td-task-ico { color: var(--ok); }
 .td-ms-sum.in_progress .td-task-ico { color: var(--acc); }
@@ -2556,12 +2587,23 @@ mark.comment-hl:hover {
 }
 .td-ms-group[open] > .td-ms-sum .td-ms-chev { transform: rotate(90deg); }
 .td-ms-children {
-  margin: 6px 0 4px 7px;
-  padding-left: 11px;
+  margin: 7px 0 4px 7px;
+  padding-left: 10px;
   border-left: 1.5px solid var(--line);
-  display: flex; flex-direction: column; gap: 7px;
+  display: flex; flex-direction: column; gap: 8px;
 }
-.td-ms-children .td-task-item { font-size: 12px; }
+.td-ms-children .td-task-item {
+  font-size: 12px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--rail);
+  border: 1px solid var(--line);
+}
+.td-ms-children .td-task-item.in_progress {
+  border-color: color-mix(in srgb, var(--acc) 38%, var(--line));
+  background: color-mix(in srgb, var(--acc) 5%, var(--rail));
+}
+.td-ms-children .td-task-title { font-size: 12px; }
 .td-council-card {
   background: var(--surface); border: 1px solid var(--line);
   border-radius: 10px; padding: 8px 10px;
@@ -10661,10 +10703,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
                 const cntCls = callDone ? 'done' : (st === 'in_progress' ? 'in_progress' : '');
                 const childHtml = children.map(c => {
                   const cst = c.status || 'pending';
-                  const cdesc = c.description ? `<div class="td-task-desc">${esc(c.description)}</div>` : '';
+                  const cdesc = c.description ? `<div class="td-task-desc">${renderMd(c.description)}</div>` : '';
                   return `<div class="td-task-item ${esc(cst)}">
                     <span class="td-task-ico">${ico(cst)}</span>
-                    <div class="td-task-main"><div>${esc(c.title)}</div>${cdesc}</div>
+                    <div class="td-task-main"><div class="td-task-title">${esc(c.title)}</div>${cdesc}</div>
                   </div>`;
                 }).join('');
                 return `<details class="td-ms-group" data-ms-id="${esc(msKey)}" ${isOpen ? 'open' : ''}>
@@ -10679,10 +10721,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
                   <div class="td-ms-children">${childHtml}</div>
                 </details>`;
               }
-              const descHtml = x.description ? `<div class="td-task-desc">${esc(x.description)}</div>` : '';
+              const descHtml = x.description ? `<div class="td-task-desc">${renderMd(x.description)}</div>` : '';
               return `<div class="td-task-item ${esc(st)}">
                 <span class="td-task-ico">${ico(st)}</span>
-                <div class="td-task-main"><div>${esc(x.title)}</div>${descHtml}</div>
+                <div class="td-task-main"><div class="td-task-title">${esc(x.title)}</div>${descHtml}</div>
               </div>`;
             }).join('')}
           </div>

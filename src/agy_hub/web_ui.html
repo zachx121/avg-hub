@@ -788,6 +788,19 @@ body.sess-dragging-unpinned .pinned-drop-zone.empty-zone {
   font-size: 11.5px; color: var(--ink3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.si-sub.is-draft {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: #a67c52;
+  overflow: hidden;
+}
+.si-draft-ico {
+  width: 12px; height: 12px; flex-shrink: 0;
+  stroke: #b58c63; fill: none;
+  stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
+}
+.si-draft-txt {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 
 /* Hover actions on desktop only; mobile uses header action menu to avoid accidental taps */
 .si-acts {
@@ -4422,6 +4435,36 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     return t >= 100 ? 'var(--err)' : `color-mix(in srgb, var(--err) ${t}%, var(--ctx-org))`;
   }
 
+  const DRAFT_PEN_SVG = '<svg class="si-draft-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" stroke-dasharray="2.6 1.8"/><path d="M14.5 5.5l4 4" stroke-dasharray="2 1.6"/></svg>';
+
+  function getSessionSubInfo(s) {
+    const draftRaw = String((state.draftTexts && s && state.draftTexts[s.conv_id]) || '').replace(/\s+/g, ' ').trim();
+    if (draftRaw) {
+      const display = /(\.\.\.|…)$/.test(draftRaw) ? draftRaw : (draftRaw + '…');
+      return {
+        isDraft: true,
+        title: '草稿: ' + draftRaw.slice(0, 200),
+        html: `${DRAFT_PEN_SVG}<span class="si-draft-txt">${esc(display)}</span>`,
+      };
+    }
+    const rawSub = s.is_resident ? (s.resident_state || 'headless') : (s.summary || s.short_id);
+    const sub = /^\[starting .+ session\.\.\.\]$/.test(rawSub) ? 'waiting input...' : rawSub;
+    return { isDraft: false, title: '', html: esc(sub) };
+  }
+
+  function syncSidebarDraftPreview(convId) {
+    if (!convId) return;
+    const s = state.sessions.find(x => x.conv_id === convId);
+    if (!s) return;
+    const info = getSessionSubInfo(s);
+    document.querySelectorAll(`.sess-item[data-id="${CSS.escape(convId)}"] .si-sub`).forEach(el => {
+      el.classList.toggle('is-draft', info.isDraft);
+      if (info.title) el.setAttribute('title', info.title);
+      else el.removeAttribute('title');
+      el.innerHTML = info.html;
+    });
+  }
+
   function renderSessions() {
     if (pinDragActive || archiveAnimCount > 0) return;
     const q = state.search.trim().toLowerCase();
@@ -4555,8 +4598,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const col = ctxRingColor(p);
         ctxMini = `<span class="si-ctx" style="--ctx-color:${col}" title="Context ${Math.round(p)}%"><svg viewBox="0 0 14 14"><circle class="trk" cx="7" cy="7" r="${r}"/><circle class="arc" cx="7" cy="7" r="${r}" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}"/></svg></span>`;
       }
-      const rawSub = s.is_resident ? (s.resident_state || 'headless') : (s.summary || s.short_id);
-      const sub = /^\[starting .+ session\.\.\.\]$/.test(rawSub) ? 'waiting input...' : rawSub;
+      const subInfo = getSessionSubInfo(s);
       const isPinnedItem = !s.is_resident && s.pinned && secKey === 'pinned';
       return `
         <div class="sess-item${active}${picked}" data-id="${esc(s.conv_id)}" data-sec="${esc(secKey)}" data-pick-id="${esc(itemPickId)}"${isPinnedItem ? ' data-pinned="1"' : ''}>
@@ -4569,7 +4611,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           <div class="si-row2">
             ${ctxMini}
             ${badge}
-            <span class="si-sub">${esc(sub)}</span>
+            <span class="si-sub${subInfo.isDraft ? ' is-draft' : ''}"${subInfo.title ? ` title="${esc(subInfo.title)}"` : ''}>${subInfo.html}</span>
           </div>
           <div class="si-acts">
             <button class="si-act ${s.pinned ? 'pin-on' : ''}" data-act="pin" title="${s.pinned ? '取消置顶' : '置顶'}">
@@ -5680,6 +5722,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       delete state.draftTexts[convId];
     }
     persistDraftTexts();
+    syncSidebarDraftPreview(convId);
   }
 
   function resizeComposerInput(ta) {

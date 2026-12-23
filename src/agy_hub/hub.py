@@ -2638,9 +2638,10 @@ def configure_tmux_session(session: str, hub_window_id: str, set_owner: bool = T
     focus_cmd = f"{py_exe} {sc_q} --focus-hub #{{session_name}}"
     check_cmd = f"{py_exe} {sc_q} --check-empty-pane #{{pane_id}} #{{cursor_x}} #{{cursor_y}}"
 
+    run_focus = f'run-shell "{focus_cmd}"'
     left_action = (
         f"if-shell {shlex.quote(check_cmd)} "
-        f"{shlex.quote(f'run-shell \"{focus_cmd}\"')} "
+        f"{shlex.quote(run_focus)} "
         "'send-keys Left'"
     )
 

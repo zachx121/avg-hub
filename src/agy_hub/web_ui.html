@@ -1714,7 +1714,10 @@ mark.comment-hl:hover {
   opacity: 1; pointer-events: auto; transform: translateY(0);
 }
 @media (hover: none) {
-  .media-cm-btn { opacity: 0.88; pointer-events: auto; transform: none; }
+  .user-video-card > .media-cm-btn,
+  .user-file-chip > .media-cm-btn { opacity: 0.88; pointer-events: auto; transform: none; }
+  .md-img-card > .media-cm-btn,
+  .user-img-item > .media-cm-btn { display: none; }
 }
 .media-cm-flash {
   outline: 2px solid var(--acc);
@@ -3319,6 +3322,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <button type="button" class="img-lb-dl" id="imgLbDownload" title="下载图片">
       <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       <span>下载</span>
+    </button>
+    <button type="button" class="img-lb-dl" id="imgLbComment" title="评论这张图片">
+      <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span>评论</span>
     </button>
     <a id="imgLbOpen" href="#" target="_blank" rel="noopener">原图</a>
   </div>
@@ -6621,6 +6628,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       dlBtn.dataset.src = item.src || '';
       dlBtn.dataset.cap = item.cap || '';
     }
+    const cmBtn = $('#imgLbComment');
+    if (cmBtn) {
+      cmBtn.style.display = item.canComment ? '' : 'none';
+    }
     const multi = lbState.items.length > 1;
     $('#imgLbPrev').classList.toggle('show', multi);
     $('#imgLbNext').classList.toggle('show', multi);
@@ -6636,13 +6647,24 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   function openLightbox(src, cap, clickedImg) {
     const scope = (clickedImg && (clickedImg.closest('.msg') || clickedImg.closest('#attachBar'))) || $('#chatInner');
     const allImgs = [...scope.querySelectorAll('img[data-lightbox]')];
-    lbState.items = allImgs.map(el => ({
-      src: el.getAttribute('src') || '',
-      cap: el.dataset.cap || el.alt || '',
-    })).filter(it => it.src);
+    lbState.items = allImgs.map(el => {
+      const wrap = el.closest('[data-media-ref]');
+      const cmBtn = wrap ? wrap.querySelector('.media-cm-btn') : null;
+      const rawPath = (cmBtn?.dataset?.cmPath || wrap?.getAttribute('data-media-ref') || '').trim();
+      const label = (cmBtn?.dataset?.cmLabel || el.dataset.cap || el.alt || '').trim();
+      const inChat = Boolean(el.closest('#chatInner'));
+      return {
+        src: el.getAttribute('src') || '',
+        cap: el.dataset.cap || el.alt || '',
+        rawPath,
+        label,
+        canComment: inChat && Boolean(rawPath || label),
+        anchorEl: wrap || el,
+      };
+    }).filter(it => it.src);
     lbState.idx = clickedImg ? Math.max(0, allImgs.indexOf(clickedImg)) : 0;
     if (!lbState.items.length && src) {
-      lbState.items = [{ src, cap: cap || '' }];
+      lbState.items = [{ src, cap: cap || '', rawPath: '', label: cap || '', canComment: false, anchorEl: null }];
       lbState.idx = 0;
     }
     lbState.closing = false;
@@ -6673,6 +6695,27 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   $('#imgLbPrev').onclick = e => { e.stopPropagation(); stepLightbox(-1); };
   $('#imgLbNext').onclick = e => { e.stopPropagation(); stepLightbox(1); };
   $('#imgLbZoom').onclick = e => { e.stopPropagation(); resetLightboxZoom(true); };
+  $('#imgLbComment').onclick = e => {
+    e.stopPropagation();
+    const item = lbState.items[lbState.idx];
+    if (!item || !item.canComment) return;
+    const label = (item.label || '').trim();
+    const rawPath = (item.rawPath || '').trim();
+    const quote = (label && rawPath && !rawPath.endsWith('/' + label) && label !== rawPath)
+      ? `${label} (${rawPath})`
+      : (rawPath || label);
+    const anchorEl = (item.anchorEl && item.anchorEl.isConnected) ? item.anchorEl : null;
+    const r = anchorEl ? anchorEl.getBoundingClientRect() : null;
+    closeLightbox();
+    setTimeout(() => {
+      openCommentPop({
+        kind: 'image',
+        quote,
+        anchorRect: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } : null,
+        mediaRef: rawPath,
+      });
+    }, 170);
+  };
   $('#imgLbDownload').onclick = async e => {
     e.stopPropagation();
     const btn = $('#imgLbDownload');

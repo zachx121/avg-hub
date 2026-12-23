@@ -4400,6 +4400,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   let suppressSessClickUntil = 0;
   let archiveAnimCount = 0;
   const archivingIds = new Set();
+  const recentlyArchivedIds = new Map(); // conv_id -> expireTs, guards against stale /api/sessions polls & remote node cache lag
 
   async function archiveSessionWithAnim(id, itemEl = null) {
     if (!id || archivingIds.has(id)) return;
@@ -4427,7 +4428,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
 
       const isWorkingKeep = Boolean(secHdr && secHdr.dataset.secToggle === 'working' && !state.search.trim());
-      const collapseHdr = (secHdr && remaining === 0 && !isWorkingKeep) ? secHdr : null;
+      const isPinnedKeep = Boolean(secHdr && secHdr.dataset.secToggle === 'pinned' && !state.search.trim());
+      const collapseHdr = (secHdr && remaining === 0 && !isWorkingKeep && !isPinnedKeep) ? secHdr : null;
 
       archiveAnimCount++;
       el.style.height = el.getBoundingClientRect().height + 'px';
@@ -4474,6 +4476,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       return;
     }
 
+    recentlyArchivedIds.set(id, Date.now() + 6000);
     state.sessions = state.sessions.filter(x => x.conv_id !== id);
     archivingIds.delete(id);
     toast('已隐藏并关闭窗口');
@@ -5246,6 +5249,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         }
       }
       let nextSessions = data.sessions || [];
+      if (recentlyArchivedIds.size) {
+        const nowArch = Date.now();
+        const serverIds = new Set(nextSessions.map(s => s.conv_id));
+        for (const [aid, exp] of recentlyArchivedIds.entries()) {
+          if (nowArch >= exp || !serverIds.has(aid)) recentlyArchivedIds.delete(aid);
+        }
+        if (recentlyArchivedIds.size) {
+          nextSessions = nextSessions.filter(s => !recentlyArchivedIds.has(s.conv_id));
+        }
+      }
       // Guard against stale in-flight /api/sessions responses right after pending-@XX -> real conv_id migration
       const migNow = Date.now();
       if (state.recentMigrations) {

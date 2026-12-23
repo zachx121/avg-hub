@@ -1530,7 +1530,7 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
                     max_w = int(info.get("model_context_window") or 0)
                     last_u = info.get("last_token_usage")
                     if isinstance(last_u, dict) and max_w > 0:
-                        used = int(last_u.get("input_tokens") or 0)
+                        used = int(last_u.get("input_tokens") or 0) or int(last_u.get("total_tokens") or 0)
                         if used > 0:
                             ci = _build_context_info(used, max_w)
                             if ci:
@@ -1596,7 +1596,7 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
     if not snippet and fallback_snippet:
         snippet = fallback_snippet
     if ctx_pct is None and post_compact_tok is not None:
-        ci = _build_context_info(post_compact_tok, 1_000_000)
+        ci = _build_context_info(post_compact_tok, _infer_agy_context_window(""))
         if ci:
             ctx_pct = float(ci["used_pct"])
 
@@ -1977,7 +1977,7 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
                 })
         elif stype == "CHECKPOINT":
             out_tok = max(int(obj.get("output_tokens") or 0), 0)
-            prev_max = int(latest_ctx.get("max_tokens") or 1_000_000) if isinstance(latest_ctx, dict) else 1_000_000
+            prev_max = int(latest_ctx.get("max_tokens") or _infer_agy_context_window("")) if isinstance(latest_ctx, dict) else _infer_agy_context_window("")
             latest_ctx = _build_context_info(out_tok + 15000, prev_max)
             messages.append({
                 "id": f"c-{step_id}",
@@ -2141,13 +2141,26 @@ def parse_codex_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, 
                 cur_model = m
             continue
 
+        if rtype == "compacted":
+            messages.append({
+                "id": f"cx-c-{idx}",
+                "role": "system",
+                "kind": "compact",
+                "text": "上下文已压缩",
+                "thinking": "",
+                "tools": [],
+                "model": "",
+                "ts": ts,
+            })
+            continue
+
         if rtype == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count":
             info = payload.get("info")
             if isinstance(info, dict):
                 max_w = int(info.get("model_context_window") or 0)
                 last_u = info.get("last_token_usage")
                 if isinstance(last_u, dict) and max_w > 0:
-                    used = int(last_u.get("input_tokens") or 0)
+                    used = int(last_u.get("input_tokens") or 0) or int(last_u.get("total_tokens") or 0)
                     if used > 0:
                         latest_ctx = _build_context_info(used, max_w)
             continue
@@ -2463,7 +2476,7 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
         if not snippet and fallback_snippet:
             snippet = fallback_snippet
         if ctx_pct is None and post_compact_tok is not None:
-            ci = _build_context_info(post_compact_tok, 1_000_000)
+            ci = _build_context_info(post_compact_tok, _infer_claude_context_window(""))
             if ci:
                 ctx_pct = float(ci["used_pct"])
     except OSError:
@@ -2623,7 +2636,7 @@ def parse_claude_messages(
             if etype == "system" and obj.get("subtype") == "compact_boundary":
                 cm = obj.get("compactMetadata")
                 if isinstance(cm, dict) and int(cm.get("postTokens") or 0) > 0:
-                    prev_max = int(latest_ctx.get("max_tokens") or 1_000_000) if isinstance(latest_ctx, dict) else 1_000_000
+                    prev_max = int(latest_ctx.get("max_tokens") or _infer_claude_context_window("")) if isinstance(latest_ctx, dict) else _infer_claude_context_window("")
                     latest_ctx = _build_context_info(int(cm["postTokens"]), prev_max)
                 messages.append({
                     "id": f"cc-c-{uid}",
@@ -2635,6 +2648,22 @@ def parse_claude_messages(
                     "model": "",
                     "ts": ts,
                 })
+            elif etype == "system" and obj.get("subtype") == "local_command":
+                raw_lc = str(obj.get("content") or "")
+                m_err = re.search(r"<local-command-stderr>(.*?)</local-command-stderr>", raw_lc, re.S)
+                if m_err:
+                    err_txt = m_err.group(1).strip()
+                    if err_txt:
+                        messages.append({
+                            "id": f"cc-err-{uid}",
+                            "role": "system",
+                            "kind": "error",
+                            "text": err_txt,
+                            "thinking": "",
+                            "tools": [],
+                            "model": "",
+                            "ts": ts,
+                        })
             elif etype == "user" or etype == "attachment":
                 # Messages that arrive mid-turn (user, peer session, Lark messenger) are written as
                 # attachment.queued_command instead of a user row; treat them as user messages.

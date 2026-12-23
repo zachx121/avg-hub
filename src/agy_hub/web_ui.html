@@ -1824,6 +1824,9 @@ mark.comment-hl:hover {
   content: ''; flex: 1 1 auto; height: 1px; background: var(--line);
 }
 .msg-sys-divider span { white-space: nowrap; }
+.msg-sys-divider.is-err { color: var(--err); }
+.msg-sys-divider.is-err::before, .msg-sys-divider.is-err::after { background: rgba(220, 38, 38, .28); }
+.msg-sys-divider.is-err span { white-space: normal; text-align: center; }
 .load-older-bar {
   display: flex; justify-content: center;
   padding: 2px 0 6px;
@@ -6368,7 +6371,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const tStr = fmtMsgTime(m.ts);
         if (m.role === 'system') {
           const lbl = tStr ? `${m.text} · ${tStr}` : m.text;
-          return `<div class="msg-sys-divider"><span>${esc(lbl)}</span></div>`;
+          const errCls = m.kind === 'error' ? ' is-err' : '';
+          return `<div class="msg-sys-divider${errCls}"><span>${esc(lbl)}</span></div>`;
         }
         const fpAttr = ` data-msg-fp="${esc(msgFpOf(m))}"`;
         if (m.role === 'user') {

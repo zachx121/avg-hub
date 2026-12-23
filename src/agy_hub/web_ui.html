@@ -9803,7 +9803,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   $('#editSessProjChips')?.addEventListener('click', e => {
     const chip = e.target.closest('[data-pick-proj]');
     if (!chip) return;
-    editSessSelectedProj = chip.dataset.pickProj || '';
+    const picked = chip.dataset.pickProj || '';
+    editSessSelectedProj = (picked && picked === editSessSelectedProj) ? '' : picked;
     const projInp = $('#editSessProjInput');
     if (projInp) projInp.value = editSessSelectedProj;
     renderEditProjChips();

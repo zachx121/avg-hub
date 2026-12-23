@@ -9827,13 +9827,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     selectSession(id);
   });
 
-  // --- Long-press FLIP drag-to-reorder for Pinned sessions (mobile Touch + desktop Mouse) ---
+  // --- FLIP drag-to-reorder for Pinned sessions (mobile long-press + desktop immediate mouse drag) ---
   (() => {
     const listEl = $('#sessList');
     const LONG_PRESS_MS = 240;
     const MOVE_CANCEL_PX = 8;
+    const MOUSE_DRAG_PX = 5;
     let pressTimer = null;
     let armedEl = null;
+    let armedKind = '';
     let startX = 0, startY = 0;
     let pd = null; // active drag state
     let scrollRaf = 0;
@@ -9841,6 +9843,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     function clearArm() {
       if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
       if (armedEl) { armedEl.classList.remove('pin-armed'); armedEl = null; }
+      armedKind = '';
     }
 
     function pinnedItems() {
@@ -10014,13 +10017,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (pinnedItems().length < 2) return;
       clearArm();
       armedEl = item;
+      armedKind = kind;
       startX = clientX;
       startY = clientY;
-      item.classList.add('pin-armed');
-      pressTimer = setTimeout(() => {
-        pressTimer = null;
-        if (armedEl === item) activateDrag(item, clientX, clientY, kind);
-      }, LONG_PRESS_MS);
+      if (kind === 'touch') {
+        item.classList.add('pin-armed');
+        pressTimer = setTimeout(() => {
+          pressTimer = null;
+          if (armedEl === item) activateDrag(item, clientX, clientY, kind);
+        }, LONG_PRESS_MS);
+      }
     }
 
     // Touch events (mobile)
@@ -10072,9 +10078,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         updateGhostAndSwap(e.clientY);
         return;
       }
-      if (armedEl) {
-        if (Math.hypot(e.clientX - startX, e.clientY - startY) > MOVE_CANCEL_PX) {
-          clearArm();
+      if (armedEl && armedKind === 'mouse') {
+        if (Math.hypot(e.clientX - startX, e.clientY - startY) >= MOUSE_DRAG_PX) {
+          e.preventDefault();
+          const el = armedEl;
+          activateDrag(el, startX, startY, 'mouse');
+          if (pd) updateGhostAndSwap(e.clientY);
         }
       }
     });
@@ -10092,11 +10101,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     });
   })();
 
-  // --- Long-press Drag for PROJECTS: (1) reorder custom project groups; (2) drag a session across projects with confirmation ---
+  // --- Drag for PROJECTS & Sessions (mobile long-press + desktop immediate mouse drag) ---
   (() => {
     const listEl = $('#sessList');
     const LONG_PRESS_MS = 240;
     const MOVE_CANCEL_PX = 8;
+    const MOUSE_DRAG_PX = 5;
     let pressTimer = null;
     let armed = null; // { mode: 'proj' | 'sess', el, kind, startX, startY }
     let dragOp = null; // active drag state
@@ -10380,11 +10390,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (mode === 'proj' && customProjGroups().length < 2) return;
       clearArm();
       armed = { mode, el, kind, startX: clientX, startY: clientY };
-      el.classList.add('pin-armed');
-      pressTimer = setTimeout(() => {
-        pressTimer = null;
-        if (armed && armed.el === el) activateDrag(armed);
-      }, LONG_PRESS_MS);
+      if (kind === 'touch') {
+        el.classList.add('pin-armed');
+        pressTimer = setTimeout(() => {
+          pressTimer = null;
+          if (armed && armed.el === el) activateDrag(armed);
+        }, LONG_PRESS_MS);
+      }
     }
 
     function findDragTarget(target) {
@@ -10442,7 +10454,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         return;
       }
       if (armed && armed.kind === 'mouse') {
-        if (Math.hypot(e.clientX - armed.startX, e.clientY - armed.startY) > MOVE_CANCEL_PX) clearArm();
+        if (Math.hypot(e.clientX - armed.startX, e.clientY - armed.startY) >= MOUSE_DRAG_PX) {
+          e.preventDefault();
+          const a = armed;
+          activateDrag(a);
+          if (dragOp) moveDrag(e.clientX, e.clientY);
+        }
       }
     });
 

@@ -989,6 +989,17 @@ body.pin-reordering, body.pin-reordering * {
 .stage-hdr-r {
   display: flex; align-items: center; gap: 6px; flex-shrink: 0;
 }
+.sync-stale-bar {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 5px 12px; flex-shrink: 0;
+  background: rgba(239, 68, 68, .09);
+  border-bottom: 1px solid rgba(239, 68, 68, .22);
+  color: #dc2626; font-size: 12px; font-weight: 560;
+  cursor: pointer; user-select: none;
+  transition: background .14s;
+}
+.sync-stale-bar:hover { background: rgba(239, 68, 68, .15); }
+[data-theme="dark"] .sync-stale-bar { color: #f87171; background: rgba(239, 68, 68, .14); }
 .mode-seg {
   display: inline-flex; padding: 3px; border-radius: 8px;
   background: var(--surface2); gap: 2px;
@@ -4063,7 +4074,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             ? `服务重连中 (HTTP ${res.status})`
             : (res.ok ? '登录可能已过期（返回非 JSON）' : `HTTP ${res.status}`)
         );
-        if (ct.includes('text/html') && !isGatewayRestart && res.status !== 404) {
+        if (ct.includes('text/html') && res.ok) {
           ae.authExpired = true;
         }
         throw ae;
@@ -5238,6 +5249,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     try {
       const pushQ = state.lastPushSeq !== null ? `&push_since=${state.lastPushSeq}` : '';
       const data = await api(`api/sessions?all_workspaces=${state.allWorkspaces ? 1 : 0}${pushQ}`, { timeoutMs: 12000 });
+      if (_syncIssueKind === 'auth') {
+        _authConsecFail = 0;
+        updateSyncStaleBanner('');
+      }
       if (typeof data.push_seq === 'number') {
         if (state.lastPushSeq === null) {
           state.lastPushSeq = data.push_seq;
@@ -6039,28 +6054,30 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
   let _msgLoadSeq = 0;
   let _msgConsecFail = 0;
+  let _authConsecFail = 0;
   let _syncIssueKind = ''; // '' | 'auth' | 'offline' | 'render'
 
   function updateSyncStaleBanner(kind, detail = '') {
     _syncIssueKind = kind || '';
     let el = $('#syncStaleBadge');
-    const hdrR = document.querySelector('.stage-hdr-r');
+    const hdr = document.querySelector('.stage-hdr');
     if (!_syncIssueKind) {
       if (el) el.remove();
       const pill = $('#workingPill');
       if (pill) pill.style.opacity = '';
       return;
     }
-    if (!el && hdrR) {
-      el = document.createElement('button');
+    if (!el && hdr) {
+      el = document.createElement('div');
       el.id = 'syncStaleBadge';
-      el.type = 'button';
-      el.style.cssText = 'border:1px solid rgba(239,68,68,.45);background:rgba(239,68,68,.12);color:#ef4444;border-radius:999px;padding:2px 9px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;margin-right:4px';
+      el.className = 'sync-stale-bar';
+      el.setAttribute('role', 'button');
+      el.tabIndex = 0;
       el.onclick = () => {
         if (_syncIssueKind === 'auth') location.reload();
         else { loadSessions(); loadMessages(false); }
       };
-      hdrR.insertBefore(el, hdrR.firstChild);
+      hdr.after(el);
     }
     if (el) {
       el.textContent = _syncIssueKind === 'auth'
@@ -6089,6 +6106,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         setCachedMessages(id, data, reqIncludeAgent);
       }
       _msgConsecFail = 0;
+      _authConsecFail = 0;
       if (_syncIssueKind) updateSyncStaleBanner('');
       try {
         applyMessagesData(id, data, forceScroll, preserveAnchor, false);
@@ -6099,8 +6117,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     } catch (err) {
       if (state.selectedId !== id || seq < _msgLoadSeq) return;
       if (err && err.authExpired) {
-        updateSyncStaleBanner('auth', err.message);
+        _authConsecFail += 1;
+        if (_authConsecFail >= 2) {
+          updateSyncStaleBanner('auth', err.message);
+        }
       } else {
+        _authConsecFail = 0;
         _msgConsecFail += 1;
         if (_msgConsecFail >= 2) {
           updateSyncStaleBanner('offline', err?.message || '');

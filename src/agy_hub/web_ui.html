@@ -383,11 +383,14 @@ body.sess-dragging-unpinned .pinned-drop-zone:not(.drop-target) {
 }
 .proj-sub-hdr.pin-armed { transform: scale(.985); background: var(--hover); }
 .proj-drag-ghost {
-  position: fixed; z-index: 90; pointer-events: none;
-  background: var(--surface); border: 1px solid var(--acc);
-  border-radius: 9px; box-shadow: 0 12px 30px rgba(0, 0, 0, .18);
-  opacity: .95; transform: scale(1.02);
+  position: fixed; z-index: 260; margin: 0 !important; pointer-events: none;
+  background: var(--surface) !important; border: 1.5px solid var(--acc) !important;
+  border-radius: 9px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, .24), 0 2px 8px rgba(15, 23, 42, .12);
+  opacity: .96; transform-origin: center center; will-change: transform;
 }
+.proj-drag-ghost .si-acts,
+.proj-drag-ghost .proj-sub-acts { display: none !important; }
 .proj-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .proj-chip {
   height: 28px; padding: 0 11px; border-radius: 999px;
@@ -494,6 +497,9 @@ body.sess-dragging-unpinned .pinned-drop-zone:not(.drop-target) {
   cursor: pointer;
   transition: background .12s;
   margin-bottom: 2px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 .sess-item:hover { background: var(--hover); }
 .sess-item:active { background: var(--surface2); }
@@ -10049,8 +10055,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (!pd) return;
       pd.curX = clientX;
       pd.curY = clientY;
+      const dx = (clientX - pd.grabX) * 0.22;
       const dy = clientY - pd.grabY;
-      pd.ghost.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0) scale(1.03)`;
+      pd.ghost.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(1.03)`;
 
       // Check if dragging over a custom Project directory
       clearProjDropTargets();
@@ -10144,6 +10151,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         origProj: ((sess && sess.project) || '').trim(),
         ghost,
         kind: pointerKind,
+        grabX: clientX,
         grabY: clientY,
         curX: clientX,
         curY: clientY,
@@ -10155,7 +10163,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       requestAnimationFrame(() => {
         if (!pd) return;
         pd.ghost.style.transition = 'transform .16s cubic-bezier(.22, 1, .36, 1), box-shadow .16s ease';
-        pd.ghost.style.transform = `translate3d(0, ${(pd.curY - pd.grabY).toFixed(1)}px, 0) scale(1.03)`;
+        const dx = (pd.curX - pd.grabX) * 0.22;
+        pd.ghost.style.transform = `translate3d(${dx.toFixed(1)}px, ${(pd.curY - pd.grabY).toFixed(1)}px, 0) scale(1.03)`;
         setTimeout(() => {
           if (pd) pd.ghost.style.transition = 'box-shadow .16s ease';
         }, 165);
@@ -10271,7 +10280,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (e.target.closest('.si-act')) return;
       const item = e.target.closest('.sess-item[data-pinned="1"]');
       if (!item) return;
+      if (!state.search.trim() && canStartPinDrag()) e.preventDefault();
       beginPress(item, e.clientX, e.clientY, 'mouse');
+    });
+
+    listEl.addEventListener('dragstart', e => {
+      if (e.target.closest('.sess-item[data-pinned="1"]')) e.preventDefault();
     });
 
     window.addEventListener('mousemove', e => {
@@ -10291,6 +10305,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     });
 
     window.addEventListener('mouseup', () => {
+      if (pd && pd.kind === 'mouse') finishDrag();
+      else clearArm();
+    });
+
+    window.addEventListener('blur', () => {
       if (pd && pd.kind === 'mouse') finishDrag();
       else clearArm();
     });
@@ -10405,17 +10424,20 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     function activateDrag(info) {
       if (pinDragActive) return;
       pinDragActive = true;
+      document.body.classList.add('pin-reordering');
       if (navigator.vibrate) { try { navigator.vibrate(14); } catch {} }
       if (info.mode === 'proj') {
         const grp = info.el.closest('.proj-group[data-proj-draggable="1"]');
-        if (!grp) { pinDragActive = false; return; }
+        if (!grp) { pinDragActive = false; document.body.classList.remove('pin-reordering'); return; }
         const rect = info.el.getBoundingClientRect();
         const ghost = info.el.cloneNode(true);
-        ghost.classList.remove('pin-armed');
+        ghost.classList.remove('pin-armed', 'pick-focus');
         ghost.classList.add('proj-drag-ghost');
         ghost.style.left = rect.left + 'px';
         ghost.style.top = rect.top + 'px';
         ghost.style.width = rect.width + 'px';
+        ghost.style.height = rect.height + 'px';
+        ghost.style.transform = 'translate3d(0, 0, 0) scale(1)';
         document.body.appendChild(ghost);
         grp.classList.add('proj-placeholder');
         dragOp = {
@@ -10423,7 +10445,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           kind: info.kind,
           grp,
           ghost,
-          offsetY: info.startY - rect.top,
+          grabX: info.startX,
+          grabY: info.startY,
+          origTop: rect.top,
           lastX: info.startX,
           lastY: info.startY,
           origOrder: customProjGroups().map(g => g.dataset.projGroup),
@@ -10432,14 +10456,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const item = info.el;
         const convId = item.dataset.id || '';
         const sess = state.sessions.find(x => x.conv_id === convId);
-        if (!sess || sess.is_resident) { pinDragActive = false; return; }
+        if (!sess || sess.is_resident) { pinDragActive = false; document.body.classList.remove('pin-reordering'); return; }
         const rect = item.getBoundingClientRect();
         const ghost = item.cloneNode(true);
-        ghost.classList.remove('pin-armed');
+        ghost.classList.remove('pin-armed', 'pick-focus');
         ghost.classList.add('proj-drag-ghost');
         ghost.style.left = rect.left + 'px';
         ghost.style.top = rect.top + 'px';
         ghost.style.width = rect.width + 'px';
+        ghost.style.height = rect.height + 'px';
+        ghost.style.transform = 'translate3d(0, 0, 0) scale(1)';
         document.body.appendChild(ghost);
         item.style.opacity = '.35';
         if (!sess.pinned) document.body.classList.add('sess-dragging-unpinned');
@@ -10450,7 +10476,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           sess,
           origProj: (sess.project || '').trim(),
           ghost,
-          offsetY: info.startY - rect.top,
+          grabX: info.startX,
+          grabY: info.startY,
+          origTop: rect.top,
           lastX: info.startX,
           lastY: info.startY,
           hoverProj: '',
@@ -10459,6 +10487,17 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         };
       }
       if (info.el) info.el.classList.remove('pin-armed');
+      // Trigger smooth lift spring on next frame (matches mobile/pinned feel)
+      requestAnimationFrame(() => {
+        if (!dragOp) return;
+        const dx = (dragOp.lastX - dragOp.grabX) * 0.22;
+        const dy = dragOp.lastY - dragOp.grabY;
+        dragOp.ghost.style.transition = 'transform .16s cubic-bezier(.22, 1, .36, 1), box-shadow .16s ease';
+        dragOp.ghost.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(1.03)`;
+        setTimeout(() => {
+          if (dragOp) dragOp.ghost.style.transition = 'box-shadow .16s ease';
+        }, 165);
+      });
       if (!projScrollRaf) projScrollRaf = requestAnimationFrame(projAutoScrollLoop);
     }
 
@@ -10466,8 +10505,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (!dragOp) return;
       dragOp.lastX = clientX;
       dragOp.lastY = clientY;
-      const gTop = clientY - dragOp.offsetY;
-      dragOp.ghost.style.top = gTop + 'px';
+      const dx = (clientX - dragOp.grabX) * 0.22;
+      const dy = clientY - dragOp.grabY;
+      dragOp.ghost.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(1.03)`;
+      const gTop = dragOp.origTop + dy;
       const centerY = gTop + dragOp.ghost.offsetHeight / 2;
       if (dragOp.mode === 'proj') {
         const groups = customProjGroups();
@@ -10537,7 +10578,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       dragOp = null;
       suppressSessClickUntil = Date.now() + 320;
       clearDropTargets();
-      document.body.classList.remove('sess-dragging-unpinned');
+      document.body.classList.remove('sess-dragging-unpinned', 'pin-reordering');
       if (op.ghost && op.ghost.parentNode) op.ghost.parentNode.removeChild(op.ghost);
       if (op.mode === 'proj') {
         op.grp.classList.remove('proj-placeholder');
@@ -10647,7 +10688,14 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (e.button !== 0) return;
       const hit = findDragTarget(e.target);
       if (!hit) return;
+      if (!state.search.trim() && !pinDragActive) e.preventDefault();
       beginPress(hit.mode, hit.el, e.clientX, e.clientY, 'mouse');
+    });
+
+    listEl.addEventListener('dragstart', e => {
+      if (e.target.closest('.proj-sub-hdr[data-proj-hdr-drag="1"], .sess-item:not([data-pinned="1"])')) {
+        e.preventDefault();
+      }
     });
 
     window.addEventListener('mousemove', e => {
@@ -10667,6 +10715,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     });
 
     window.addEventListener('mouseup', () => {
+      if (dragOp && dragOp.kind === 'mouse') finishDrag();
+      else clearArm();
+    });
+
+    window.addEventListener('blur', () => {
       if (dragOp && dragOp.kind === 'mouse') finishDrag();
       else clearArm();
     });

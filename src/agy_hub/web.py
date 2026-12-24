@@ -3052,10 +3052,19 @@ def _parse_claude_tail_state(raw_out: str) -> Tuple[bool, bool, Optional[Dict[st
                 if lbl and num == expected and num <= 8:
                     if first_opt_idx < 0:
                         first_opt_idx = i
+                    low_lbl = lbl.lower()
+                    is_other = (
+                        low_lbl.startswith("other")
+                        or low_lbl.startswith("write-in")
+                        or low_lbl.startswith("write in")
+                        or low_lbl.startswith("type something")
+                        or "自定义" in lbl
+                        or "其他" in lbl
+                    )
                     options.append({
                         "index": num,
                         "label": lbl,
-                        "is_other": lbl.lower().startswith("other") or "自定义" in lbl,
+                        "is_other": is_other,
                     })
                     expected += 1
             elif options:
@@ -4427,7 +4436,14 @@ def _inspect_pane_state(
                     if cursor_ch:
                         has_cursor_opt = True
                     low_lbl = lbl.lower()
-                    is_other = low_lbl.startswith("other") or "自定义" in lbl or "其他" in lbl
+                    is_other = (
+                        low_lbl.startswith("other")
+                        or low_lbl.startswith("write-in")
+                        or low_lbl.startswith("write in")
+                        or low_lbl.startswith("type something")
+                        or "自定义" in lbl
+                        or "其他" in lbl
+                    )
                     options.append({"index": num, "label": lbl, "is_other": is_other})
                     expected_num += 1
                     continue

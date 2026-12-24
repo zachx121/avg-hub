@@ -7350,6 +7350,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   });
 
+  $('#promptCard').addEventListener('keydown', e => {
+    if (e.target && e.target.id === 'pcCustomInput' && e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      $('#pcCustomSend')?.click();
+    }
+  });
+
   // --- Highlight-to-Comment & Subagent Quick Reply ---
   let pendingSel = null; // { quote, rect }
   let commentPopCtx = null; // { convId, kind, quote, editId }

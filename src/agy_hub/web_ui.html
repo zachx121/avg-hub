@@ -382,8 +382,10 @@ body.sess-dragging-unpinned .pinned-drop-zone:not(.drop-target) {
   box-shadow: 0 2px 0 0 var(--acc);
 }
 .proj-sub-hdr.pin-armed { transform: scale(.985); background: var(--hover); }
-.proj-drag-ghost {
-  position: fixed; z-index: 260; margin: 0 !important; pointer-events: none;
+.proj-drag-ghost,
+.sess-item.proj-drag-ghost,
+.proj-sub-hdr.proj-drag-ghost {
+  position: fixed !important; z-index: 260; margin: 0 !important; pointer-events: none;
   background: var(--surface) !important; border: 1.5px solid var(--acc) !important;
   border-radius: 9px;
   box-shadow: 0 14px 32px rgba(15, 23, 42, .24), 0 2px 8px rgba(15, 23, 42, .12);
@@ -4066,10 +4068,84 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const hm = `${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
     return sameDay ? hm : `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${hm}`;
   }
+  // --- Two-layer automatic SSO Cookie renewal (hidden iframe first, cooled-down reload fallback) ---
+  let _ssoRenewPromise = null;
+  let _ssoLastIframeFailAt = 0;
+  let _autoReauthReloading = false;
+  const SSO_RELOAD_COOLDOWN_MS = 120000;
+  const SSO_RELOAD_TS_KEY = 'agyhub.autoReauthTs';
+  const SSO_PENDING_SEND_KEY = 'agyhub.pendingReauthSend';
+
+  async function trySilentSsoRenew() {
+    if (_ssoRenewPromise) return _ssoRenewPromise;
+    if (Date.now() - _ssoLastIframeFailAt < 30000) return false;
+    _ssoRenewPromise = (async () => {
+      try {
+        await new Promise(resolve => {
+          const ifr = document.createElement('iframe');
+          ifr.setAttribute('aria-hidden', 'true');
+          ifr.tabIndex = -1;
+          ifr.style.cssText = 'position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none;left:-9999px;top:-9999px;';
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(t);
+            try { ifr.remove(); } catch {}
+            resolve();
+          };
+          const t = setTimeout(finish, 4500);
+          ifr.onload = () => setTimeout(finish, 120);
+          ifr.onerror = finish;
+          ifr.src = `api/meta?_sso_renew=${Date.now()}`;
+          (document.body || document.documentElement).appendChild(ifr);
+        });
+        const probe = await fetch(`api/meta?_sso_probe=${Date.now()}`, {
+          redirect: 'manual',
+          cache: 'no-store',
+        });
+        const ct = (probe.headers.get('content-type') || '').toLowerCase();
+        if (probe.ok && probe.type !== 'opaqueredirect' && ct.includes('application/json')) {
+          _ssoLastIframeFailAt = 0;
+          return true;
+        }
+      } catch {}
+      _ssoLastIframeFailAt = Date.now();
+      return false;
+    })().finally(() => { _ssoRenewPromise = null; });
+    return _ssoRenewPromise;
+  }
+
+  function triggerAutoAuthReload(opts = {}) {
+    if (_autoReauthReloading) return true;
+    const force = Boolean(opts.force);
+    try {
+      const lastTs = parseInt(sessionStorage.getItem(SSO_RELOAD_TS_KEY) || '0', 10) || 0;
+      if (Date.now() - lastTs < SSO_RELOAD_COOLDOWN_MS) return false;
+      if (!force) {
+        if (document.visibilityState !== 'visible') return false;
+        if (document.querySelector('.modal-bg.open')) return false;
+      }
+      _autoReauthReloading = true;
+      sessionStorage.setItem(SSO_RELOAD_TS_KEY, String(Date.now()));
+    } catch {
+      if (!force) return false;
+      _autoReauthReloading = true;
+    }
+    try {
+      const ta = $('#msgInput');
+      if (ta && state.selectedId) saveDraftText(state.selectedId, ta.value);
+    } catch {}
+    setTimeout(() => location.reload(), opts.delayMs || 180);
+    return true;
+  }
+
   async function api(path, opts = {}) {
-    const { timeoutMs = 15000, ...fetchOpts } = opts;
+    const { timeoutMs = 15000, _noAuthRetry = false, ...fetchOpts } = opts;
     const ctrl = timeoutMs > 0 ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    let needAuthRetry = false;
+    let authErr = null;
     try {
       const res = await fetch(path, {
         redirect: 'manual',
@@ -4078,28 +4154,33 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         ...fetchOpts,
       });
       if (res.type === 'opaqueredirect' || res.status === 401) {
-        const ae = new Error('登录状态已过期，请刷新页面重新登录');
-        ae.authExpired = true;
-        throw ae;
-      }
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (!ct.includes('application/json')) {
-        const isGatewayRestart = res.status >= 500;
-        const ae = new Error(
-          isGatewayRestart
-            ? `服务重连中 (HTTP ${res.status})`
-            : (res.ok ? '登录可能已过期（返回非 JSON）' : `HTTP ${res.status}`)
-        );
-        if (ct.includes('text/html') && res.ok) {
-          ae.authExpired = true;
+        authErr = new Error('登录状态已过期，请刷新页面重新登录');
+        authErr.authExpired = true;
+        needAuthRetry = !_noAuthRetry;
+        if (!needAuthRetry) throw authErr;
+      } else {
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('application/json')) {
+          const isGatewayRestart = res.status >= 500;
+          const ae = new Error(
+            isGatewayRestart
+              ? `服务重连中 (HTTP ${res.status})`
+              : (res.ok ? '登录可能已过期（返回非 JSON）' : `HTTP ${res.status}`)
+          );
+          if (ct.includes('text/html') && res.ok) {
+            ae.authExpired = true;
+            authErr = ae;
+            needAuthRetry = !_noAuthRetry;
+          }
+          if (!needAuthRetry) throw ae;
+        } else {
+          const data = await res.json().catch(() => ({ ok: false, error: 'invalid_json' }));
+          if (!res.ok || data.ok === false) {
+            throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+          }
+          return data;
         }
-        throw ae;
       }
-      const data = await res.json().catch(() => ({ ok: false, error: 'invalid_json' }));
-      if (!res.ok || data.ok === false) {
-        throw new Error(data.detail || data.error || `HTTP ${res.status}`);
-      }
-      return data;
     } catch (err) {
       if (err && err.name === 'AbortError') {
         const te = new Error('网络超时，请检查连接后重试');
@@ -4109,6 +4190,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       throw err;
     } finally {
       if (timer) clearTimeout(timer);
+    }
+    if (needAuthRetry) {
+      const renewed = await trySilentSsoRenew();
+      if (renewed) {
+        return api(path, { ...opts, _noAuthRetry: true });
+      }
+      throw authErr;
     }
   }
 
@@ -6135,7 +6223,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (err && err.authExpired) {
         _authConsecFail += 1;
         if (_authConsecFail >= 2) {
-          updateSyncStaleBanner('auth', err.message);
+          if (!triggerAutoAuthReload({ reason: 'poll' })) {
+            updateSyncStaleBanner('auth', err.message);
+          }
         }
       } else {
         _authConsecFail = 0;
@@ -8838,6 +8928,27 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       setTimeout(() => { loadMessages(false); loadSessions(); }, 600);
     } catch (e) {
+      if (e && e.authExpired) {
+        // Save pending send payload and trigger cooled-down reload to renew SSO Cookie, then auto-send on return
+        let queuedForReload = false;
+        try {
+          if (msg && targetConvId && !targetConvId.startsWith('launching-')) {
+            sessionStorage.setItem(SSO_PENDING_SEND_KEY, JSON.stringify({
+              convId: targetConvId,
+              msg,
+              isQueue: Boolean(shouldServerQueue),
+              clientMsgId: pendingItem ? pendingItem.id : '',
+              ts: Date.now(),
+            }));
+            queuedForReload = true;
+          }
+        } catch {}
+        if (triggerAutoAuthReload({ reason: 'send', force: true, delayMs: 220 })) {
+          toast(queuedForReload ? '登录态续期中，刷新后自动发送…' : '登录态续期中，正在自动刷新…');
+          return;
+        }
+        try { sessionStorage.removeItem(SSO_PENDING_SEND_KEY); } catch {}
+      }
       if (pendingItem) {
         // Keep the bubble in chat marked as failed with Retry / Edit / Cancel buttons (do not auto-overwrite composer)
         pendingItem.failed = true;
@@ -10422,6 +10533,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
 
     function activateDrag(info) {
+      clearArm();
       if (pinDragActive) return;
       pinDragActive = true;
       document.body.classList.add('pin-reordering');
@@ -12490,6 +12602,39 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         selectSession(found.conv_id, hmode === 'term' ? 'term' : 'chat');
       }
     }
+
+    // Resume any message interrupted by automatic SSO reload renewal
+    try {
+      const rawPending = sessionStorage.getItem(SSO_PENDING_SEND_KEY);
+      if (rawPending) {
+        sessionStorage.removeItem(SSO_PENDING_SEND_KEY);
+        const ps = JSON.parse(rawPending);
+        if (ps && ps.convId && ps.msg && (Date.now() - (ps.ts || 0) < 120000)) {
+          const target = state.sessions.find(s => s.conv_id === ps.convId || s.short_id === ps.convId);
+          if (target) {
+            if (state.selectedId !== target.conv_id) selectSession(target.conv_id, 'chat');
+            const ep = ps.isQueue ? 'queue' : 'send';
+            toast('登录已续期，正在自动补发消息…');
+            api(`api/sessions/${encodeURIComponent(target.conv_id)}/${ep}`, {
+              method: 'POST',
+              timeoutMs: 45000,
+              body: JSON.stringify({ message: ps.msg, client_msg_id: ps.clientMsgId || '' }),
+            }).then(() => {
+              state.lastMsgSig = '';
+              setTimeout(() => { loadMessages(true); loadSessions(); }, 400);
+            }).catch(err => {
+              toast('自动补发失败: ' + (err?.message || err), true);
+              const ta = $('#msgInput');
+              if (ta && !ta.value) {
+                ta.value = ps.msg;
+                resizeComposerInput(ta);
+                saveDraftText(target.conv_id, ps.msg);
+              }
+            });
+          }
+        }
+      }
+    } catch {}
 
     // Non-overlapping session polling with guaranteed reschedule (never dies on error/timeout)
     (function sessPollLoop() {

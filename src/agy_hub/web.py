@@ -3043,8 +3043,9 @@ def _parse_claude_tail_state(raw_out: str) -> Tuple[bool, bool, Optional[Dict[st
         options: List[Dict[str, Any]] = []
         first_opt_idx = -1
         expected = 1
-        for i in range(max(0, confirm_idx - 10), confirm_idx):
-            m = opt_re.match(tail[i])
+        for i in range(max(0, confirm_idx - 24), confirm_idx):
+            raw_ln = tail[i]
+            m = opt_re.match(raw_ln)
             if m:
                 num = int(m.group(2))
                 lbl = m.group(3).strip()
@@ -3057,6 +3058,12 @@ def _parse_claude_tail_state(raw_out: str) -> Tuple[bool, bool, Optional[Dict[st
                         "is_other": lbl.lower().startswith("other") or "自定义" in lbl,
                     })
                     expected += 1
+            elif options:
+                cont = raw_ln.strip()
+                if cont and not (set(cont) <= set("─━═-_=·•│ ")) and not re.search(r"enter\s+to\s+select|esc\s+to\s+cancel|↑/↓", cont, re.I):
+                    prev_lbl = options[-1]["label"]
+                    need_sp = bool(prev_lbl and cont and prev_lbl[-1].isascii() and cont[0].isascii() and prev_lbl[-1] not in "-/([")
+                    options[-1]["label"] = prev_lbl + (" " if need_sp else "") + cont
         if len(options) >= 2:
             title_lines: List[str] = []
             for i in range(first_opt_idx - 1, max(-1, first_opt_idx - 5), -1):
@@ -4275,7 +4282,7 @@ def _inspect_pane_state(
         return None, ({"busy": True, "label": "Working..."} if ts_phase == "running" else idle_act)
     try:
         captured = subprocess.check_output(
-            ["tmux", "capture-pane", "-p", "-t", win_id, "-S", "-24"],
+            ["tmux", "capture-pane", "-p", "-t", win_id, "-S", "-40"],
             stderr=subprocess.DEVNULL,
             text=True,
             timeout=1.2,
@@ -4364,7 +4371,7 @@ def _inspect_pane_state(
         return None, activity
 
     # Layer 3: Interactive choice / permission approval menus
-    tail = non_empty[-16:]
+    tail = non_empty[-30:]
     footer_text = "\n".join(tail[-5:])
 
     modal_footer_re = re.compile(
@@ -4395,29 +4402,54 @@ def _inspect_pane_state(
                 break
 
         option_re = re.compile(r"^\s*([›❯>●○◉▸*])?\s*(\d+)\.\s+(.+)$")
+        hint_line_re = re.compile(
+            r"^(?:↑/↓|enter\b|esc\b|tab\b|space\b|press\s+|use\s+arrow|type\s+to\b|select\s+an?\b)",
+            re.I,
+        )
         options: List[Dict[str, Any]] = []
         first_opt_idx = -1
-        last_opt_idx = -1
+        last_opt_end_idx = -1
         has_cursor_opt = False
         expected_num = 1
-        for idx in range(zone_start, footer_idx + 1):
-            m = option_re.match(tail[idx])
+        for idx in range(zone_start, footer_idx):
+            raw_ln = tail[idx]
+            m = option_re.match(raw_ln)
             if m:
                 cursor_ch = m.group(1) or ""
                 num = int(m.group(2))
                 lbl = m.group(3).strip()
                 if lbl and num == expected_num and num <= 12:
-                    if last_opt_idx >= 0 and (idx - last_opt_idx) > 3:
+                    if last_opt_end_idx >= 0 and (idx - last_opt_end_idx) > 4:
                         continue
                     if first_opt_idx < 0:
                         first_opt_idx = idx
-                    last_opt_idx = idx
+                    last_opt_end_idx = idx
                     if cursor_ch:
                         has_cursor_opt = True
                     low_lbl = lbl.lower()
                     is_other = low_lbl.startswith("other") or "自定义" in lbl or "其他" in lbl
                     options.append({"index": num, "label": lbl, "is_other": is_other})
                     expected_num += 1
+                    continue
+            if options and (idx - last_opt_end_idx) <= 2:
+                cont = raw_ln.strip()
+                if (
+                    cont
+                    and not _is_divider_line(raw_ln)
+                    and not modal_footer_re.search(cont)
+                    and not hint_line_re.match(cont)
+                    and not any(pat.search(cont) for pat in _hub._BLOCKED_PROMPT_PATTERNS)
+                ):
+                    prev_lbl = options[-1]["label"]
+                    need_sp = bool(
+                        prev_lbl
+                        and cont
+                        and prev_lbl[-1].isascii()
+                        and cont[0].isascii()
+                        and prev_lbl[-1] not in "-/([+"
+                    )
+                    options[-1]["label"] = prev_lbl + (" " if need_sp else "") + cont
+                    last_opt_end_idx = idx
 
         # Require an interactive cursor indicator (›/❯/>/●/○/▸/*) on at least one numbered option
         # unless it's an explicit blocked approval prompt — prevents plain Markdown numbered lists

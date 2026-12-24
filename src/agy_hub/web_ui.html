@@ -2105,13 +2105,14 @@ mark.comment-hl:hover {
   width: 100%; text-align: left;
   padding: 8px 11px; border-radius: 8px;
   border: 1px solid var(--line2); background: var(--bg);
-  font-size: 13px; color: var(--ink);
-  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; color: var(--ink); line-height: 1.45;
+  display: flex; align-items: flex-start; gap: 8px;
+  white-space: normal; word-break: break-word; overflow-wrap: anywhere;
   transition: border-color .15s, background .15s;
 }
 .pc-opt:hover, .pc-opt:active { border-color: var(--acc); background: var(--acc-soft); }
 .pc-num {
-  width: 20px; height: 20px; border-radius: 5px; flex-shrink: 0;
+  width: 20px; height: 20px; border-radius: 5px; flex-shrink: 0; margin-top: 1px;
   background: var(--surface2); color: var(--ink2);
   font-family: var(--mono); font-size: 11px; font-weight: 600;
   display: inline-flex; align-items: center; justify-content: center;

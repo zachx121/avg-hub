@@ -85,6 +85,9 @@ EOF
 - `--node <node_id>`：在远程节点（如 `boe-devbox`、`macbook-office`）上拉起新对话（`--cwd` 省略时用该节点默认目录）。
   - **⚠️ 拉起前先查节点可用引擎**：先执行 `agy-hub nodes` 查看目标节点在线状态与 `engines` 列表（例如 `boe-devbox` 仅装了 `codex` 未装 `agy`），**只能选用目标节点已安装的引擎**；在 `codex` 引擎下用 Gemini（`gemini-4-neon`）时保持 `--engine codex --model gemini-4-neon`，不要误切 `--engine agy`。
   - **⚠️ 跨节点回信必须带节点前缀**：在 prompt 中让对方回信时，务必写 `agy-hub send abox:<你的short_id>`（不要漏掉 `abox:` 前缀，否则对方会在自己本机查找并报 `not_found`）。
+- `--council` / `--standalone`（默认独立对话）：
+  - **默认不挂 `spawned_by`**（等价于 `--standalone`）：拉起的新对话直接出现在用户 AGY Hub 左侧主列表中，方便用户随时点进去直接沟通。
+  - **仅当明确要拉起「智囊团 / 顾问」会话时加 `--council`**：才会写入 `spawned_by` 并收纳在当前主对话右侧 `Workspace -> COUNCIL` 栏内（默认不在左侧主列表占位）。
 - 后台静默拉起（`-d`，不抢用户当前屏幕焦点），默认最多等 10 秒绑定并返回 JSON（含 `conversation_id`、`short_id`、`tmux_target`），后续可用 `agy-hub send <short_id>` 跟进。
 
 ## 4. 收到跨对话来信时的回复约定

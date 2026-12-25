@@ -5234,6 +5234,11 @@ def cmd_new(argv: List[str]) -> None:
     p.add_argument("--node", default="", help="Launch on another machine of the Hub network (e.g. mac, abox)")
     p.add_argument("--permission-mode", default="bypass", choices=["bypass", "manual", "acceptEdits", "auto", "dontAsk", "plan"],
                    help="claude engine only: bypass (default, skip approvals) or a normal Claude permission mode")
+    grp = p.add_mutually_exclusive_group()
+    grp.add_argument("--council", action="store_true",
+                     help="Attach as a Council child session under the caller conversation (hidden from main sidebar)")
+    grp.add_argument("--standalone", action="store_true",
+                     help="Launch as a standalone top-level conversation visible in main sidebar (default)")
     args = p.parse_args(argv)
 
     prompt = sys.stdin.read() if args.use_stdin else (args.prompt or "")
@@ -5318,9 +5323,9 @@ def cmd_new(argv: List[str]) -> None:
                             break
             except Exception:
                 pass
-        caller_id = _detect_caller_conv_id()
+        caller_id = _detect_caller_conv_id() if args.council else ""
         cc_conv_id = matched_cc["conversation_id"] if matched_cc else bg_id
-        if caller_id and cc_conv_id:
+        if args.council and caller_id and cc_conv_id:
             save_spawned_by(cc_conv_id, caller_id)
         res = {
             "ok": True,
@@ -5376,8 +5381,8 @@ def cmd_new(argv: List[str]) -> None:
         prefix = "cdx:" if matched.engine == "codex" else ""
         sync_tmux_window_name(win_id, prefix + args.title)
 
-    caller_id = _detect_caller_conv_id()
-    if matched is not None and caller_id:
+    caller_id = _detect_caller_conv_id() if args.council else ""
+    if args.council and matched is not None and caller_id:
         save_spawned_by(matched.conv_id, caller_id)
 
     res = {

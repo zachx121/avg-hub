@@ -1752,6 +1752,28 @@ _AGY_INC_CACHE: Dict[str, Dict[str, Any]] = {}
 _AGY_INC_CACHE_LOCK = threading.Lock()
 _CODEX_INC_CACHE: Dict[str, Dict[str, Any]] = {}
 _CODEX_INC_CACHE_LOCK = threading.Lock()
+_CONVS_LIST_CACHE: Dict[str, Tuple[float, List[_hub.Conversation]]] = {}
+_CONVS_LIST_LOCK = threading.Lock()
+_CONVS_LIST_TTL_S = 2.0
+
+
+def _is_other_option_label(lbl: str) -> bool:
+    """Return True if an interactive TUI option label represents a free-text / custom-input entry."""
+    s = (lbl or "").strip()
+    if not s:
+        return False
+    low = s.lower()
+    return (
+        low.startswith("other")
+        or low.startswith("write-in")
+        or low.startswith("write in")
+        or low.startswith("type something")
+        or low.startswith("type here")
+        or "tell claude what to" in low
+        or "with this feedback" in low
+        or "自定义" in s
+        or "其他" in s
+    )
 
 
 def _read_complete_lines_from(path: pathlib.Path, offset: int) -> Tuple[List[str], int]:
@@ -1787,6 +1809,7 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
 
     with _AGY_INC_CACHE_LOCK:
         st_cache = _AGY_INC_CACHE.get(cache_key)
+        was_clipped = bool(st_cache and st_cache.get("clipped"))
         can_inc = (
             st_cache is not None
             and st_cache["inode"] == st.st_ino
@@ -1796,6 +1819,7 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
                 or st_cache["max_step_idx"] is None
                 or max_step_idx >= st_cache["max_step_idx"]
             )
+            and not (was_clipped and (max_step_idx != st_cache["max_step_idx"] or st.st_size > st_cache["offset"]))
         )
         if can_inc and st.st_size == st_cache["offset"] and max_step_idx == st_cache["max_step_idx"]:
             all_msgs = st_cache["messages"]
@@ -1814,6 +1838,7 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
         } if can_inc else None
 
     need_full = inc_base is None
+    clipped_by_max = False
     parsed_objs: List[Tuple[int, Dict[str, Any]]] = []
     if not need_full and inc_base is not None:
         try:
@@ -1836,14 +1861,15 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
                 continue
             raw_sidx = obj.get("step_index")
             sidx = int(raw_sidx) if isinstance(raw_sidx, int) else None
+            if max_step_idx is not None and sidx is not None and sidx > max_step_idx:
+                clipped_by_max = True
+                continue
             if sidx is not None:
                 if sidx <= last_sidx:
                     # Rewind detected in appended lines -> fall back to full rebuild
                     need_full = True
                     break
                 last_sidx = sidx
-            if max_step_idx is not None and sidx is not None and sidx > max_step_idx:
-                continue
             parsed_objs.append((idx_here, obj))
         if not need_full:
             messages = inc_base["messages"]
@@ -1855,6 +1881,7 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
             final_last_sidx = last_sidx
 
     if need_full:
+        clipped_by_max = False
         try:
             raw_lines, final_offset = _read_complete_lines_from(transcript, 0)
             # Also include a trailing line without newline if file doesn't end with \n
@@ -1884,11 +1911,14 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
                 last_sidx = sidx
             parsed_objs.append((idx, obj))
         if max_step_idx is not None:
+            before_n = len(parsed_objs)
             parsed_objs = [
                 (idx, obj)
                 for idx, obj in parsed_objs
                 if not (isinstance(obj.get("step_index"), int) and int(obj["step_index"]) > max_step_idx)
             ]
+            if len(parsed_objs) < before_n:
+                clipped_by_max = True
         messages = []
         latest_ctx = None
         latest_steps = []
@@ -2019,6 +2049,7 @@ def parse_agy_messages(conv_id: str, limit: int = 80) -> Tuple[List[Dict[str, An
             "line_idx": final_line_idx,
             "last_sidx": final_last_sidx,
             "max_step_idx": max_step_idx,
+            "clipped": clipped_by_max,
             "messages": messages,
             "latest_ctx": latest_ctx,
             "latest_steps": latest_steps,
@@ -2291,6 +2322,8 @@ def _invalidate_sessions_cache() -> None:
     with _SESSIONS_RESP_LOCK:
         _SESSIONS_RESP_GEN += 1
         _SESSIONS_RESP_CACHE.clear()
+    with _CONVS_LIST_LOCK:
+        _CONVS_LIST_CACHE.clear()
 
 
 def _find_claude_transcript(session_id: str, cwd: str = "") -> Optional[pathlib.Path]:
@@ -3021,7 +3054,7 @@ def _parse_claude_tail_state(raw_out: str) -> Tuple[bool, bool, Optional[Dict[st
     if not lines:
         return False, False, None
 
-    tail = lines[-18:]
+    tail = lines[-36:]
     tail_small = "\n".join(tail[-6:])
     has_confirm_footer = bool(re.search(r"enter\s+to\s+(?:confirm|select|submit)", tail_small, re.I))
     # If an idle prompt `❯` appears AFTER the confirm footer, the modal is already dismissed.
@@ -3040,47 +3073,42 @@ def _parse_claude_tail_state(raw_out: str) -> Tuple[bool, bool, Optional[Dict[st
     pending_prompt: Optional[Dict[str, Any]] = None
     if confirm_idx > 0:
         opt_re = re.compile(r"^([❯›>●○▸*])?\s*(\d+)\.\s+(.+)$")
+        cc_hint_re = re.compile(
+            r"(?:enter\s+to\s+(?:select|confirm|submit)|esc\s+to\s+(?:cancel|close|go\s+back)|space\s+to\s+toggle|tab\s+to\b|↑/↓|use\s+arrow)",
+            re.I,
+        )
         options: List[Dict[str, Any]] = []
         first_opt_idx = -1
         expected = 1
-        for i in range(max(0, confirm_idx - 24), confirm_idx):
+        for i in range(max(0, confirm_idx - 30), confirm_idx):
             raw_ln = tail[i]
             m = opt_re.match(raw_ln)
             if m:
                 num = int(m.group(2))
                 lbl = m.group(3).strip()
-                if lbl and num == expected and num <= 8:
+                if lbl and num == expected and num <= 12:
                     if first_opt_idx < 0:
                         first_opt_idx = i
-                    low_lbl = lbl.lower()
-                    is_other = (
-                        low_lbl.startswith("other")
-                        or low_lbl.startswith("write-in")
-                        or low_lbl.startswith("write in")
-                        or low_lbl.startswith("type something")
-                        or "自定义" in lbl
-                        or "其他" in lbl
-                    )
                     options.append({
                         "index": num,
                         "label": lbl,
-                        "is_other": is_other,
+                        "is_other": _is_other_option_label(lbl),
                     })
                     expected += 1
             elif options:
                 cont = raw_ln.strip()
-                if cont and not (set(cont) <= set("─━═-_=·•│ ")) and not re.search(r"enter\s+to\s+select|esc\s+to\s+cancel|↑/↓", cont, re.I):
+                if cont and not (set(cont) <= set("─━═-_=·•│ ")) and not cc_hint_re.search(cont):
                     prev_lbl = options[-1]["label"]
                     need_sp = bool(prev_lbl and cont and prev_lbl[-1].isascii() and cont[0].isascii() and prev_lbl[-1] not in "-/([")
                     options[-1]["label"] = prev_lbl + (" " if need_sp else "") + cont
+                    if not options[-1]["is_other"] and _is_other_option_label(options[-1]["label"]):
+                        options[-1]["is_other"] = True
         if len(options) >= 2:
             title_lines: List[str] = []
             for i in range(first_opt_idx - 1, max(-1, first_opt_idx - 5), -1):
-                if set(tail[i]) <= set("─━═-_=·•│ "):
+                if set(tail[i]) <= set("─━═-_=·•│ ") or cc_hint_re.search(tail[i]):
                     break
                 title_lines.append(tail[i])
-                if tail[i].endswith("?") or tail[i].endswith("？"):
-                    break
             title = " ".join(reversed(title_lines)).strip() or "Claude Code 需要你的确认"
             pending_prompt = {
                 "kind": "choice",
@@ -3357,12 +3385,14 @@ def _claude_attach_send_bytes(
     wait_before: float = 0.45,
     wait_after: float = 0.45,
     trailing_enter: bool = False,
+    payload_steps: Optional[List[Tuple[bytes, float]]] = None,
 ) -> Tuple[bool, str]:
     """Briefly attach to a running `claude agents` background session PTY via unified cc_state sender."""
     return _cc_state.attach_send_bytes(
         bg_id,
         payload,
         trailing_enter=trailing_enter,
+        payload_steps=payload_steps,
         quiet_s=0.35 if trailing_enter else 0.25,
         min_wait_s=wait_before,
         max_wait_s=5.0 if trailing_enter else 2.8,
@@ -4124,11 +4154,29 @@ def _resident_inject_socket(info: Optional[Dict[str, Any]]) -> str:
     return sock
 
 
-def _find_conv_by_id(conv_id: str, session: str) -> Optional[_hub.Conversation]:
-    convs = _hub.load_conversations(session)
+def _find_conv_by_id(conv_id: str, session: str, *, force: bool = False) -> Optional[_hub.Conversation]:
+    now = time.time()
+    convs: Optional[List[_hub.Conversation]] = None
+    if not force:
+        with _CONVS_LIST_LOCK:
+            cached = _CONVS_LIST_CACHE.get(session)
+            if cached and (now - cached[0]) < _CONVS_LIST_TTL_S:
+                convs = cached[1]
+    if convs is None:
+        convs = _hub.load_conversations(session)
+        with _CONVS_LIST_LOCK:
+            _CONVS_LIST_CACHE[session] = (now, convs)
     for c in convs:
         if c.conv_id == conv_id or (len(conv_id) >= 6 and c.conv_id.startswith(conv_id)):
             return c
+    if not force:
+        # Cache miss on a brand-new conversation -> refresh once immediately
+        convs = _hub.load_conversations(session)
+        with _CONVS_LIST_LOCK:
+            _CONVS_LIST_CACHE[session] = (time.time(), convs)
+        for c in convs:
+            if c.conv_id == conv_id or (len(conv_id) >= 6 and c.conv_id.startswith(conv_id)):
+                return c
     return None
 
 
@@ -4435,16 +4483,7 @@ def _inspect_pane_state(
                     last_opt_end_idx = idx
                     if cursor_ch:
                         has_cursor_opt = True
-                    low_lbl = lbl.lower()
-                    is_other = (
-                        low_lbl.startswith("other")
-                        or low_lbl.startswith("write-in")
-                        or low_lbl.startswith("write in")
-                        or low_lbl.startswith("type something")
-                        or "自定义" in lbl
-                        or "其他" in lbl
-                    )
-                    options.append({"index": num, "label": lbl, "is_other": is_other})
+                    options.append({"index": num, "label": lbl, "is_other": _is_other_option_label(lbl)})
                     expected_num += 1
                     continue
             if options and (idx - last_opt_end_idx) <= 2:
@@ -7899,15 +7938,22 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     key_raw = str(body.get("key") or "").strip().lower()
                     custom_txt = str(body.get("custom_text") or "").strip()
                     opt_idx = body.get("option_index")
+                    payload_b = b""
+                    payload_steps: Optional[List[Tuple[bytes, float]]] = None
                     if key_raw == "esc":
                         payload_b = b"\x1b"
-                    elif custom_txt:
-                        payload_b = (custom_txt + "\r").encode("utf-8")
-                    elif opt_idx is not None and str(opt_idx).isdigit():
-                        idx_i = max(1, int(opt_idx))
-                        payload_b = (b"\x1b[B" * (idx_i - 1)) + b"\r"
                     else:
-                        payload_b = b"\r"
+                        steps_seq: List[Tuple[bytes, float]] = []
+                        if opt_idx is not None and str(opt_idx).isdigit():
+                            idx_i = max(1, int(opt_idx))
+                            for _ in range(idx_i - 1):
+                                steps_seq.append((b"\x1b[B", 0.08))
+                            if steps_seq:
+                                steps_seq[-1] = (b"\x1b[B", 0.12)
+                        if custom_txt:
+                            steps_seq.append((custom_txt.encode("utf-8"), 0.12))
+                        steps_seq.append((b"\r", 0.0))
+                        payload_steps = steps_seq
                     with _cc_state.cc_session_lock(bid[:8]):
                         if expected_sig:
                             cur_live = _inspect_claude_live_state(csess, force_fg=True)
@@ -7917,7 +7963,13 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                             if _prompt_signature(cur_pp) != expected_sig:
                                 self._send_json({"ok": False, "error": "prompt_stale", "detail": "该确认弹窗已变化或已关闭，请刷新后重试"}, status=409)
                                 return
-                        ok, err = _claude_attach_send_bytes(bid, payload_b, wait_before=0.35, wait_after=0.3)
+                        ok, err = _claude_attach_send_bytes(
+                            bid,
+                            payload_b,
+                            wait_before=0.35,
+                            wait_after=0.3,
+                            payload_steps=payload_steps,
+                        )
                     _inspect_claude_fg_state(bid, force=True)
                     _invalidate_claude_cache()
                     self._send_json({"ok": ok, "detail": err}, status=200 if ok else 400)

@@ -4095,7 +4095,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             try { ifr.remove(); } catch {}
             resolve();
           };
-          const t = setTimeout(finish, 4500);
+          const t = setTimeout(finish, 2000);
           ifr.onload = () => setTimeout(finish, 120);
           ifr.onerror = finish;
           ifr.src = `api/meta?_sso_renew=${Date.now()}`;
@@ -5789,9 +5789,19 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     try { window.parent?.postMessage({ type: 'hash', hash: target }, '*'); } catch {}
   }
 
-  function setMode(m) {
+  function setMode(m, opts = {}) {
     const s = currentSession();
-    if (!s) return;
+    if (!s) {
+      if (state.selectedId) {
+        const wantId = state.selectedId;
+        loadSessions().then(() => {
+          if (state.selectedId === wantId && currentSession()) {
+            setMode(m, opts);
+          }
+        }).catch(() => {});
+      }
+      return;
+    }
     if (m === 'term' && s.is_resident) {
       toast('常驻飞书信使为无头模式，请使用对话模式', true);
       return;
@@ -5805,7 +5815,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       connectTerminal(s.conv_id);
     } else {
       disconnectTerminal();
-      const cached = getCachedMessages(s.conv_id);
+      const forceRefresh = Boolean(opts && opts.forceRefresh);
+      const cached = forceRefresh ? null : getCachedMessages(s.conv_id);
       if (cached && !state.chatShowingSkel) {
         applyMessagesData(s.conv_id, cached.data, true, false, true);
         loadMessages(false);
@@ -5935,7 +5946,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     ta.style.overflowY = sh > maxH + 1 ? 'auto' : 'hidden';
   }
 
-  function selectSession(convId, preferredMode) {
+  function selectSession(convId, preferredMode, opts = {}) {
     const prevId = state.selectedId;
     const changed = prevId !== convId;
     const drawerWasOpen = NARROW.matches && $('#rail').classList.contains('open');
@@ -6013,7 +6024,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     renderAttachments();
     const s = currentSession();
     const nextMode = preferredMode || (s && s.is_resident ? 'chat' : state.mode);
-    setMode(nextMode);
+    setMode(nextMode, opts);
     if (state.tasksOpen) loadTasks(true);
   }
 
@@ -12657,9 +12668,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     })();
     setInterval(loadQuota, 30000);
     initWebPush();
-    // Adaptive message polling: 1.2s when busy, 2.5s when idle; guaranteed reschedule
+    // Adaptive message polling: 0.8s when busy, 2.5s when idle; guaranteed reschedule
     (function pollLoop() {
-      const delay = state.activity.busy ? 1200 : 2500;
+      const delay = state.activity.busy ? 800 : 2500;
       setTimeout(async () => {
         try {
           if (state.mode === 'chat' && state.selectedId) await loadMessages(false);
@@ -13328,7 +13339,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           const d = ev.data || {};
           if (d.type === 'OPEN_CONV' && d.conv_id) {
             try { window.focus(); } catch {}
-            selectSession(d.conv_id, 'chat');
+            selectSession(d.conv_id, 'chat', { forceRefresh: true });
           }
         });
         navigator.serviceWorker.addEventListener('controllerchange', reportClientModeToSw);

@@ -280,13 +280,12 @@ def _read_tail_jsonl_objects(path: pathlib.Path, max_bytes: int) -> Tuple[List[D
 def _build_ask_prompt(tool_name: str, tool_input: Any) -> Dict[str, Any]:
     """Convert AskUserQuestion / ExitPlanMode tool_use.input into WebApp prompt card schema."""
     if tool_name == "ExitPlanMode":
+        # Real TUI ExitPlanMode has 3-4 options (auto-accept / manual / feedback etc.);
+        # never hardcode a 2-option mapping that could mis-click auto-accept on option #2.
         return {
             "kind": "choice",
-            "title": "Claude Code 计划已就绪，是否退出规划模式并开始执行？",
-            "options": [
-                {"index": 1, "label": "批准计划并执行", "is_other": False},
-                {"index": 2, "label": "继续修改计划", "is_other": True},
-            ],
+            "title": "Claude Code 计划已就绪，请确认（若未显示选项请切到终端操作）",
+            "options": [],
             "raw_tail": "",
             "source": "jsonl",
         }
@@ -295,6 +294,17 @@ def _build_ask_prompt(tool_name: str, tool_input: Any) -> Dict[str, Any]:
     if qs and isinstance(qs[0], dict):
         q0 = qs[0]
         title = str(q0.get("question") or q0.get("header") or "Claude Code 需要你的确认").strip()
+        is_multi_q = len(qs) > 1
+        is_multi_sel = bool(q0.get("multiSelect"))
+        if is_multi_q or is_multi_sel:
+            tag = "多题确认" if is_multi_q else "多选确认"
+            return {
+                "kind": "choice",
+                "title": f"{title[:210]}（{tag}，请切到终端确认）",
+                "options": [],
+                "raw_tail": "",
+                "source": "jsonl",
+            }
         raw_opts = q0.get("options") if isinstance(q0.get("options"), list) else []
         options: List[Dict[str, Any]] = []
         for idx, o in enumerate(raw_opts, 1):
@@ -303,11 +313,23 @@ def _build_ask_prompt(tool_name: str, tool_input: Any) -> Dict[str, Any]:
             lbl = str(o.get("label") or "").strip()
             desc = str(o.get("description") or "").strip()
             full_lbl = f"{lbl} — {desc}" if (lbl and desc) else (lbl or desc)
+            low_l = lbl.lower()
+            is_other = (
+                low_l.startswith("other")
+                or low_l.startswith("write-in")
+                or low_l.startswith("write in")
+                or low_l.startswith("type something")
+                or low_l.startswith("type here")
+                or "tell claude what to" in low_l
+                or "with this feedback" in low_l
+                or "自定义" in lbl
+                or "其他" in lbl
+            )
             if full_lbl:
                 options.append({
                     "index": idx,
                     "label": full_lbl[:180],
-                    "is_other": lbl.lower().startswith("other") or "自定义" in lbl,
+                    "is_other": is_other,
                 })
         if options:
             options.append({
@@ -643,14 +665,18 @@ def decide(
         )
 
     # 2. Structured interactive tool pending in JSONL (AskUserQuestion / ExitPlanMode)
+    #    Prefer live TUI-parsed options when available (crucial for ExitPlanMode whose real
+    #    TUI menu has 3-4 options, and for exact label fidelity).
     if sig.turn.ask:
+        tui_pp = sig.tui.pending_prompt if (sig.tui and sig.tui.pending_prompt) else None
+        chosen_pp = tui_pp if (tui_pp and tui_pp.get("options")) else sig.turn.ask
         return CCVerdict(
             state="prompt",
             busy=False,
             label="",
-            pending_prompt=sig.turn.ask,
+            pending_prompt=chosen_pp,
             ui_state="prompt",
-            ui_summary=str(sig.turn.ask.get("title") or "等待确认"),
+            ui_summary=str(chosen_pp.get("title") or "等待确认"),
             bg_tasks=sig.bg_tasks,
         )
 
@@ -911,6 +937,7 @@ def attach_send_bytes(
     payload: bytes,
     *,
     trailing_enter: bool = False,
+    payload_steps: Optional[List[Tuple[bytes, float]]] = None,
     quiet_s: float = 0.35,
     min_wait_s: float = 0.45,
     max_wait_s: float = 5.0,
@@ -996,10 +1023,17 @@ def attach_send_bytes(
                     break
 
             t_ready = time.time() - t0
-            _write_all(master_fd, payload)
-            if trailing_enter:
-                _drain(time.time() + 0.28)
-                _write_all(master_fd, b"\r")
+            if payload_steps:
+                for step_bytes, pause_s in payload_steps:
+                    if step_bytes:
+                        _write_all(master_fd, step_bytes)
+                    if pause_s > 0:
+                        _drain(time.time() + pause_s)
+            else:
+                _write_all(master_fd, payload)
+                if trailing_enter:
+                    _drain(time.time() + 0.28)
+                    _write_all(master_fd, b"\r")
             _drain(time.time() + wait_after)
 
             if log_dir is not None:

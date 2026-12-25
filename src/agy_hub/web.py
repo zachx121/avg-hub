@@ -580,6 +580,26 @@ _QUICK_ACTIONS_LOCK = threading.Lock()
 _QUICK_ACTIONS_PATH = _hub.QUICK_ACTIONS_PATH
 
 
+def _clean_item_orders(raw_orders: Any, valid_projs: set) -> Dict[str, List[str]]:
+    out: Dict[str, List[str]] = {}
+    if not isinstance(raw_orders, dict):
+        return out
+    for pk, arr in raw_orders.items():
+        ps = str(pk).strip()
+        if not ps or ps not in valid_projs or not isinstance(arr, list):
+            continue
+        cleaned: List[str] = []
+        seen_c: set = set()
+        for cid in arr:
+            cs = str(cid).strip()
+            if cs and cs not in seen_c:
+                seen_c.add(cs)
+                cleaned.append(cs)
+        if cleaned:
+            out[ps] = cleaned
+    return out
+
+
 def _load_session_projects() -> Dict[str, Any]:
     with _PROJECTS_LOCK:
         try:
@@ -602,13 +622,18 @@ def _load_session_projects() -> Dict[str, Any]:
                             if pv not in seen:
                                 seen.add(pv)
                                 projs.append(pv)
-                    return {"projects": projs, "assignments": assigns}
+                    item_orders = _clean_item_orders(raw.get("item_orders"), seen)
+                    return {"projects": projs, "assignments": assigns, "item_orders": item_orders}
         except Exception:
             pass
-    return {"projects": [], "assignments": {}}
+    return {"projects": [], "assignments": {}, "item_orders": {}}
 
 
-def _save_session_projects_unlocked(projects: List[str], assignments: Dict[str, str]) -> Dict[str, Any]:
+def _save_session_projects_unlocked(
+    projects: List[str],
+    assignments: Dict[str, str],
+    item_orders: Optional[Dict[str, List[str]]] = None,
+) -> Dict[str, Any]:
     clean_projs: List[str] = []
     seen: set = set()
     for p in projects:
@@ -625,7 +650,10 @@ def _save_session_projects_unlocked(projects: List[str], assignments: Dict[str, 
             if pv not in seen:
                 seen.add(pv)
                 clean_projs.append(pv)
-    data = {"projects": clean_projs, "assignments": clean_assigns}
+    clean_orders = _clean_item_orders(item_orders or {}, seen)
+    data: Dict[str, Any] = {"projects": clean_projs, "assignments": clean_assigns}
+    if clean_orders:
+        data["item_orders"] = clean_orders
     try:
         _PROJECTS_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = _PROJECTS_PATH.with_suffix(".json.tmp")
@@ -633,33 +661,52 @@ def _save_session_projects_unlocked(projects: List[str], assignments: Dict[str, 
         tmp.replace(_PROJECTS_PATH)
     except OSError:
         pass
-    return data
+    return {"projects": clean_projs, "assignments": clean_assigns, "item_orders": clean_orders}
 
 
-def _set_session_project(conv_id: str, project: str) -> Dict[str, Any]:
+def _set_session_project(conv_id: str, project: str, order: Optional[List[str]] = None) -> Dict[str, Any]:
     cid = str(conv_id or "").strip()
     proj = str(project or "").strip()[:60]
     cur = _load_session_projects()
     with _PROJECTS_LOCK:
         projs = list(cur["projects"])
         assigns = dict(cur["assignments"])
+        orders = {k: list(v) for k, v in cur.get("item_orders", {}).items()}
         if cid:
+            old_proj = assigns.get(cid, "")
+            if old_proj and old_proj != proj and old_proj in orders:
+                orders[old_proj] = [x for x in orders[old_proj] if x != cid]
             if proj:
                 assigns[cid] = proj
                 if proj not in projs:
                     projs.append(proj)
+                if isinstance(order, list):
+                    cleaned = [str(x).strip() for x in order if str(x).strip()]
+                    if cid not in cleaned:
+                        cleaned.insert(0, cid)
+                    orders[proj] = cleaned
+                elif proj in orders and cid not in orders[proj]:
+                    orders[proj].insert(0, cid)
             else:
                 assigns.pop(cid, None)
-        return _save_session_projects_unlocked(projs, assigns)
+        return _save_session_projects_unlocked(projs, assigns, orders)
 
 
-def _manage_project(action: str, name: str = "", new_name: str = "", order: Optional[List[str]] = None) -> Dict[str, Any]:
+def _manage_project(
+    action: str,
+    name: str = "",
+    new_name: str = "",
+    order: Optional[List[str]] = None,
+    project: str = "",
+    item_order: Optional[List[str]] = None,
+) -> Dict[str, Any]:
     nm = str(name or "").strip()[:60]
     nnm = str(new_name or "").strip()[:60]
     cur = _load_session_projects()
     with _PROJECTS_LOCK:
         projs = list(cur["projects"])
         assigns = dict(cur["assignments"])
+        orders = {k: list(v) for k, v in cur.get("item_orders", {}).items()}
         if action == "reorder" and isinstance(order, list):
             ordered: List[str] = []
             seen: set = set()
@@ -672,6 +719,10 @@ def _manage_project(action: str, name: str = "", new_name: str = "", order: Opti
                 if p not in seen:
                     ordered.append(p)
             projs = ordered
+        elif action == "reorder_items":
+            pk = str(project or nm).strip()[:60]
+            if pk and pk in projs and isinstance(item_order, list):
+                orders[pk] = [str(x).strip() for x in item_order if str(x).strip()]
         elif action == "create" and nm:
             if nm not in projs:
                 projs.append(nm)
@@ -680,12 +731,15 @@ def _manage_project(action: str, name: str = "", new_name: str = "", order: Opti
             for k, v in list(assigns.items()):
                 if v == nm:
                     assigns[k] = nnm
+            if nm in orders:
+                orders[nnm] = orders.pop(nm)
         elif action == "delete" and nm:
             projs = [p for p in projs if p != nm]
             for k, v in list(assigns.items()):
                 if v == nm:
                     del assigns[k]
-        return _save_session_projects_unlocked(projs, assigns)
+            orders.pop(nm, None)
+        return _save_session_projects_unlocked(projs, assigns, orders)
 
 
 def _migrate_session_project(old_id: str, new_id: str) -> None:
@@ -697,10 +751,14 @@ def _migrate_session_project(old_id: str, new_id: str) -> None:
     with _PROJECTS_LOCK:
         projs = list(cur["projects"])
         assigns = dict(cur["assignments"])
+        orders = {k: list(v) for k, v in cur.get("item_orders", {}).items()}
         proj = assigns.pop(old_id, "")
         if proj and new_id not in assigns:
             assigns[new_id] = proj
-        _save_session_projects_unlocked(projs, assigns)
+        for pk, arr in orders.items():
+            if old_id in arr:
+                orders[pk] = [new_id if x == old_id else x for x in arr]
+        _save_session_projects_unlocked(projs, assigns, orders)
 
 
 def _sanitize_quick_actions(items: Any) -> List[Dict[str, str]]:
@@ -7010,6 +7068,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "sessions": items,
                 "pin_order": _load_pin_order(),
                 "projects": proj_data["projects"],
+                "project_item_orders": proj_data.get("item_orders", {}),
                 "push_seq": push_seq,
                 "push_events": push_events,
                 **({"nodes": _RELAY.list_nodes()} if not _NODE_MODE["enabled"] else {}),
@@ -7191,7 +7250,16 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     self._send_json({"ok": False, "error": "invalid_order"}, status=400)
                     return
                 saved = _manage_project("reorder", order=[str(x) for x in raw_order])
-                self._send_json({"ok": True, "projects": saved["projects"]})
+                self._send_json({"ok": True, "projects": saved["projects"], "project_item_orders": saved["item_orders"]})
+                return
+            if act == "reorder_items":
+                proj_name = str(body.get("project") or body.get("name") or "").strip()
+                raw_order = body.get("order")
+                if not proj_name or not isinstance(raw_order, list):
+                    self._send_json({"ok": False, "error": "invalid_item_order"}, status=400)
+                    return
+                saved = _manage_project("reorder_items", project=proj_name, item_order=[str(x) for x in raw_order])
+                self._send_json({"ok": True, "projects": saved["projects"], "project_item_orders": saved["item_orders"]})
                 return
             name = str(body.get("name") or "").strip()
             new_name = str(body.get("new_name") or "").strip()
@@ -7199,7 +7267,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "empty_name"}, status=400)
                 return
             saved = _manage_project(act, name, new_name)
-            self._send_json({"ok": True, "projects": saved["projects"]})
+            self._send_json({"ok": True, "projects": saved["projects"], "project_item_orders": saved["item_orders"]})
             return
 
         m_proj = re.fullmatch(r"/api/sessions/([^/]+)/project", path)
@@ -7207,8 +7275,16 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             conv_id = urllib.parse.unquote(m_proj.group(1))
             body = self._read_json_body()
             proj = str(body.get("project") or "").strip()
-            saved = _set_session_project(conv_id, proj)
-            self._send_json({"ok": True, "conv_id": conv_id, "project": saved["assignments"].get(conv_id, ""), "projects": saved["projects"]})
+            raw_order = body.get("order")
+            order_list = [str(x) for x in raw_order] if isinstance(raw_order, list) else None
+            saved = _set_session_project(conv_id, proj, order=order_list)
+            self._send_json({
+                "ok": True,
+                "conv_id": conv_id,
+                "project": saved["assignments"].get(conv_id, ""),
+                "projects": saved["projects"],
+                "project_item_orders": saved["item_orders"],
+            })
             return
 
         if self._handle_node_routes("POST", parsed):

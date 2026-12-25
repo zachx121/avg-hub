@@ -3849,6 +3849,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     sessions: [],
     pinOrder: [],
     projects: [],
+    projectItemOrders: {},
     lastPushSeq: null,
     projectOpenMap: (() => { try { return JSON.parse(localStorage.getItem('agyhub.projectOpenMap') || '{}') || {}; } catch { return {}; } })(),
     selectedId: null,
@@ -4708,7 +4709,21 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       return byRecent(a, b);
     };
     for (const [k, arr] of projGroups.entries()) {
-      if (k !== BUILTIN_MESSENGER_PROJ) arr.sort(byProjectItemOrder);
+      if (k !== BUILTIN_MESSENGER_PROJ) {
+        const customOrder = (state.projectItemOrders && Array.isArray(state.projectItemOrders[k])) ? state.projectItemOrders[k] : [];
+        if (customOrder.length) {
+          const rank = new Map();
+          customOrder.forEach((cid, i) => rank.set(cid, i));
+          arr.sort((a, b) => {
+            const ra = rank.has(a.conv_id) ? rank.get(a.conv_id) : 1e9;
+            const rb = rank.has(b.conv_id) ? rank.get(b.conv_id) : 1e9;
+            if (ra !== rb) return ra - rb;
+            return byProjectItemOrder(a, b);
+          });
+        } else {
+          arr.sort(byProjectItemOrder);
+        }
+      }
     }
     const preparingItems = state.launchingSessions
       .filter(p => state.engineFilter === 'all' || p.engine === state.engineFilter)
@@ -5401,6 +5416,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       if (Array.isArray(data.projects)) {
         state.projects = data.projects;
+      }
+      if (data.project_item_orders && typeof data.project_item_orders === 'object' && !pinDragActive) {
+        state.projectItemOrders = data.project_item_orders;
       }
       // If user is viewing a pending-@XX session that just bound to a real conv_id, migrate seamlessly
       const pendM = (state.selectedId || '').match(/^((?:[a-z][a-z0-9-]{0,23}:)?)pending-(.+)$/);
@@ -10114,345 +10132,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     selectSession(id);
   });
 
-  let openConfirmMoveProjModal = null;
-
-  // --- FLIP drag-to-reorder for Pinned sessions & drag into Projects (mobile long-press + desktop immediate mouse drag) ---
-  (() => {
-    const listEl = $('#sessList');
-    const LONG_PRESS_MS = 240;
-    const MOVE_CANCEL_PX = 8;
-    const MOUSE_DRAG_PX = 5;
-    let pressTimer = null;
-    let armedEl = null;
-    let armedKind = '';
-    let startX = 0, startY = 0;
-    let pd = null; // active drag state
-    let scrollRaf = 0;
-
-    function clearArm() {
-      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
-      if (armedEl) { armedEl.classList.remove('pin-armed'); armedEl = null; }
-      armedKind = '';
-    }
-
-    function pinnedItems() {
-      return [...listEl.querySelectorAll('.sess-item[data-pinned="1"]')];
-    }
-
-    function customProjGroups() {
-      return [...listEl.querySelectorAll('.proj-group[data-proj-draggable="1"]')];
-    }
-
-    function clearProjDropTargets() {
-      listEl.querySelectorAll('.proj-group.drop-target').forEach(g => g.classList.remove('drop-target'));
-    }
-
-    function canStartPinDrag() {
-      return pinnedItems().length >= 2 || customProjGroups().length > 0;
-    }
-
-    function flipReorder(placeholder, targetEl, insertAfter) {
-      const siblings = pinnedItems().filter(el => el !== placeholder);
-      const before = new Map();
-      siblings.forEach(el => before.set(el, el.getBoundingClientRect().top));
-
-      if (insertAfter) {
-        targetEl.parentNode.insertBefore(placeholder, targetEl.nextSibling);
-      } else {
-        targetEl.parentNode.insertBefore(placeholder, targetEl);
-      }
-
-      siblings.forEach(el => {
-        const oldTop = before.get(el);
-        const newTop = el.getBoundingClientRect().top;
-        const dy = oldTop - newTop;
-        if (Math.abs(dy) < 0.5) return;
-        el.style.transition = 'none';
-        el.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0)`;
-        el.getBoundingClientRect(); // force reflow
-        el.style.transition = 'transform 200ms cubic-bezier(.22, 1, .36, 1)';
-        el.style.transform = 'translate3d(0, 0, 0)';
-        const cleanup = () => {
-          el.style.transition = '';
-          el.style.transform = '';
-          el.removeEventListener('transitionend', cleanup);
-        };
-        el.addEventListener('transitionend', cleanup);
-      });
-    }
-
-    function updateGhostAndSwap(clientX, clientY) {
-      if (!pd) return;
-      pd.curX = clientX;
-      pd.curY = clientY;
-      const dx = (clientX - pd.grabX) * 0.22;
-      const dy = clientY - pd.grabY;
-      pd.ghost.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(1.03)`;
-
-      // Check if dragging over a custom Project directory
-      clearProjDropTargets();
-      pd.hoverProj = '';
-      let overProjArea = false;
-      for (const g of customProjGroups()) {
-        const r = g.getBoundingClientRect();
-        if (clientX >= r.left - 16 && clientX <= r.right + 16 && clientY >= r.top && clientY <= r.bottom) {
-          overProjArea = true;
-          const pName = g.dataset.projGroup || '';
-          if (pName && pName !== pd.origProj) {
-            g.classList.add('drop-target');
-            pd.hoverProj = pName;
-          }
-          break;
-        }
-      }
-      if (overProjArea) return;
-
-      const items = pinnedItems();
-      if (items.length < 2) return;
-      const gRect = pd.ghost.getBoundingClientRect();
-      const gMidY = gRect.top + gRect.height / 2;
-      const pIdx = items.indexOf(pd.el);
-      if (pIdx < 0) return;
-
-      // Check neighbor above
-      if (pIdx > 0) {
-        const prev = items[pIdx - 1];
-        const r = prev.getBoundingClientRect();
-        if (gMidY < r.top + r.height * 0.55) {
-          flipReorder(pd.el, prev, false);
-          pd.changed = true;
-          try { navigator.vibrate?.(6); } catch (_) {}
-          return;
-        }
-      }
-      // Check neighbor below
-      if (pIdx < items.length - 1) {
-        const next = items[pIdx + 1];
-        const r = next.getBoundingClientRect();
-        if (gMidY > r.top + r.height * 0.45) {
-          flipReorder(pd.el, next, true);
-          pd.changed = true;
-          try { navigator.vibrate?.(6); } catch (_) {}
-        }
-      }
-    }
-
-    function autoScrollLoop() {
-      if (!pd) { scrollRaf = 0; return; }
-      const lr = listEl.getBoundingClientRect();
-      const edge = 46;
-      let delta = 0;
-      if (pd.curY < lr.top + edge) {
-        delta = -Math.ceil(((lr.top + edge - pd.curY) / edge) * 9);
-      } else if (pd.curY > lr.bottom - edge) {
-        delta = Math.ceil(((pd.curY - (lr.bottom - edge)) / edge) * 9);
-      }
-      if (delta !== 0) {
-        listEl.scrollTop += delta;
-        updateGhostAndSwap(pd.curX, pd.curY);
-      }
-      scrollRaf = requestAnimationFrame(autoScrollLoop);
-    }
-
-    function activateDrag(item, clientX, clientY, pointerKind) {
-      clearArm();
-      if (!canStartPinDrag()) return;
-      const convId = item.dataset.id || '';
-      const sess = state.sessions.find(x => x.conv_id === convId) || null;
-      const rect = item.getBoundingClientRect();
-      const ghost = item.cloneNode(true);
-      ghost.classList.remove('pin-armed', 'pick-focus');
-      ghost.classList.add('pin-ghost');
-      ghost.style.left = rect.left + 'px';
-      ghost.style.top = rect.top + 'px';
-      ghost.style.width = rect.width + 'px';
-      ghost.style.height = rect.height + 'px';
-      ghost.style.transform = 'translate3d(0, 0, 0) scale(1)';
-      document.body.appendChild(ghost);
-
-      item.classList.add('pin-placeholder-slot');
-      pinDragActive = true;
-      document.body.classList.add('pin-reordering');
-      try { navigator.vibrate?.(14); } catch (_) {}
-
-      pd = {
-        el: item,
-        sess,
-        origProj: ((sess && sess.project) || '').trim(),
-        ghost,
-        kind: pointerKind,
-        grabX: clientX,
-        grabY: clientY,
-        curX: clientX,
-        curY: clientY,
-        origTop: rect.top,
-        changed: false,
-        hoverProj: '',
-      };
-      // Trigger lift spring on next frame
-      requestAnimationFrame(() => {
-        if (!pd) return;
-        pd.ghost.style.transition = 'transform .16s cubic-bezier(.22, 1, .36, 1), box-shadow .16s ease';
-        const dx = (pd.curX - pd.grabX) * 0.22;
-        pd.ghost.style.transform = `translate3d(${dx.toFixed(1)}px, ${(pd.curY - pd.grabY).toFixed(1)}px, 0) scale(1.03)`;
-        setTimeout(() => {
-          if (pd) pd.ghost.style.transition = 'box-shadow .16s ease';
-        }, 165);
-      });
-      if (!scrollRaf) scrollRaf = requestAnimationFrame(autoScrollLoop);
-    }
-
-    function finishDrag() {
-      clearArm();
-      if (!pd) return;
-      if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
-      const cur = pd;
-      pd = null;
-      suppressSessClickUntil = Date.now() + 360;
-      clearProjDropTargets();
-
-      // Dropped onto a custom Project directory -> keep pinned AND assign to Project
-      if (cur.hoverProj && cur.hoverProj !== cur.origProj && cur.sess && openConfirmMoveProjModal) {
-        cur.ghost.remove();
-        cur.el.classList.remove('pin-placeholder-slot');
-        document.body.classList.remove('pin-reordering');
-        pinDragActive = false;
-        renderSessions();
-        openConfirmMoveProjModal(cur.sess.conv_id, cur.sess.title || cur.sess.short_id, cur.hoverProj);
-        return;
-      }
-
-      const targetRect = cur.el.getBoundingClientRect();
-      const finalDy = targetRect.top - cur.origTop;
-      cur.ghost.style.transition = 'transform .18s cubic-bezier(.22, 1, .36, 1), box-shadow .18s ease';
-      cur.ghost.style.transform = `translate3d(0, ${finalDy.toFixed(1)}px, 0) scale(1)`;
-      cur.ghost.style.boxShadow = '0 2px 8px rgba(15, 23, 42, .08)';
-
-      const newVisibleOrder = pinnedItems().map(el => el.dataset.id).filter(Boolean);
-      // Merge visible reordered IDs with any hidden/filtered pinned IDs
-      const visSet = new Set(newVisibleOrder);
-      const rest = (state.pinOrder || []).filter(cid => !visSet.has(cid));
-      const mergedOrder = [...newVisibleOrder, ...rest];
-
-      const done = () => {
-        cur.ghost.remove();
-        cur.el.classList.remove('pin-placeholder-slot');
-        document.body.classList.remove('pin-reordering');
-        pinDragActive = false;
-        if (cur.changed) {
-          state.pinOrder = mergedOrder;
-          renderSessions();
-          api('api/sessions/pin-order', {
-            method: 'POST',
-            body: JSON.stringify({ order: mergedOrder }),
-          }).catch(err => toast('保存置顶顺序失败: ' + err.message, true));
-        } else {
-          renderSessions();
-        }
-      };
-      setTimeout(done, 185);
-    }
-
-    function beginPress(item, clientX, clientY, kind) {
-      if (state.search.trim()) return; // disable drag while filtering
-      if (!canStartPinDrag()) return;
-      clearArm();
-      armedEl = item;
-      armedKind = kind;
-      startX = clientX;
-      startY = clientY;
-      if (kind === 'touch') {
-        item.classList.add('pin-armed');
-        pressTimer = setTimeout(() => {
-          pressTimer = null;
-          if (armedEl === item) activateDrag(item, clientX, clientY, kind);
-        }, LONG_PRESS_MS);
-      }
-    }
-
-    // Touch events (mobile)
-    listEl.addEventListener('touchstart', e => {
-      if (e.touches.length !== 1) { clearArm(); return; }
-      if (e.target.closest('.si-act')) return;
-      const item = e.target.closest('.sess-item[data-pinned="1"]');
-      if (!item) return;
-      const t = e.touches[0];
-      beginPress(item, t.clientX, t.clientY, 'touch');
-    }, { passive: true });
-
-    window.addEventListener('touchmove', e => {
-      if (pd && pd.kind === 'touch') {
-        if (e.touches.length !== 1) { finishDrag(); return; }
-        e.preventDefault();
-        updateGhostAndSwap(e.touches[0].clientX, e.touches[0].clientY);
-        return;
-      }
-      if (armedEl && e.touches.length === 1) {
-        const t = e.touches[0];
-        if (Math.hypot(t.clientX - startX, t.clientY - startY) > MOVE_CANCEL_PX) {
-          clearArm();
-        }
-      }
-    }, { passive: false });
-
-    window.addEventListener('touchend', () => {
-      if (pd && pd.kind === 'touch') finishDrag();
-      else clearArm();
-    }, { passive: true });
-    window.addEventListener('touchcancel', () => {
-      if (pd && pd.kind === 'touch') finishDrag();
-      else clearArm();
-    }, { passive: true });
-
-    // Mouse events (desktop)
-    listEl.addEventListener('mousedown', e => {
-      if (e.button !== 0) return;
-      if (e.target.closest('.si-act')) return;
-      const item = e.target.closest('.sess-item[data-pinned="1"]');
-      if (!item) return;
-      if (!state.search.trim() && canStartPinDrag()) e.preventDefault();
-      beginPress(item, e.clientX, e.clientY, 'mouse');
-    });
-
-    listEl.addEventListener('dragstart', e => {
-      if (e.target.closest('.sess-item[data-pinned="1"]')) e.preventDefault();
-    });
-
-    window.addEventListener('mousemove', e => {
-      if (pd && pd.kind === 'mouse') {
-        e.preventDefault();
-        updateGhostAndSwap(e.clientX, e.clientY);
-        return;
-      }
-      if (armedEl && armedKind === 'mouse') {
-        if (Math.hypot(e.clientX - startX, e.clientY - startY) >= MOUSE_DRAG_PX) {
-          e.preventDefault();
-          const el = armedEl;
-          activateDrag(el, startX, startY, 'mouse');
-          if (pd) updateGhostAndSwap(e.clientX, e.clientY);
-        }
-      }
-    });
-
-    window.addEventListener('mouseup', () => {
-      if (pd && pd.kind === 'mouse') finishDrag();
-      else clearArm();
-    });
-
-    window.addEventListener('blur', () => {
-      if (pd && pd.kind === 'mouse') finishDrag();
-      else clearArm();
-    });
-
-    // Suppress native context menu on long-press over pinned items
-    listEl.addEventListener('contextmenu', e => {
-      if (e.target.closest('.sess-item[data-pinned="1"]')) {
-        if (pinDragActive || armedEl) e.preventDefault();
-      }
-    });
-  })();
-
-  // --- Drag for PROJECTS & Sessions (mobile long-press + desktop immediate mouse drag) ---
+  // --- Unified Sidebar Drag Engine (Pinned reorder, Project reorder, Project item reorder, cross-group move) ---
   (() => {
     const listEl = $('#sessList');
     const LONG_PRESS_MS = 240;
@@ -10460,8 +10140,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const MOUSE_DRAG_PX = 5;
     let pressTimer = null;
     let armed = null; // { mode: 'proj' | 'sess', el, kind, startX, startY }
-    let dragOp = null; // active drag state
-    let pendingMove = null; // { convId, title, targetProj }
+    let dragOp = null;
+    let scrollRaf = 0;
+    let pendingMove = null; // { convId, title, targetProj, targetOrder }
 
     function clearArm() {
       if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
@@ -10469,8 +10150,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       armed = null;
     }
 
-    function openConfirmMoveModal(convId, title, targetProj) {
-      pendingMove = { convId, title, targetProj };
+    function openConfirmMoveModal(convId, title, targetProj, targetOrder = null) {
+      pendingMove = { convId, title, targetProj, targetOrder };
       const msgEl = $('#confirmMoveProjMsg');
       if (msgEl) {
         msgEl.innerHTML = `是否要把 <strong>「${esc(title)}」</strong> 归属到项目 <strong>「${esc(targetProj)}」</strong>？`;
@@ -10478,7 +10159,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       $('#confirmMoveProjModal')?.classList.add('open');
       setTimeout(() => $('#okMoveProjBtn')?.focus(), 20);
     }
-    openConfirmMoveProjModal = openConfirmMoveModal;
 
     function closeConfirmMoveModal() {
       pendingMove = null;
@@ -10491,11 +10171,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const btn = $('#okMoveProjBtn');
       if (btn) btn.disabled = true;
       try {
+        const body = { project: m.targetProj };
+        if (Array.isArray(m.targetOrder) && m.targetOrder.length) body.order = m.targetOrder;
         const res = await api(`api/sessions/${encodeURIComponent(m.convId)}/project`, {
           method: 'POST',
-          body: JSON.stringify({ project: m.targetProj }),
+          body: JSON.stringify(body),
         });
         if (Array.isArray(res.projects)) state.projects = res.projects;
+        if (res.project_item_orders && typeof res.project_item_orders === 'object') {
+          state.projectItemOrders = res.project_item_orders;
+        }
         state.projectsOpen = true;
         state.projectOpenMap[m.targetProj] = true;
         try {
@@ -10522,8 +10207,17 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); doConfirmMoveProj(); }
     });
 
+    function pinnedItems() {
+      return [...listEl.querySelectorAll('.pinned-drop-zone .sess-item[data-pinned="1"]')];
+    }
+
     function customProjGroups() {
       return [...listEl.querySelectorAll('.proj-group[data-proj-draggable="1"]')];
+    }
+
+    function projGroupItems(grpEl) {
+      if (!grpEl) return [];
+      return [...grpEl.querySelectorAll('.proj-sub-list > .sess-item:not(.preparing)')];
     }
 
     function clearDropTargets() {
@@ -10533,11 +10227,81 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       });
     }
 
-    let projScrollRaf = 0;
-    function projAutoScrollLoop() {
-      if (!dragOp) { projScrollRaf = 0; return; }
+    function flipMove(siblingsAll, movingEl, targetEl, insertAfter) {
+      const siblings = siblingsAll.filter(el => el !== movingEl);
+      const before = new Map();
+      siblings.forEach(el => before.set(el, el.getBoundingClientRect().top));
+
+      if (insertAfter) {
+        targetEl.parentNode.insertBefore(movingEl, targetEl.nextSibling);
+      } else {
+        targetEl.parentNode.insertBefore(movingEl, targetEl);
+      }
+
+      siblings.forEach(el => {
+        const oldTop = before.get(el);
+        const newTop = el.getBoundingClientRect().top;
+        const dy = oldTop - newTop;
+        if (Math.abs(dy) < 0.5) return;
+        el.style.transition = 'none';
+        el.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0)`;
+        el.getBoundingClientRect();
+        el.style.transition = 'transform 200ms cubic-bezier(.22, 1, .36, 1)';
+        el.style.transform = 'translate3d(0, 0, 0)';
+        const cleanup = () => {
+          el.style.transition = '';
+          el.style.transform = '';
+          el.removeEventListener('transitionend', cleanup);
+        };
+        el.addEventListener('transitionend', cleanup);
+      });
+    }
+
+    function tryFlipReorderInList(items, movingEl, gMidY) {
+      if (items.length < 2) return false;
+      const pIdx = items.indexOf(movingEl);
+      if (pIdx < 0) return false;
+      if (pIdx > 0) {
+        const prev = items[pIdx - 1];
+        const r = prev.getBoundingClientRect();
+        if (gMidY < r.top + r.height * 0.55) {
+          flipMove(items, movingEl, prev, false);
+          try { navigator.vibrate?.(6); } catch {}
+          return true;
+        }
+      }
+      if (pIdx < items.length - 1) {
+        const next = items[pIdx + 1];
+        const r = next.getBoundingClientRect();
+        if (gMidY > r.top + r.height * 0.45) {
+          flipMove(items, movingEl, next, true);
+          try { navigator.vibrate?.(6); } catch {}
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function computeInsertSlot(items, centerY) {
+      let insIdx = items.length;
+      for (let i = 0; i < items.length; i++) {
+        const ir = items[i].getBoundingClientRect();
+        if (centerY < ir.top + ir.height / 2) {
+          insIdx = i;
+          break;
+        }
+      }
+      if (items.length) {
+        if (insIdx < items.length) items[insIdx].classList.add('pin-insert-before');
+        else items[items.length - 1].classList.add('pin-insert-after');
+      }
+      return insIdx;
+    }
+
+    function autoScrollLoop() {
+      if (!dragOp) { scrollRaf = 0; return; }
       const rect = listEl.getBoundingClientRect();
-      const edge = 52;
+      const edge = 50;
       let delta = 0;
       if (dragOp.lastY < rect.top + edge) {
         delta = -Math.ceil(10 * (1 - Math.max(0, dragOp.lastY - rect.top) / edge));
@@ -10548,7 +10312,20 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         listEl.scrollTop += delta;
         moveDrag(dragOp.lastX, dragOp.lastY);
       }
-      projScrollRaf = requestAnimationFrame(projAutoScrollLoop);
+      scrollRaf = requestAnimationFrame(autoScrollLoop);
+    }
+
+    function createGhost(sourceEl, rect) {
+      const ghost = sourceEl.cloneNode(true);
+      ghost.classList.remove('pin-armed', 'pick-focus');
+      ghost.classList.add('proj-drag-ghost');
+      ghost.style.left = rect.left + 'px';
+      ghost.style.top = rect.top + 'px';
+      ghost.style.width = rect.width + 'px';
+      ghost.style.height = rect.height + 'px';
+      ghost.style.transform = 'translate3d(0, 0, 0) scale(1)';
+      document.body.appendChild(ghost);
+      return ghost;
     }
 
     function activateDrag(info) {
@@ -10556,20 +10333,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (pinDragActive) return;
       pinDragActive = true;
       document.body.classList.add('pin-reordering');
-      if (navigator.vibrate) { try { navigator.vibrate(14); } catch {} }
+      try { navigator.vibrate?.(14); } catch {}
+
       if (info.mode === 'proj') {
         const grp = info.el.closest('.proj-group[data-proj-draggable="1"]');
         if (!grp) { pinDragActive = false; document.body.classList.remove('pin-reordering'); return; }
         const rect = info.el.getBoundingClientRect();
-        const ghost = info.el.cloneNode(true);
-        ghost.classList.remove('pin-armed', 'pick-focus');
-        ghost.classList.add('proj-drag-ghost');
-        ghost.style.left = rect.left + 'px';
-        ghost.style.top = rect.top + 'px';
-        ghost.style.width = rect.width + 'px';
-        ghost.style.height = rect.height + 'px';
-        ghost.style.transform = 'translate3d(0, 0, 0) scale(1)';
-        document.body.appendChild(ghost);
+        const ghost = createGhost(info.el, rect);
         grp.classList.add('proj-placeholder');
         dragOp = {
           mode: 'proj',
@@ -10588,23 +10358,28 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const convId = item.dataset.id || '';
         const sess = state.sessions.find(x => x.conv_id === convId);
         if (!sess || sess.is_resident) { pinDragActive = false; document.body.classList.remove('pin-reordering'); return; }
+        const sourceSec = item.dataset.sec || '';
+        const isPinnedSource = sourceSec === 'pinned';
+        const sourceProj = sourceSec.startsWith('proj:') ? sourceSec.slice(5) : '';
+        const sourceGrp = sourceProj ? item.closest('.proj-group[data-proj-draggable="1"]') : null;
+        const canReorderInSource = isPinnedSource
+          ? pinnedItems().length >= 2
+          : (Boolean(sourceGrp) && projGroupItems(sourceGrp).length >= 2);
         const rect = item.getBoundingClientRect();
-        const ghost = item.cloneNode(true);
-        ghost.classList.remove('pin-armed', 'pick-focus');
-        ghost.classList.add('proj-drag-ghost');
-        ghost.style.left = rect.left + 'px';
-        ghost.style.top = rect.top + 'px';
-        ghost.style.width = rect.width + 'px';
-        ghost.style.height = rect.height + 'px';
-        ghost.style.transform = 'translate3d(0, 0, 0) scale(1)';
-        document.body.appendChild(ghost);
-        item.style.opacity = '.35';
+        const ghost = createGhost(item, rect);
+        if (canReorderInSource) item.classList.add('pin-placeholder-slot');
+        else item.style.opacity = '.35';
         if (!sess.pinned) document.body.classList.add('sess-dragging-unpinned');
         dragOp = {
           mode: 'sess',
           kind: info.kind,
           item,
           sess,
+          sourceSec,
+          isPinnedSource,
+          sourceProj,
+          sourceGrp,
+          canReorderInSource,
           origProj: (sess.project || '').trim(),
           ghost,
           grabX: info.startX,
@@ -10612,13 +10387,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           origTop: rect.top,
           lastX: info.startX,
           lastY: info.startY,
-          hoverProj: '',
-          hoverPin: false,
-          hoverPinIdx: 0,
+          reordered: false,
+          hoverTarget: null, // { type: 'pin', insertIdx } | { type: 'proj', projName, insertIdx, visibleIds }
         };
       }
+
       if (info.el) info.el.classList.remove('pin-armed');
-      // Trigger smooth lift spring on next frame (matches mobile/pinned feel)
       requestAnimationFrame(() => {
         if (!dragOp) return;
         const dx = (dragOp.lastX - dragOp.grabX) * 0.22;
@@ -10629,7 +10403,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           if (dragOp) dragOp.ghost.style.transition = 'box-shadow .16s ease';
         }, 165);
       });
-      if (!projScrollRaf) projScrollRaf = requestAnimationFrame(projAutoScrollLoop);
+      if (!scrollRaf) scrollRaf = requestAnimationFrame(autoScrollLoop);
     }
 
     function moveDrag(clientX, clientY) {
@@ -10639,63 +10413,82 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const dx = (clientX - dragOp.grabX) * 0.22;
       const dy = clientY - dragOp.grabY;
       dragOp.ghost.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(1.03)`;
-      const gTop = dragOp.origTop + dy;
-      const centerY = gTop + dragOp.ghost.offsetHeight / 2;
+      const gRect = dragOp.ghost.getBoundingClientRect();
+      const centerY = gRect.top + gRect.height / 2;
+
       if (dragOp.mode === 'proj') {
         const groups = customProjGroups();
         const curIdx = groups.indexOf(dragOp.grp);
         if (curIdx < 0) return;
-        let targetIdx = curIdx;
-        for (let i = 0; i < groups.length; i++) {
-          if (i === curIdx) continue;
-          const r = groups[i].getBoundingClientRect();
-          const mid = r.top + r.height / 2;
-          if (i < curIdx && centerY < mid) { targetIdx = i; break; }
-          if (i > curIdx && centerY > mid) targetIdx = i;
-        }
-        if (targetIdx !== curIdx) {
-          const ref = groups[targetIdx];
-          if (targetIdx < curIdx) ref.parentNode.insertBefore(dragOp.grp, ref);
-          else ref.parentNode.insertBefore(dragOp.grp, ref.nextSibling);
-        }
-      } else if (dragOp.mode === 'sess') {
-        clearDropTargets();
-        dragOp.hoverProj = '';
-        dragOp.hoverPin = false;
-        dragOp.hoverPinIdx = 0;
-        const pinZone = !dragOp.sess.pinned ? listEl.querySelector('.pinned-drop-zone[data-pin-zone="1"]') : null;
-        if (pinZone) {
-          const pr = pinZone.getBoundingClientRect();
-          if (pr.height > 0 && clientX >= pr.left - 16 && clientX <= pr.right + 16 && clientY >= pr.top - 8 && clientY <= pr.bottom + 8) {
-            pinZone.classList.add('drop-target');
-            dragOp.hoverPin = true;
-            const pItems = [...pinZone.querySelectorAll('.sess-item[data-pinned="1"]')];
-            let insIdx = pItems.length;
-            for (let i = 0; i < pItems.length; i++) {
-              const ir = pItems[i].getBoundingClientRect();
-              if (centerY < ir.top + ir.height / 2) {
-                insIdx = i;
-                break;
-              }
-            }
-            dragOp.hoverPinIdx = insIdx;
-            if (pItems.length) {
-              if (insIdx < pItems.length) pItems[insIdx].classList.add('pin-insert-before');
-              else pItems[pItems.length - 1].classList.add('pin-insert-after');
-            }
+        if (curIdx > 0) {
+          const prev = groups[curIdx - 1];
+          const r = prev.getBoundingClientRect();
+          if (centerY < r.top + r.height * 0.55) {
+            flipMove(groups, dragOp.grp, prev, false);
+            try { navigator.vibrate?.(6); } catch {}
             return;
           }
         }
-        const groups = customProjGroups();
-        for (const g of groups) {
+        if (curIdx < groups.length - 1) {
+          const next = groups[curIdx + 1];
+          const r = next.getBoundingClientRect();
+          if (centerY > r.top + r.height * 0.45) {
+            flipMove(groups, dragOp.grp, next, true);
+            try { navigator.vibrate?.(6); } catch {}
+          }
+        }
+        return;
+      }
+
+      if (dragOp.mode === 'sess') {
+        clearDropTargets();
+        dragOp.hoverTarget = null;
+
+        // 1. Check Pinned zone (either same-group FLIP reorder or drop-to-pin with insertion slot)
+        const pinZone = listEl.querySelector('.pinned-drop-zone[data-pin-zone="1"]');
+        if (pinZone) {
+          const pr = pinZone.getBoundingClientRect();
+          const inPinZone = pr.height > 0 && clientX >= pr.left - 16 && clientX <= pr.right + 16 && clientY >= pr.top - 8 && clientY <= pr.bottom + 8;
+          if (inPinZone) {
+            if (dragOp.isPinnedSource) {
+              if (tryFlipReorderInList(pinnedItems(), dragOp.item, centerY)) {
+                dragOp.reordered = true;
+              }
+              return;
+            }
+            if (!dragOp.sess.pinned) {
+              pinZone.classList.add('drop-target');
+              const insIdx = computeInsertSlot(pinnedItems(), centerY);
+              dragOp.hoverTarget = { type: 'pin', insertIdx: insIdx };
+              return;
+            }
+          }
+        }
+
+        // 2. Check custom Project groups (same-project FLIP reorder OR cross-project move with insertion slot)
+        for (const g of customProjGroups()) {
           const r = g.getBoundingClientRect();
           if (clientX >= r.left - 16 && clientX <= r.right + 16 && clientY >= r.top && clientY <= r.bottom) {
             const pName = g.dataset.projGroup || '';
-            if (pName && pName !== dragOp.origProj) {
-              g.classList.add('drop-target');
-              dragOp.hoverProj = pName;
+            if (!pName) break;
+            if (dragOp.sourceProj && pName === dragOp.sourceProj) {
+              if (tryFlipReorderInList(projGroupItems(g), dragOp.item, centerY)) {
+                dragOp.reordered = true;
+              }
+              return;
             }
-            break;
+            if (pName !== dragOp.origProj) {
+              g.classList.add('drop-target');
+              const items = projGroupItems(g);
+              const insIdx = items.length ? computeInsertSlot(items, centerY) : 0;
+              dragOp.hoverTarget = {
+                type: 'proj',
+                projName: pName,
+                insertIdx: insIdx,
+                visibleIds: items.map(el => el.dataset.id).filter(Boolean),
+              };
+            }
+            return;
           }
         }
       }
@@ -10704,15 +10497,17 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     function finishDrag() {
       clearArm();
       if (!dragOp) return;
-      if (projScrollRaf) { cancelAnimationFrame(projScrollRaf); projScrollRaf = 0; }
+      if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
       const op = dragOp;
       dragOp = null;
-      suppressSessClickUntil = Date.now() + 320;
+      suppressSessClickUntil = Date.now() + 340;
       clearDropTargets();
-      document.body.classList.remove('sess-dragging-unpinned', 'pin-reordering');
-      if (op.ghost && op.ghost.parentNode) op.ghost.parentNode.removeChild(op.ghost);
+      document.body.classList.remove('sess-dragging-unpinned');
+
       if (op.mode === 'proj') {
+        if (op.ghost && op.ghost.parentNode) op.ghost.parentNode.removeChild(op.ghost);
         op.grp.classList.remove('proj-placeholder');
+        document.body.classList.remove('pin-reordering');
         const newOrder = customProjGroups().map(g => g.dataset.projGroup);
         pinDragActive = false;
         const changed = newOrder.length === op.origOrder.length && newOrder.some((v, i) => v !== op.origOrder[i]);
@@ -10724,15 +10519,24 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             body: JSON.stringify({ action: 'reorder', order: newOrder }),
           }).catch(err => toast('保存项目顺序失败: ' + (err?.message || err), true));
         }
-      } else if (op.mode === 'sess') {
-        op.item.style.opacity = '';
-        pinDragActive = false;
-        if (op.hoverPin && !op.sess.pinned) {
+        return;
+      }
+
+      if (op.mode === 'sess') {
+        const cleanupImmediate = () => {
+          if (op.ghost && op.ghost.parentNode) op.ghost.parentNode.removeChild(op.ghost);
+          op.item.classList.remove('pin-placeholder-slot');
+          op.item.style.opacity = '';
+          document.body.classList.remove('pin-reordering');
+          pinDragActive = false;
+        };
+
+        // Case A: Dropped onto Pinned zone -> pin & insert at chosen slot
+        if (op.hoverTarget && op.hoverTarget.type === 'pin' && !op.sess.pinned) {
+          cleanupImmediate();
           const cid = op.sess.conv_id;
-          const visiblePinIds = [...listEl.querySelectorAll('.pinned-drop-zone .sess-item[data-pinned="1"]')]
-            .map(el => el.dataset.id)
-            .filter(x => x && x !== cid);
-          const idx = Math.max(0, Math.min(op.hoverPinIdx, visiblePinIds.length));
+          const visiblePinIds = pinnedItems().map(el => el.dataset.id).filter(x => x && x !== cid);
+          const idx = Math.max(0, Math.min(op.hoverTarget.insertIdx, visiblePinIds.length));
           visiblePinIds.splice(idx, 0, cid);
           const visSet = new Set(visiblePinIds);
           const rest = (state.pinOrder || []).filter(x => !visSet.has(x));
@@ -10754,9 +10558,74 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             toast('置顶失败: ' + (err?.message || err), true);
             loadSessions();
           });
-        } else if (op.hoverProj && op.hoverProj !== op.origProj) {
-          openConfirmMoveModal(op.sess.conv_id, op.sess.title || op.sess.short_id, op.hoverProj);
+          return;
         }
+
+        // Case B: Dropped onto another custom Project -> confirm move with target insertion order
+        if (op.hoverTarget && op.hoverTarget.type === 'proj' && op.hoverTarget.projName !== op.origProj) {
+          cleanupImmediate();
+          const targetProj = op.hoverTarget.projName;
+          const cid = op.sess.conv_id;
+          let targetOrder = null;
+          const vis = (op.hoverTarget.visibleIds || []).filter(x => x && x !== cid);
+          if (vis.length) {
+            const idx = Math.max(0, Math.min(op.hoverTarget.insertIdx, vis.length));
+            vis.splice(idx, 0, cid);
+            const visSet = new Set(vis);
+            const oldOrder = (state.projectItemOrders && Array.isArray(state.projectItemOrders[targetProj]))
+              ? state.projectItemOrders[targetProj]
+              : [];
+            targetOrder = [...vis, ...oldOrder.filter(x => !visSet.has(x))];
+          }
+          renderSessions();
+          openConfirmMoveModal(cid, op.sess.title || op.sess.short_id, targetProj, targetOrder);
+          return;
+        }
+
+        // Case C: Same-group FLIP reorder (Pinned or within same Project) or snap-back
+        const targetRect = op.item.getBoundingClientRect();
+        const finalDy = targetRect.top - op.origTop;
+        op.ghost.style.transition = 'transform .18s cubic-bezier(.22, 1, .36, 1), box-shadow .18s ease';
+        op.ghost.style.transform = `translate3d(0, ${finalDy.toFixed(1)}px, 0) scale(1)`;
+        op.ghost.style.boxShadow = '0 2px 8px rgba(15, 23, 42, .08)';
+
+        let nextPinOrder = null;
+        let nextProjOrder = null;
+        if (op.reordered) {
+          if (op.isPinnedSource) {
+            const vis = pinnedItems().map(el => el.dataset.id).filter(Boolean);
+            const visSet = new Set(vis);
+            nextPinOrder = [...vis, ...(state.pinOrder || []).filter(cid => !visSet.has(cid))];
+          } else if (op.sourceProj && op.sourceGrp) {
+            const vis = projGroupItems(op.sourceGrp).map(el => el.dataset.id).filter(Boolean);
+            const visSet = new Set(vis);
+            const prev = (state.projectItemOrders && Array.isArray(state.projectItemOrders[op.sourceProj]))
+              ? state.projectItemOrders[op.sourceProj]
+              : [];
+            nextProjOrder = [...vis, ...prev.filter(cid => !visSet.has(cid))];
+          }
+        }
+
+        setTimeout(() => {
+          cleanupImmediate();
+          if (nextPinOrder) {
+            state.pinOrder = nextPinOrder;
+            renderSessions();
+            api('api/sessions/pin-order', {
+              method: 'POST',
+              body: JSON.stringify({ order: nextPinOrder }),
+            }).catch(err => toast('保存置顶顺序失败: ' + (err?.message || err), true));
+          } else if (nextProjOrder && op.sourceProj) {
+            state.projectItemOrders = { ...(state.projectItemOrders || {}), [op.sourceProj]: nextProjOrder };
+            renderSessions();
+            api('api/projects', {
+              method: 'POST',
+              body: JSON.stringify({ action: 'reorder_items', project: op.sourceProj, order: nextProjOrder }),
+            }).catch(err => toast('保存项目内顺序失败: ' + (err?.message || err), true));
+          } else {
+            renderSessions();
+          }
+        }, 185);
       }
     }
 
@@ -10778,7 +10647,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (target.closest('.si-act, .proj-sub-act, button')) return null;
       const projHdr = target.closest('.proj-sub-hdr[data-proj-hdr-drag="1"]');
       if (projHdr) return { mode: 'proj', el: projHdr };
-      const sessEl = target.closest('.sess-item:not(.preparing):not([data-pinned="1"])');
+      const sessEl = target.closest('.sess-item:not(.preparing)');
       if (sessEl && (sessEl.dataset.sec || '') !== 'proj:__messenger__') {
         return { mode: 'sess', el: sessEl };
       }
@@ -10824,7 +10693,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     });
 
     listEl.addEventListener('dragstart', e => {
-      if (e.target.closest('.proj-sub-hdr[data-proj-hdr-drag="1"], .sess-item:not([data-pinned="1"])')) {
+      if (e.target.closest('.proj-sub-hdr[data-proj-hdr-drag="1"], .sess-item:not(.preparing)')) {
         e.preventDefault();
       }
     });
@@ -10856,7 +10725,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     });
 
     listEl.addEventListener('contextmenu', e => {
-      if (e.target.closest('.proj-sub-hdr[data-proj-hdr-drag="1"], .sess-item:not([data-pinned="1"])')) {
+      if (e.target.closest('.proj-sub-hdr[data-proj-hdr-drag="1"], .sess-item:not(.preparing)')) {
         if (pinDragActive || armed) e.preventDefault();
       }
     });

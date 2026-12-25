@@ -495,6 +495,11 @@ def sync_claude_resume_fork(
                 proj_name = assigns.pop(old_conv_id)
                 if proj_name:
                     assigns[new_conv_id] = proj_name
+                orders = pdata.get("item_orders")
+                if isinstance(orders, dict):
+                    for pk, arr in orders.items():
+                        if isinstance(arr, list) and old_conv_id in arr:
+                            orders[pk] = [new_conv_id if x == old_conv_id else x for x in arr]
                 tmp_p = projects_path.with_suffix(".tmp")
                 tmp_p.write_text(json.dumps(pdata, ensure_ascii=False, indent=2), encoding="utf-8")
                 os.replace(tmp_p, projects_path)

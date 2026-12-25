@@ -2111,6 +2111,20 @@ mark.comment-hl:hover {
   transition: border-color .15s, background .15s;
 }
 .pc-opt:hover, .pc-opt:active { border-color: var(--acc); background: var(--acc-soft); }
+.pc-opt.checked { border-color: var(--acc); background: var(--acc-soft); }
+.pc-chk {
+  width: 18px; height: 18px; border-radius: 5px; flex-shrink: 0; margin-top: 2px;
+  border: 1.5px solid var(--line2); background: var(--bg);
+  color: transparent; font-size: 12px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.pc-opt.checked .pc-chk { background: var(--acc); border-color: var(--acc); color: #fff; }
+.pc-ms-footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding-top: 2px;
+}
+.pc-ms-count { font-size: 12px; color: var(--ink2); }
 .pc-num {
   width: 20px; height: 20px; border-radius: 5px; flex-shrink: 0; margin-top: 1px;
   background: var(--surface2); color: var(--ink2);
@@ -7283,9 +7297,19 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     ta.setSelectionRange(ta.value.length, ta.value.length);
   });
 
+  function updatePromptMsCount() {
+    const el = $('#pcMsCount');
+    if (!el) return;
+    const cnt = $('#promptCard').querySelectorAll('.pc-opt-ms.checked').length;
+    const hasTxt = Boolean(($('#pcCustomInput')?.value || '').trim());
+    el.textContent = cnt > 0
+      ? (hasTxt ? `已选 ${cnt} 项 + 自定义输入` : `已选 ${cnt} 项`)
+      : (hasTxt ? '已填写自定义输入' : '可勾选多项');
+  }
+
   function renderPromptCard(pp) {
     const card = $('#promptCard');
-    const sig = pp ? JSON.stringify([pp.kind, pp.title, (pp.options || []).map(o => o.label)]) : '';
+    const sig = pp ? JSON.stringify([pp.kind, !!pp.multi_select, pp.title, (pp.options || []).map(o => o.label)]) : '';
     if (sig === state.lastPromptSig) return;
     state.lastPromptSig = sig;
     state.pendingPrompt = pp;
@@ -7294,9 +7318,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       card.innerHTML = '';
       return;
     }
-    const badge = pp.kind === 'approval' ? '权限确认' : '需要选择';
+    const isMulti = Boolean(pp.multi_select);
+    const badge = pp.kind === 'approval' ? '权限确认' : (isMulti ? '多项选择' : '需要选择');
     const opts = pp.options || [];
     const otherOpt = opts.find(o => o.is_other);
+    const regularOpts = opts.filter(o => !o.is_other);
     card.innerHTML = `
       <div class="pc-hdr">
         <span class="pc-badge">${badge}</span>
@@ -7304,26 +7330,96 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </div>
       <div class="pc-title">${esc(pp.title)}</div>
       <div class="pc-opts">
-        ${opts.filter(o => !o.is_other).map(o => `
+        ${regularOpts.map(o => isMulti ? `
+          <button type="button" class="pc-opt pc-opt-ms${o.checked ? ' checked' : ''}" data-pidx="${o.index}" aria-pressed="${o.checked ? 'true' : 'false'}">
+            <span class="pc-chk">${o.checked ? '✓' : ''}</span>
+            <span class="pc-num">${o.index}</span>
+            <span>${esc(o.label)}</span>
+          </button>` : `
           <button type="button" class="pc-opt" data-pidx="${o.index}" data-pkey="${esc(o.key || '')}">
             <span class="pc-num">${o.index}</span>
             <span>${esc(o.label)}</span>
           </button>`).join('')}
       </div>
-      ${otherOpt ? `
+      ${otherOpt ? (isMulti ? `
+      <div class="pc-custom">
+        <input id="pcCustomInput" type="text" placeholder="或补充自定义内容（Write-in）…">
+      </div>` : `
       <div class="pc-custom">
         <input id="pcCustomInput" type="text" placeholder="或输入其他回复…">
         <button type="button" class="btn-primary" id="pcCustomSend" data-pidx="${otherOpt.index}">提交</button>
+      </div>`) : ''}
+      ${isMulti ? `
+      <div class="pc-ms-footer">
+        <span class="pc-ms-count" id="pcMsCount"></span>
+        <button type="button" class="btn-primary" id="pcMultiSubmit" data-other-idx="${otherOpt ? otherOpt.index : ''}">提交选择</button>
       </div>` : ''}
     `;
+    if (isMulti) updatePromptMsCount();
     card.classList.add('open');
   }
+
+  $('#promptCard').addEventListener('input', e => {
+    if (e.target && e.target.id === 'pcCustomInput' && state.pendingPrompt?.multi_select) {
+      updatePromptMsCount();
+    }
+  });
 
   $('#promptCard').addEventListener('click', async e => {
     const s = currentSession();
     if (!s) return;
     if (e.target.closest('#pcGoTerm')) { setMode('term'); return; }
     const promptSig = state.pendingPrompt?.sig || '';
+
+    const msBtn = e.target.closest('.pc-opt-ms');
+    if (msBtn) {
+      const checked = !msBtn.classList.contains('checked');
+      msBtn.classList.toggle('checked', checked);
+      msBtn.setAttribute('aria-pressed', checked ? 'true' : 'false');
+      const chk = msBtn.querySelector('.pc-chk');
+      if (chk) chk.textContent = checked ? '✓' : '';
+      updatePromptMsCount();
+      return;
+    }
+
+    const msSubmit = e.target.closest('#pcMultiSubmit');
+    if (msSubmit) {
+      const selectedIndices = Array.from($('#promptCard').querySelectorAll('.pc-opt-ms.checked'))
+        .map(el => Number(el.dataset.pidx))
+        .filter(n => Number.isFinite(n) && n >= 1);
+      const txt = ($('#pcCustomInput')?.value || '').trim();
+      if (!selectedIndices.length && !txt) {
+        toast('请至少勾选一项或输入自定义内容', true);
+        return;
+      }
+      msSubmit.disabled = true;
+      try {
+        const otherIdx = Number(msSubmit.dataset.otherIdx || 0) || null;
+        await api(`api/sessions/${encodeURIComponent(s.conv_id)}/prompt-reply`, {
+          method: 'POST',
+          body: JSON.stringify({
+            multi_select: true,
+            selected_indices: selectedIndices,
+            option_index: otherIdx,
+            custom_text: txt,
+            prompt_sig: promptSig,
+          }),
+        });
+        toast('已提交多项选择');
+        renderPromptCard(null);
+        setTimeout(() => loadMessages(true), 600);
+      } catch (err) {
+        toast('提交失败: ' + err.message, true);
+        if ((err.message || '').includes('已变化') || (err.message || '').includes('prompt_stale')) {
+          renderPromptCard(null);
+          loadMessages(false);
+        } else {
+          msSubmit.disabled = false;
+        }
+      }
+      return;
+    }
+
     const optBtn = e.target.closest('.pc-opt');
     if (optBtn) {
       optBtn.disabled = true;
@@ -7382,7 +7478,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   $('#promptCard').addEventListener('keydown', e => {
     if (e.target && e.target.id === 'pcCustomInput' && e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
-      $('#pcCustomSend')?.click();
+      ($('#pcMultiSubmit') || $('#pcCustomSend'))?.click();
     }
   });
 

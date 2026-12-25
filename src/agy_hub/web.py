@@ -1186,7 +1186,8 @@ def _prompt_signature(prompt: Optional[Dict[str, Any]]) -> str:
         for o in (prompt.get("options") or [])
         if isinstance(o, dict)
     ]
-    raw = f"{prompt.get('kind', '')}|{prompt.get('title', '')}|{'|'.join(opts)}"
+    ms = "1" if prompt.get("multi_select") else "0"
+    raw = f"{prompt.get('kind', '')}|{ms}|{prompt.get('title', '')}|{'|'.join(opts)}"
     return hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()[:12]
 
 
@@ -1815,23 +1816,117 @@ _CONVS_LIST_LOCK = threading.Lock()
 _CONVS_LIST_TTL_S = 2.0
 
 
+_CHECKBOX_PREFIX_RE = re.compile(r"^(?:\[([ xX✓✔])\]\s*|([☐☑])\s+)(.*)$")
+_OTHER_OPTION_PREFIX_RE = re.compile(
+    r"^(?:other(?:\b|\s|[:：.…（(]|$)|write[\s-]*in(?:\b|\s|[:：.…（(]|$)|type\s+(?:something|here)\b|自定义|其他|其它|输入其他|手动输入)",
+    re.I,
+)
+
+
+def _strip_checkbox_prefix(lbl: str) -> Tuple[str, Optional[bool]]:
+    """Strip leading `[ ] ` / `[x] ` / `☐ ` / `☑ ` checkbox marker from a TUI option label."""
+    s = (lbl or "").strip()
+    m = _CHECKBOX_PREFIX_RE.match(s)
+    if not m:
+        return s, None
+    box_ch = m.group(1) if m.group(1) is not None else (m.group(2) or "")
+    checked = box_ch in ("x", "X", "✓", "✔", "☑")
+    return (m.group(3) or "").strip(), checked
+
+
 def _is_other_option_label(lbl: str) -> bool:
     """Return True if an interactive TUI option label represents a free-text / custom-input entry."""
     s = (lbl or "").strip()
     if not s:
         return False
+    # Checkboxed items (`[ ] ...` / `[x] ...`) are selectable options, never free-text Write-in entries.
+    if _CHECKBOX_PREFIX_RE.match(s):
+        return False
     low = s.lower()
     return (
-        low.startswith("other")
-        or low.startswith("write-in")
-        or low.startswith("write in")
-        or low.startswith("type something")
-        or low.startswith("type here")
+        bool(_OTHER_OPTION_PREFIX_RE.match(s))
         or "tell claude what to" in low
         or "with this feedback" in low
-        or "自定义" in s
-        or "其他" in s
     )
+
+
+def _read_agy_pending_ask_question(conv_id: str) -> Optional[List[Dict[str, Any]]]:
+    """Read structured pending `ask_question` tool call from AGY's transcript.jsonl, if still unanswered."""
+    if not conv_id:
+        return None
+    tp = _hub.APP_DATA_DIR / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    if not tp.is_file():
+        return None
+    try:
+        size = tp.stat().st_size
+        with open(tp, "rb") as f:
+            if size > 65536:
+                f.seek(size - 65536)
+                f.readline()  # discard partial first line
+            raw = f.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return None
+
+    lines = [ln for ln in raw.splitlines() if ln.strip()]
+    if not lines:
+        return None
+
+    generic_done_after = 0
+    saw_planner_after = False
+    for ln in reversed(lines[-40:]):
+        try:
+            obj = json.loads(ln)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        src = str(obj.get("source") or "").upper()
+        typ = str(obj.get("type") or "").upper()
+        status = str(obj.get("status") or "").upper()
+        if src == "USER" or typ == "USER_INPUT":
+            return None
+        if typ == "GENERIC" and status == "DONE":
+            content = str(obj.get("content") or "")
+            if re.search(r"(?:^|\n)A1:\s", content):
+                return None
+            generic_done_after += 1
+            continue
+        if typ == "PLANNER_RESPONSE":
+            tcs = obj.get("tool_calls") or []
+            ask_call = None
+            if isinstance(tcs, list):
+                for tc in tcs:
+                    if isinstance(tc, dict) and tc.get("name") == "ask_question":
+                        ask_call = tc
+                        break
+            if ask_call is not None:
+                if saw_planner_after or (isinstance(tcs, list) and generic_done_after >= len(tcs)):
+                    return None
+                args = ask_call.get("args") or {}
+                raw_qs = args.get("questions") if isinstance(args, dict) else None
+                if isinstance(raw_qs, str):
+                    try:
+                        raw_qs = json.loads(raw_qs)
+                    except Exception:
+                        return None
+                if not isinstance(raw_qs, list) or not raw_qs:
+                    return None
+                parsed: List[Dict[str, Any]] = []
+                for q in raw_qs:
+                    if not isinstance(q, dict):
+                        continue
+                    q_text = str(q.get("question") or "").strip()
+                    opts = q.get("options")
+                    if not q_text or not isinstance(opts, list) or not opts:
+                        continue
+                    parsed.append({
+                        "question": q_text,
+                        "is_multi_select": bool(q.get("is_multi_select")),
+                        "options": [str(o).strip() for o in opts if str(o).strip()],
+                    })
+                return parsed or None
+            saw_planner_after = True
+    return None
 
 
 def _read_complete_lines_from(path: pathlib.Path, offset: int) -> Tuple[List[str], int]:
@@ -4084,7 +4179,12 @@ def _attention_watchdog_loop(tmux_session: str) -> None:
                 act: Dict[str, Any] = {"busy": turn_state["phase"] == "running", "label": ""}
                 cur_att: Optional[Dict[str, Any]] = None
                 if has_tmux:
-                    pp, act = _inspect_pane_state(c.tmux_window_id, turn_state=turn_state)
+                    pp, act = _inspect_pane_state(
+                        c.tmux_window_id,
+                        turn_state=turn_state,
+                        conv_id=c.conv_id,
+                        engine=c.engine,
+                    )
                     att_changed = _update_session_attention(c.conv_id, pp, act)
                     cur_att = _get_session_attention(c.conv_id)
                     if att_changed:
@@ -4379,6 +4479,8 @@ def _inspect_pane_state(
     win_id: str,
     *,
     turn_state: Optional[Dict[str, Any]] = None,
+    conv_id: str = "",
+    engine: str = "",
 ) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
     """Minimal tmux pane inspector paired with authoritative structured turn_state.
 
@@ -4525,6 +4627,9 @@ def _inspect_pane_state(
         first_opt_idx = -1
         last_opt_end_idx = -1
         has_cursor_opt = False
+        cursor_index = 1
+        checked_indices: set[int] = set()
+        tui_has_checkbox = bool(re.search(r"space\s+(?:to\s+)?toggle", footer_text, re.I))
         expected_num = 1
         for idx in range(zone_start, footer_idx):
             raw_ln = tail[idx]
@@ -4532,8 +4637,8 @@ def _inspect_pane_state(
             if m:
                 cursor_ch = m.group(1) or ""
                 num = int(m.group(2))
-                lbl = m.group(3).strip()
-                if lbl and num == expected_num and num <= 12:
+                raw_lbl = m.group(3).strip()
+                if raw_lbl and num == expected_num and num <= 12:
                     if last_opt_end_idx >= 0 and (idx - last_opt_end_idx) > 4:
                         continue
                     if first_opt_idx < 0:
@@ -4541,7 +4646,19 @@ def _inspect_pane_state(
                     last_opt_end_idx = idx
                     if cursor_ch:
                         has_cursor_opt = True
-                    options.append({"index": num, "label": lbl, "is_other": _is_other_option_label(lbl)})
+                        cursor_index = num
+                    is_other = _is_other_option_label(raw_lbl)
+                    clean_lbl, chk = _strip_checkbox_prefix(raw_lbl)
+                    if chk is not None:
+                        tui_has_checkbox = True
+                        if chk:
+                            checked_indices.add(num)
+                    options.append({
+                        "index": num,
+                        "label": clean_lbl or raw_lbl,
+                        "is_other": is_other,
+                        "checked": bool(chk),
+                    })
                     expected_num += 1
                     continue
             if options and (idx - last_opt_end_idx) <= 2:
@@ -4563,6 +4680,13 @@ def _inspect_pane_state(
                     )
                     options[-1]["label"] = prev_lbl + (" " if need_sp else "") + cont
                     last_opt_end_idx = idx
+
+        # Only allow the last option (or explicit Claude feedback option) to be `is_other`
+        # so mid-list choices can never be hijacked into the free-text input bar.
+        if len(options) >= 2:
+            for i_opt, opt_item in enumerate(options[:-1]):
+                if opt_item.get("is_other") and "tell claude what to" not in str(opt_item.get("label") or "").lower():
+                    opt_item["is_other"] = False
 
         # Require an interactive cursor indicator (›/❯/>/●/○/▸/*) on at least one numbered option
         # unless it's an explicit blocked approval prompt — prevents plain Markdown numbered lists
@@ -4615,10 +4739,62 @@ def _inspect_pane_state(
                         break
             title = " ".join(reversed(title_lines)).strip() or "需要你的确认或选择"
             kind = "approval" if is_blocked and re.search(r"allow|deny|approve|permission|confirm", footer_text, re.I) else "choice"
+            multi_select = tui_has_checkbox
+            source = "tui"
+
+            # Prefer AGY's authoritative structured `ask_question` tool_call from transcript.jsonl
+            # so option text, multi-select mode, and Write-in index are 100% exact (no truncation
+            # or regex guesswork), while keeping live cursor_index & checked_indices from the TUI.
+            if conv_id and (engine or "agy").lower() == "agy" and kind == "choice":
+                structured_qs = _read_agy_pending_ask_question(conv_id)
+                if structured_qs:
+                    q_idx: Optional[int] = None
+                    m_qnum = re.search(r"\bQuestion\s+(\d+)\s*/\s*(\d+)\b", title, re.I)
+                    if m_qnum:
+                        q_cur = int(m_qnum.group(1))
+                        q_tot = int(m_qnum.group(2))
+                        if q_tot == len(structured_qs) and 1 <= q_cur <= q_tot:
+                            q_idx = q_cur - 1
+                    if q_idx is None and len(structured_qs) == 1:
+                        q_idx = 0
+                    if q_idx is None:
+                        for cand_i, cand_q in enumerate(structured_qs):
+                            if cand_q["question"] and cand_q["question"][:18] in title:
+                                q_idx = cand_i
+                                break
+                    if q_idx is not None:
+                        sq = structured_qs[q_idx]
+                        s_opts: List[Dict[str, Any]] = []
+                        for o_i, o_lbl in enumerate(sq["options"], start=1):
+                            s_opts.append({
+                                "index": o_i,
+                                "label": o_lbl,
+                                "is_other": False,
+                                "checked": o_i in checked_indices,
+                            })
+                        # AGY CLI always appends Write-in... as the last option
+                        s_opts.append({
+                            "index": len(sq["options"]) + 1,
+                            "label": "Write-in...",
+                            "is_other": True,
+                            "checked": False,
+                        })
+                        options = s_opts
+                        multi_select = bool(sq.get("is_multi_select"))
+                        title = (
+                            f"Question {q_idx + 1}/{len(structured_qs)}: {sq['question']}"
+                            if len(structured_qs) > 1
+                            else sq["question"]
+                        )
+                        source = "structured"
+
             return {
                 "kind": kind,
                 "title": title[:240],
                 "options": options,
+                "multi_select": multi_select,
+                "cursor_index": cursor_index,
+                "source": source,
                 "raw_tail": "\n".join(tail[-10:]),
             }, activity
 
@@ -4735,8 +4911,17 @@ def _inspect_pane_state(
     return None, activity
 
 
-def _reply_interactive_prompt(win_id: str, option_index: Optional[int], custom_text: str, raw_key: str = "") -> Tuple[bool, Dict[str, Any]]:
-    """Submit a selection or custom text answer to an active TUI choice/approval prompt."""
+def _reply_interactive_prompt(
+    win_id: str,
+    option_index: Optional[int],
+    custom_text: str,
+    raw_key: str = "",
+    *,
+    selected_indices: Optional[List[int]] = None,
+    multi_select: bool = False,
+    cur_prompt: Optional[Dict[str, Any]] = None,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Submit a selection, multi-select set, or custom text answer to an active TUI choice/approval prompt."""
     if not win_id:
         return False, {"ok": False, "error": "no_active_terminal"}
 
@@ -4744,6 +4929,25 @@ def _reply_interactive_prompt(win_id: str, option_index: Optional[int], custom_t
         r = subprocess.run(["tmux", "send-keys", "-t", win_id, *args], stderr=subprocess.PIPE, text=True, timeout=2.0)
         if r.returncode != 0:
             raise RuntimeError((r.stderr or f"tmux send-keys exit {r.returncode}").strip())
+
+    def _capture_tail() -> str:
+        try:
+            return subprocess.check_output(
+                ["tmux", "capture-pane", "-p", "-t", win_id, "-S", "-20"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=1.2,
+            )
+        except (subprocess.SubprocessError, FileNotFoundError):
+            return ""
+
+    def _move_cursor(cur_idx: int, target_idx: int) -> int:
+        diff = target_idx - cur_idx
+        key = "Down" if diff > 0 else "Up"
+        for _ in range(min(20, abs(diff))):
+            _send_key(key)
+            time.sleep(0.05)
+        return target_idx
 
     try:
         if raw_key in ("y", "n", "Escape", "Enter"):
@@ -4761,11 +4965,63 @@ def _reply_interactive_prompt(win_id: str, option_index: Optional[int], custom_t
             _send_key("Enter")
             return True, {"ok": True}
 
+        is_ms = bool(multi_select or (cur_prompt and cur_prompt.get("multi_select")) or selected_indices is not None)
+        if is_ms:
+            cur_idx = int((cur_prompt or {}).get("cursor_index") or 1)
+            cur_opts = (cur_prompt or {}).get("options") or []
+            cur_checked = {
+                int(o["index"])
+                for o in cur_opts
+                if isinstance(o, dict) and o.get("checked") and not o.get("is_other")
+            }
+            other_opt = next((o for o in cur_opts if isinstance(o, dict) and o.get("is_other")), None)
+            target_checked = {int(i) for i in (selected_indices or []) if isinstance(i, int) and i >= 1}
+            if not target_checked and not custom_text:
+                return False, {"ok": False, "error": "empty_reply", "detail": "请至少勾选一个选项或填写自定义内容"}
+
+            # Toggle diff via Up/Down + Space (aligns with AGY CLI `↑/↓ Navigate · space Toggle · enter Submit All`)
+            for idx in sorted(target_checked ^ cur_checked):
+                cur_idx = _move_cursor(cur_idx, idx)
+                _send_key("Space")
+                time.sleep(0.08)
+
+            if custom_text:
+                w_idx = int(other_opt["index"]) if other_opt else (option_index or 0)
+                if w_idx >= 1:
+                    cur_idx = _move_cursor(cur_idx, w_idx)
+                    # Try Space first (never prematurely submits); if Write-in... stays unopened, press Enter
+                    _send_key("Space")
+                    time.sleep(0.15)
+                    snap = _capture_tail()
+                    if re.search(r"write[\s-]*in\.\.\.", snap, re.I):
+                        _send_key("Enter")
+                        time.sleep(0.15)
+                    _send_key("-l", custom_text)
+                    time.sleep(0.1)
+                    _send_key("Enter")
+                    time.sleep(0.18)
+                    # If confirming Write-in returned to the multi-select list, send final Enter to Submit All
+                    snap2 = _capture_tail()
+                    if re.search(r"space\s+(?:to\s+)?toggle|enter\s+(?:to\s+)?submit", snap2, re.I):
+                        _send_key("Enter")
+                else:
+                    _send_key("-l", custom_text)
+                    time.sleep(0.1)
+                    _send_key("Enter")
+            else:
+                _send_key("Enter")
+            return True, {"ok": True}
+
         if option_index is not None and option_index >= 1:
             # Type the option number directly (supported by agy/codex numbered menus)
             _send_key("-l", str(option_index))
-            time.sleep(0.12)
+            time.sleep(0.14)
             if custom_text:
+                # If typing the number only highlighted `Write-in...` without opening its input box, press Enter first
+                snap = _capture_tail()
+                if re.search(r"^\s*[>›❯]\s*" + str(option_index) + r"\.\s+write[\s-]*in\.\.\.", snap, re.I | re.M):
+                    _send_key("Enter")
+                    time.sleep(0.14)
                 _send_key("-l", custom_text)
                 time.sleep(0.1)
             _send_key("Enter")
@@ -7199,6 +7455,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 pending_prompt, activity = _inspect_pane_state(
                     conv.tmux_window_id,
                     turn_state=turn_state,
+                    conv_id=conv.conv_id,
+                    engine=conv.engine,
                 )
                 if _update_session_attention(conv.conv_id, pending_prompt, activity):
                     _invalidate_sessions_cache()
@@ -8207,18 +8465,28 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     self._send_json({"ok": False, "error": "no_active_terminal"}, status=400)
                     return
                 expected_sig = str(body.get("prompt_sig") or "").strip()
-                if expected_sig:
-                    cur_pp, _ = _inspect_pane_state(conv.tmux_window_id)
-                    if _prompt_signature(cur_pp) != expected_sig:
-                        self._send_json({"ok": False, "error": "prompt_stale", "detail": "该确认弹窗已变化或已关闭，请刷新后重试"}, status=409)
-                        return
+                cur_pp, _ = _inspect_pane_state(
+                    conv.tmux_window_id,
+                    conv_id=conv.conv_id,
+                    engine=conv.engine,
+                )
+                if expected_sig and _prompt_signature(cur_pp) != expected_sig:
+                    self._send_json({"ok": False, "error": "prompt_stale", "detail": "该确认弹窗已变化或已关闭，请刷新后重试"}, status=409)
+                    return
                 opt_idx = body.get("option_index")
                 opt_int = int(opt_idx) if opt_idx is not None and str(opt_idx).isdigit() else None
+                raw_sel = body.get("selected_indices")
+                sel_indices: Optional[List[int]] = None
+                if isinstance(raw_sel, list):
+                    sel_indices = [int(x) for x in raw_sel if str(x).isdigit() and int(x) >= 1]
                 ok, res = _reply_interactive_prompt(
                     conv.tmux_window_id,
                     opt_int,
                     str(body.get("custom_text") or "").strip(),
                     str(body.get("key") or "").strip(),
+                    selected_indices=sel_indices,
+                    multi_select=bool(body.get("multi_select")),
+                    cur_prompt=cur_pp,
                 )
                 self._send_json(res, status=200 if ok else 400)
                 return

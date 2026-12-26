@@ -13,14 +13,17 @@ import base64
 import collections
 import datetime
 import fcntl
+import getpass
 import gzip
 import hashlib
+import hmac
 import json
 import os
 import pathlib
 import pty
 import random
 import re
+import secrets
 import select
 import shlex
 import shutil
@@ -37,6 +40,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -63,6 +67,201 @@ _PUSH_COOLDOWN_LOCK = threading.Lock()
 _PUSH_LAST_SENT: Dict[str, float] = {}
 
 _RELAY = _relay.NodeRelay(_hub.HUB_DATA_DIR)
+
+# --- Optional LAN Password Authentication (~/.agy-hub/web-auth.json) ---
+_WEB_AUTH_COOKIE = "agy_hub_auth"
+_WEB_AUTH_CACHE_LOCK = threading.Lock()
+_WEB_AUTH_CACHE: Dict[str, Any] = {"path": "", "sig": None, "cfg": None}
+_WEB_AUTH_FAIL_LOCK = threading.Lock()
+_WEB_AUTH_FAILS: Dict[str, List[float]] = {}
+_WEB_AUTH_MAX_FAILS = 5
+_WEB_AUTH_WINDOW_S = 300.0
+_LOOPBACK_IPS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+
+_AUTH_LOGIN_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>AGY Hub · 访问验证</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f5f6f8; --card:#fff; --ink:#14171f; --ink2:#647084; --line:#e2e6ee; --acc:#2563eb; --err:#dc2626; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0d1017; --card:#151923; --ink:#edf1f7; --ink2:#8b95a7; --line:#262d3d; --acc:#3b82f6; --err:#f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100dvh; display:flex; align-items:center; justify-content:center; padding:20px; background:var(--bg); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .card { width:100%; max-width:340px; background:var(--card); border:1px solid var(--line); border-radius:16px; padding:26px 22px 22px; box-shadow:0 12px 32px rgba(0,0,0,.08); }
+  .hdr { display:flex; align-items:center; gap:10px; margin-bottom:6px; }
+  .ico { width:34px; height:34px; border-radius:10px; background:color-mix(in srgb, var(--acc) 14%, transparent); color:var(--acc); display:flex; align-items:center; justify-content:center; font-size:17px; }
+  h1 { margin:0; font-size:18px; font-weight:650; }
+  p { margin:0 0 18px; font-size:13px; color:var(--ink2); line-height:1.5; }
+  input { width:100%; height:44px; padding:0 12px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--ink); font-size:16px; outline:none; }
+  input:focus { border-color:var(--acc); }
+  button { width:100%; height:44px; margin-top:12px; border:none; border-radius:10px; background:var(--acc); color:#fff; font-size:15px; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.6; }
+  .err { margin-top:10px; font-size:12.5px; color:var(--err); min-height:18px; }
+</style>
+</head>
+<body>
+<form class="card" id="f" autocomplete="on">
+  <div class="hdr"><div class="ico">🔒</div><h1>AGY Hub</h1></div>
+  <p>请输入访问密码以继续使用（本机免密，局域网设备验证一次后 30 天内免输）。</p>
+  <input type="text" name="username" value="agy-hub" autocomplete="username" style="display:none">
+  <input id="pw" name="password" type="password" placeholder="输入访问密码" autocomplete="current-password" autofocus required>
+  <button id="btn" type="submit">进入 AGY Hub</button>
+  <div class="err" id="err"></div>
+</form>
+<script>
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const pw = document.getElementById('pw').value;
+  const btn = document.getElementById('btn');
+  const err = document.getElementById('err');
+  err.textContent = '';
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({password: pw})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.ok) {
+      location.reload();
+      return;
+    }
+    err.textContent = d.detail || '密码错误，请重试';
+  } catch {
+    err.textContent = '网络请求失败，请检查 Wi-Fi 连接';
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>"""
+
+
+def _web_auth_path() -> pathlib.Path:
+    return _hub.HUB_DATA_DIR / "web-auth.json"
+
+
+def _load_web_auth_cfg() -> Optional[Dict[str, Any]]:
+    p = _web_auth_path()
+    p_str = str(p)
+    try:
+        st = p.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        with _WEB_AUTH_CACHE_LOCK:
+            _WEB_AUTH_CACHE.update({"path": p_str, "sig": None, "cfg": None})
+        return None
+    with _WEB_AUTH_CACHE_LOCK:
+        if _WEB_AUTH_CACHE["path"] == p_str and _WEB_AUTH_CACHE["sig"] == sig:
+            return _WEB_AUTH_CACHE["cfg"]
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not data.get("enabled"):
+            data = None
+    except Exception:
+        data = None
+    with _WEB_AUTH_CACHE_LOCK:
+        _WEB_AUTH_CACHE.update({"path": p_str, "sig": sig, "cfg": data})
+    return data
+
+
+def set_web_auth_password(password: str, *, allow_localhost: bool = True, session_ttl_days: int = 30) -> pathlib.Path:
+    pw = str(password or "")
+    if len(pw) < 4:
+        raise ValueError("密码长度至少需要 4 位")
+    salt = secrets.token_hex(16)
+    pw_hash = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), bytes.fromhex(salt), 120_000).hex()
+    cfg = {
+        "enabled": True,
+        "password_salt": salt,
+        "password_hash": pw_hash,
+        "session_secret": secrets.token_hex(32),
+        "allow_localhost": bool(allow_localhost),
+        "session_ttl_days": max(1, int(session_ttl_days)),
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    p = _web_auth_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)
+    with _WEB_AUTH_CACHE_LOCK:
+        _WEB_AUTH_CACHE.update({"path": str(p), "sig": None, "cfg": None})
+    return p
+
+
+def _verify_web_password(password: str, cfg: Dict[str, Any]) -> bool:
+    salt_hex = str(cfg.get("password_salt") or "")
+    expected_hex = str(cfg.get("password_hash") or "")
+    if not salt_hex or not expected_hex or not password:
+        return False
+    try:
+        got = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), 120_000).hex()
+        return hmac.compare_digest(got, expected_hex)
+    except Exception:
+        return False
+
+
+def _sign_auth_cookie(cfg: Dict[str, Any]) -> Tuple[str, int]:
+    ttl_days = max(1, int(cfg.get("session_ttl_days") or 30))
+    max_age = ttl_days * 86400
+    exp = int(time.time()) + max_age
+    secret = str(cfg.get("session_secret") or "").encode("utf-8")
+    sig = hmac.new(secret, str(exp).encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}", max_age
+
+
+def _verify_auth_cookie(cookie_header: str, cfg: Dict[str, Any]) -> bool:
+    if not cookie_header:
+        return False
+    secret = str(cfg.get("session_secret") or "").encode("utf-8")
+    if not secret:
+        return False
+    try:
+        jar = SimpleCookie()
+        jar.load(cookie_header)
+        morsel = jar.get(_WEB_AUTH_COOKIE)
+        if not morsel:
+            return False
+        val = str(morsel.value or "")
+        exp_s, sig = val.split(".", 1)
+        if int(exp_s) < int(time.time()):
+            return False
+        expected = hmac.new(secret, exp_s.encode("ascii"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, expected)
+    except Exception:
+        return False
+
+
+def _check_auth_rate_limit(ip: str) -> Tuple[bool, int]:
+    now = time.time()
+    with _WEB_AUTH_FAIL_LOCK:
+        arr = [t for t in _WEB_AUTH_FAILS.get(ip, []) if (now - t) < _WEB_AUTH_WINDOW_S]
+        _WEB_AUTH_FAILS[ip] = arr
+        if len(arr) >= _WEB_AUTH_MAX_FAILS:
+            retry_s = max(1, int(_WEB_AUTH_WINDOW_S - (now - arr[0])))
+            return False, retry_s
+    return True, 0
+
+
+def _record_auth_failure(ip: str) -> None:
+    now = time.time()
+    with _WEB_AUTH_FAIL_LOCK:
+        arr = [t for t in _WEB_AUTH_FAILS.get(ip, []) if (now - t) < _WEB_AUTH_WINDOW_S]
+        arr.append(now)
+        _WEB_AUTH_FAILS[ip] = arr
+
+
+def _clear_auth_failure(ip: str) -> None:
+    with _WEB_AUTH_FAIL_LOCK:
+        _WEB_AUTH_FAILS.pop(ip, None)
 # Set by `agy-hub node connect`: this process is an edge node's private web server, not the Hub.
 _NODE_MODE: Dict[str, Any] = {"enabled": False, "node_id": ""}
 
@@ -6995,11 +7194,58 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         self._send_json(res if res is not None else {"ok": False, "error": "empty_reply"}, status=status)
         return True
 
+    def _client_ip(self) -> str:
+        try:
+            return str(self.client_address[0] or "")
+        except Exception:
+            return ""
+
+    def _is_local_direct_client(self) -> bool:
+        ip = self._client_ip()
+        if ip not in _LOOPBACK_IPS:
+            return False
+        # Do not exempt loopback if forwarded by a reverse proxy
+        if self.headers.get("X-Forwarded-For") or self.headers.get("X-Real-IP"):
+            return False
+        return True
+
+    def _require_web_auth(self, method: str, path: str) -> bool:
+        """Enforce optional LAN password auth. Returns True if request is authorized."""
+        cfg = _load_web_auth_cfg()
+        if not cfg:
+            return True
+        if cfg.get("allow_localhost", True) and self._is_local_direct_client():
+            return True
+        # Auth endpoints & node relay channel (has its own X-Hub-Node-Token)
+        if path in ("/api/auth/login", "/api/auth/logout") or path.startswith("/api/node/"):
+            return True
+        if _verify_auth_cookie(self.headers.get("Cookie", ""), cfg):
+            return True
+        # Optional header-based auth for programmatic clients
+        hdr_pw = (self.headers.get("X-Agy-Hub-Password") or "").strip()
+        if hdr_pw and _verify_web_password(hdr_pw, cfg):
+            return True
+        # Unauthorized: render login HTML for browser page loads, 401 JSON for API/WS
+        if method == "GET" and not path.startswith("/api/") and not path.endswith("/ws/term") and path != "/ws/term":
+            data = _AUTH_LOGIN_HTML.encode("utf-8")
+            self.send_response(HTTPStatus.UNAUTHORIZED)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return False
+        self._send_json({"ok": False, "error": "auth_required", "detail": "需要密码登录"}, status=401)
+        return False
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
         server: AgyHubWebServer = self.server  # type: ignore[assignment]
+
+        if not self._require_web_auth("GET", path):
+            return
 
         # WebSocket upgrade for live PTY terminal
         if path.endswith("/ws/term") or path == "/ws/term":
@@ -7500,6 +7746,57 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         server: AgyHubWebServer = self.server  # type: ignore[assignment]
+
+        if path == "/api/auth/login":
+            cfg = _load_web_auth_cfg()
+            if not cfg:
+                self._send_json({"ok": True, "auth_enabled": False})
+                return
+            ip = self._client_ip()
+            allowed, retry_s = _check_auth_rate_limit(ip)
+            if not allowed:
+                self._send_json(
+                    {"ok": False, "error": "rate_limited", "detail": f"尝试次数过多，请 {retry_s} 秒后再试"},
+                    status=429,
+                )
+                return
+            body = self._read_json_body()
+            pw = str(body.get("password") or "")
+            if not _verify_web_password(pw, cfg):
+                _record_auth_failure(ip)
+                self._send_json({"ok": False, "error": "invalid_password", "detail": "密码错误，请重试"}, status=401)
+                return
+            _clear_auth_failure(ip)
+            tok, max_age = _sign_auth_cookie(cfg)
+            payload = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header(
+                "Set-Cookie",
+                f"{_WEB_AUTH_COOKIE}={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}",
+            )
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
+        if path == "/api/auth/logout":
+            payload = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header(
+                "Set-Cookie",
+                f"{_WEB_AUTH_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+            )
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
+        if not self._require_web_auth("POST", path):
+            return
 
         # Hub-global project management & assignment (works uniformly for local & remote-node sessions)
         if path == "/api/projects":
@@ -8607,7 +8904,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     p.add_argument("--port", type=int, default=int(os.environ.get("WSH_PORT") or os.environ.get("AGY_HUB_WEB_PORT") or "8765"), help="Listen port (default: $WSH_PORT or 8765)")
     p.add_argument("--session", default=_hub.TMUX_SESSION_DEFAULT, help=f"tmux base session (default: {_hub.TMUX_SESSION_DEFAULT})")
     p.add_argument("--cwd", default=None, help="Default workspace directory")
+    p.add_argument("--set-password", nargs="?", const="", default=None, help="Set LAN access password in ~/.agy-hub/web-auth.json and exit (omit value to prompt)")
     args = p.parse_args(argv)
+    if args.set_password is not None:
+        pw = args.set_password if args.set_password else getpass.getpass("设置局域网访问密码 (至少4位): ")
+        path = set_web_auth_password(pw)
+        print(f"已启用局域网密码保护（本机 127.0.0.1 免密），配置已写入: {path}")
+        return
     run_web_server(host=args.host, port=args.port, tmux_session=args.session, cwd=args.cwd)
 
 

@@ -5990,11 +5990,13 @@ def _read_quota_summary() -> Dict[str, Any]:
         "ttadk": _read_ttadk_quota_summary(),
         "claude": _read_claude_quota_summary(),
     }
+    has_expired = False
     for k, v in buckets.items():
         if not isinstance(v, dict):
             continue
         rts = v.get("reset_ts")
         if isinstance(rts, (int, float)) and rts <= now:
+            has_expired = True
             continue
         rsecs = max(0.0, float(rts) - now) if isinstance(rts, (int, float)) else None
         out["buckets"][k] = {
@@ -6003,6 +6005,7 @@ def _read_quota_summary() -> Dict[str, Any]:
             "reset_label": _statusline.format_duration(rsecs) if rsecs is not None else "",
             "source": v.get("source", ""),
         }
+    _statusline._maybe_spawn_bg_refresh(cache, has_expired, now)
     return out
 
 
@@ -7446,7 +7449,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             if engine in ("", "agy"):
                 try:
                     subprocess.Popen(
-                        [sys.executable, str(_THIS_DIR / "statusline.py"), "--refresh-quota"],
+                        [sys.executable, str(_THIS_DIR / "statusline.py"), "--refresh-quota", "--force"],
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,

@@ -40,7 +40,7 @@ _USAGE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _USAGE_TS_RE = re.compile(
-    r"(?P<date>\d{4}-\d{2}-\d{2})\s+(?P<hm>\d{2}:\d{2})(?::(?P<sec>\d{2}))?"
+    r"(?P<date>\d{4}-\d{2}-\d{2})[T\s]+(?P<hm>\d{2}:\d{2})(?::(?P<sec>\d{2}))?"
     r"(?:\s*(?P<tz>Z|[+-]\d{2}(?::?\d{2})?))?"
 )
 
@@ -385,21 +385,8 @@ def _merge_bucket_entry(
     if authoritative:
         if inc_expired:
             return (None if cached_expired else cached), False
-        if (
-            cached is not None
-            and not cached_expired
-            and fetch_started_at is not None
-            and float(cached.get("updated_at") or 0.0) >= fetch_started_at
-        ):
-            c_rts = cached.get("reset_ts")
-            i_rts = incoming.get("reset_ts")
-            if (
-                isinstance(c_rts, (int, float))
-                and isinstance(i_rts, (int, float))
-                and abs(c_rts - i_rts) <= _CYCLE_TOLERANCE_SECS
-                and float(cached.get("used_pct", 0.0)) > float(incoming.get("used_pct", 0.0)) + 0.01
-            ):
-                return cached, False
+        # Authoritative `agy usage --json` always reflects live server truth,
+        # including mid-cycle free resets where used_pct drops within the same reset_ts.
         changed = (
             cached is None
             or abs(float(cached.get("used_pct", -1.0)) - float(incoming.get("used_pct", -2.0))) > 0.01
@@ -432,12 +419,18 @@ def _merge_bucket_entry(
             return incoming, True
         if c_rts > i_rts + _CYCLE_TOLERANCE_SECS:
             return cached, False
-        # Same cycle: usage increases monotonically
+        # Protect authoritative `agy_usage` snapshots from stale conversation payloads
+        # within the same cycle (e.g. old sessions reporting pre-reset high usage).
+        if cached.get("source") == "agy_usage":
+            return cached, False
+        # Same cycle (both non-authoritative): usage increases monotonically
         if i_used > c_used + 0.01:
             return incoming, True
         return cached, False
 
     # Both unstarted (reset_ts is None)
+    if cached.get("source") == "agy_usage":
+        return cached, False
     if i_used > c_used + 0.01:
         return incoming, True
     return cached, False
@@ -594,6 +587,74 @@ def _update_quota_cache(
             pass
 
 
+def parse_agy_usage_json(output: str, now: float) -> Dict[str, Dict[str, Any]]:
+    """Parse `agy usage --json` structured output into canonical quota bucket entries."""
+    buckets: Dict[str, Dict[str, Any]] = {}
+    text = (output or "").strip()
+    if not text:
+        return buckets
+    data: Any = None
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        idx = text.find("{")
+        if idx >= 0:
+            try:
+                data = json.loads(text[idx:])
+            except (json.JSONDecodeError, ValueError):
+                return buckets
+        else:
+            return buckets
+
+    if not isinstance(data, dict):
+        return buckets
+
+    cmd = data.get("command")
+    cmd_data = cmd.get("data") if isinstance(cmd, dict) else None
+    groups = (cmd_data.get("groups") if isinstance(cmd_data, dict) else None) or data.get("groups")
+    if not isinstance(groups, list):
+        return buckets
+
+    for grp in groups:
+        if not isinstance(grp, dict):
+            continue
+        grp_name = str(grp.get("name") or "").strip()
+        raw_buckets = grp.get("buckets")
+        if not isinstance(raw_buckets, list):
+            continue
+        for b in raw_buckets:
+            if not isinstance(b, dict) or b.get("disabled"):
+                continue
+            used = bucket_used_pct(b)
+            if used is None:
+                continue
+            rt_raw = b.get("reset_time") or b.get("resets_at")
+            rt_str: Optional[str] = None
+            reset_ts: Optional[float] = None
+            if isinstance(rt_raw, str) and rt_raw.strip() and not rt_raw.strip().startswith("1970-01-01"):
+                parsed_ts = parse_iso_timestamp(rt_raw.strip())
+                if parsed_ts is not None:
+                    reset_ts = parsed_ts
+                    rt_str = rt_raw.strip()
+            rsecs = (reset_ts - now) if (reset_ts is not None and reset_ts > now) else None
+
+            raw_id = str(b.get("id") or "").strip().lower()
+            if raw_id in ("gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"):
+                key = raw_id
+            else:
+                hint = f"{grp_name} {b.get('window') or ''} {b.get('name') or ''} {raw_id}"
+                key = _canonical_bucket_key(hint, rsecs)
+
+            buckets[key] = {
+                "used_pct": round(max(0.0, min(100.0, float(used))), 4),
+                "reset_time": rt_str,
+                "reset_ts": reset_ts,
+                "updated_at": now,
+                "source": "agy_usage",
+            }
+    return buckets
+
+
 def parse_agy_usage_output(output: str, now: float) -> Dict[str, Dict[str, Any]]:
     """Parse `agy usage` CLI output into canonical quota bucket entries."""
     buckets: Dict[str, Dict[str, Any]] = {}
@@ -669,8 +730,8 @@ def _maybe_spawn_bg_refresh(cache_data: Dict[str, Any], has_expired_payload: boo
         pass
 
 
-def run_bg_refresh() -> None:
-    """Single-instance background refresher that runs `agy usage` and updates shared cache."""
+def run_bg_refresh(force: bool = False) -> None:
+    """Single-instance background refresher that runs `agy usage --json` and updates shared cache."""
     cache_path = _quota_cache_path()
     refresh_lock = cache_path.with_name("agy-quota-refresh.lock")
     refresh_lock.parent.mkdir(parents=True, exist_ok=True)
@@ -691,29 +752,46 @@ def run_bg_refresh() -> None:
             pass
 
         # Double-check after acquiring lock (thundering-herd guard)
-        cur = _read_quota_cache_unlocked(cache_path)
-        last_refresh = float(cur.get("last_usage_refresh_at") or 0.0)
-        if now - last_refresh < _BG_REFRESH_EXPIRED_INTERVAL_SECS:
-            return
+        if not force:
+            cur = _read_quota_cache_unlocked(cache_path)
+            last_refresh = float(cur.get("last_usage_refresh_at") or 0.0)
+            if now - last_refresh < _BG_REFRESH_EXPIRED_INTERVAL_SECS:
+                return
 
         agy_bin = shutil.which("agy") or str(pathlib.Path.home() / ".local" / "bin" / "agy")
         if not os.path.isfile(agy_bin):
             return
 
         fetch_started_at = time.time()
+        parsed: Dict[str, Dict[str, Any]] = {}
         try:
             res = subprocess.run(
-                [agy_bin, "usage"],
+                [agy_bin, "usage", "--json"],
                 capture_output=True,
                 text=True,
                 timeout=12,
                 check=False,
             )
+            done_at = time.time()
+            parsed = parse_agy_usage_json(res.stdout or "", done_at)
         except (OSError, subprocess.SubprocessError):
-            return
+            done_at = time.time()
 
-        done_at = time.time()
-        parsed = parse_agy_usage_output((res.stdout or "") + "\n" + (res.stderr or ""), done_at)
+        # Fallback to plain-text `agy usage` for older CLI versions without `--json`
+        if not parsed:
+            try:
+                res_txt = subprocess.run(
+                    [agy_bin, "usage"],
+                    capture_output=True,
+                    text=True,
+                    timeout=12,
+                    check=False,
+                )
+                done_at = time.time()
+                parsed = parse_agy_usage_output((res_txt.stdout or "") + "\n" + (res_txt.stderr or ""), done_at)
+            except (OSError, subprocess.SubprocessError):
+                return
+
         if parsed:
             _update_quota_cache(
                 parsed,
@@ -916,7 +994,7 @@ def render_model(payload: Dict[str, Any]) -> Optional[str]:
 
 def main() -> None:
     if "--refresh-quota" in sys.argv:
-        run_bg_refresh()
+        run_bg_refresh(force=("--force" in sys.argv))
         return
 
     raw = sys.stdin.read().strip()

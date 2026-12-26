@@ -6913,15 +6913,26 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.BAD_REQUEST, "invalid media path")
             return
         home_dir = pathlib.Path.home().resolve()
-        allowed_roots = (
+        server: AgyHubWebServer = self.server  # type: ignore[assignment]
+        allowed_roots = [
             (home_dir / "workspace").resolve(),
+            (home_dir / "Downloads").resolve(),
+            (home_dir / "Desktop").resolve(),
+            (home_dir / "Movies").resolve(),
+            (home_dir / "Pictures").resolve(),
+            (home_dir / "Documents").resolve(),
             pathlib.Path("/tmp").resolve(),
             (home_dir / ".gemini").resolve(),
             (home_dir / ".claude").resolve(),
             (home_dir / ".codex").resolve(),
             (home_dir / ".agents").resolve(),
             _hub.HUB_DATA_DIR.resolve(),
-        )
+        ]
+        if getattr(server, "default_cwd", ""):
+            try:
+                allowed_roots.append(pathlib.Path(server.default_cwd).resolve())
+            except Exception:
+                pass
         if not any(fpath == r or r in fpath.parents for r in allowed_roots):
             self.send_error(HTTPStatus.FORBIDDEN, "path outside allowed roots")
             return
@@ -6953,6 +6964,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
+        if not self._require_web_auth("HEAD", path):
+            return
         if path == "/api/local-media":
             self._serve_local_media(qs, head_only=True)
             return
@@ -7404,15 +7417,25 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 self.send_error(HTTPStatus.BAD_REQUEST, "invalid image path")
                 return
             home_dir = pathlib.Path.home().resolve()
-            allowed_roots = (
+            allowed_roots = [
                 (home_dir / "workspace").resolve(),
+                (home_dir / "Downloads").resolve(),
+                (home_dir / "Desktop").resolve(),
+                (home_dir / "Movies").resolve(),
+                (home_dir / "Pictures").resolve(),
+                (home_dir / "Documents").resolve(),
                 pathlib.Path("/tmp").resolve(),
                 (home_dir / ".gemini").resolve(),
                 (home_dir / ".claude").resolve(),
                 (home_dir / ".codex").resolve(),
                 (home_dir / ".agents").resolve(),
                 _hub.HUB_DATA_DIR.resolve(),
-            )
+            ]
+            if getattr(server, "default_cwd", ""):
+                try:
+                    allowed_roots.append(pathlib.Path(server.default_cwd).resolve())
+                except Exception:
+                    pass
             if not any(fpath == r or r in fpath.parents for r in allowed_roots):
                 self.send_error(HTTPStatus.FORBIDDEN, "path outside allowed roots")
                 return

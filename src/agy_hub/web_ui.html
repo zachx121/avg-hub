@@ -4420,12 +4420,30 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       });
 
       const imgs = [];
-      // 2d. Extract Markdown images ![alt](url) only (plain [label](file://...) stays as link/code, avoiding duplicate previews)
+      const _videoCardHtml = (cap, url, srcUrl) => {
+        const name = cap || cleanUploadDisplayName(url);
+        return `<div class="user-video-card md-video-card" data-media-ref="${esc(url)}">${mediaCommentBtnHtml('attachment', name, url)}<video controls playsinline preload="metadata" src="${esc(srcUrl)}" data-raw-src="${esc(srcUrl)}"></video><div class="user-video-cap"><span class="user-video-name" title="${esc(url)}">${esc(name)}</span><span style="display:inline-flex;gap:8px;flex-shrink:0"><a class="user-video-open" href="${esc(srcUrl)}" download="${esc(name)}">下载</a><a class="user-video-open" href="${esc(srcUrl)}" target="_blank" rel="noopener">新窗口</a></span></div></div>`;
+      };
+      // 2d. Extract Markdown images ![alt](url) and video embeds ![alt](*.mp4)
       raw = raw.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) => {
         const srcUrl = resolveImgUrl(url);
-        if (!srcUrl) return m;
-        const cap = (alt || url.split('/').pop() || '').trim();
-        imgs.push(`<figure class="md-img-card" data-media-ref="${esc(url)}"><img src="${esc(srcUrl)}" alt="${esc(cap)}" data-lightbox="1" data-cap="${esc(cap)}" loading="lazy">${mediaCommentBtnHtml('image', cap, url)}${cap ? `<figcaption class="md-img-cap">${esc(cap)}</figcaption>` : ''}</figure>`);
+        if (srcUrl) {
+          const cap = (alt || url.split('/').pop() || '').trim();
+          imgs.push(`<figure class="md-img-card" data-media-ref="${esc(url)}"><img src="${esc(srcUrl)}" alt="${esc(cap)}" data-lightbox="1" data-cap="${esc(cap)}" loading="lazy">${mediaCommentBtnHtml('image', cap, url)}${cap ? `<figcaption class="md-img-cap">${esc(cap)}</figcaption>` : ''}</figure>`);
+          return `\x00IM${imgs.length - 1}\x00`;
+        }
+        const vidUrl = resolveVideoUrl(url);
+        if (vidUrl) {
+          imgs.push(_videoCardHtml((alt || '').trim(), url, vidUrl));
+          return `\x00IM${imgs.length - 1}\x00`;
+        }
+        return m;
+      });
+      // 2e. Render local video links [label](file:///...mp4) as playable inline video cards
+      raw = raw.replace(/\[([^\]]+)\]\((file:\/\/[^\s)]+)\)/g, (m, label, url) => {
+        const vidUrl = resolveVideoUrl(url);
+        if (!vidUrl) return m;
+        imgs.push(_videoCardHtml(label.trim(), url, vidUrl));
         return `\x00IM${imgs.length - 1}\x00`;
       });
 

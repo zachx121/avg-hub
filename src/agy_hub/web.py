@@ -6833,6 +6833,7 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         content_type: str,
         cache_control: str = "private, max-age=300",
         head_only: bool = False,
+        download: bool = False,
     ) -> None:
         """Stream a local file with HTTP Range (206 Partial Content) support for video seeking."""
         try:
@@ -6881,6 +6882,11 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", cache_control)
+        disp = "attachment" if download else "inline"
+        fname = fpath.name or "media.mp4"
+        ascii_name = re.sub(r'[^A-Za-z0-9._-]+', '_', fname).strip('_') or "media.mp4"
+        utf8_name = urllib.parse.quote(fname, safe="")
+        self.send_header("Content-Disposition", f'{disp}; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}')
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
         self.end_headers()
@@ -6958,7 +6964,14 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         except OSError:
             self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "failed to stat media")
             return
-        self._send_file_range(fpath, ctype, cache_control="private, max-age=300", head_only=head_only)
+        want_dl = str((qs.get("download") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+        self._send_file_range(
+            fpath,
+            ctype,
+            cache_control="private, max-age=300",
+            head_only=head_only,
+            download=want_dl,
+        )
 
     def do_HEAD(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)

@@ -4329,7 +4329,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             <video controls playsinline preload="metadata" src="${esc(v.src)}" data-raw-src="${esc(v.src)}"></video>
             <div class="user-video-cap">
               <span class="user-video-name" title="${esc(v.rawPath)}">${esc(v.name)}</span>
-              <a class="user-video-open" href="${esc(v.src)}" target="_blank" rel="noopener">新窗口</a>
+              <span style="display:inline-flex;gap:8px;flex-shrink:0">
+                <button type="button" class="user-video-open video-dl-btn" data-src="${esc(v.src)}" data-name="${esc(v.name)}">下载</button>
+                <a class="user-video-open" href="${esc(v.src)}" target="_blank" rel="noopener">新窗口</a>
+              </span>
             </div>
           </div>`).join('')}</div>`
       : '';
@@ -4422,7 +4425,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const imgs = [];
       const _videoCardHtml = (cap, url, srcUrl) => {
         const name = cap || cleanUploadDisplayName(url);
-        return `<div class="user-video-card md-video-card" data-media-ref="${esc(url)}">${mediaCommentBtnHtml('attachment', name, url)}<video controls playsinline preload="metadata" src="${esc(srcUrl)}" data-raw-src="${esc(srcUrl)}"></video><div class="user-video-cap"><span class="user-video-name" title="${esc(url)}">${esc(name)}</span><span style="display:inline-flex;gap:8px;flex-shrink:0"><a class="user-video-open" href="${esc(srcUrl)}" download="${esc(name)}">下载</a><a class="user-video-open" href="${esc(srcUrl)}" target="_blank" rel="noopener">新窗口</a></span></div></div>`;
+        return `<div class="user-video-card md-video-card" data-media-ref="${esc(url)}">${mediaCommentBtnHtml('attachment', name, url)}<video controls playsinline preload="metadata" src="${esc(srcUrl)}" data-raw-src="${esc(srcUrl)}"></video><div class="user-video-cap"><span class="user-video-name" title="${esc(url)}">${esc(name)}</span><span style="display:inline-flex;gap:8px;flex-shrink:0"><button type="button" class="user-video-open video-dl-btn" data-src="${esc(srcUrl)}" data-name="${esc(name)}">下载</button><a class="user-video-open" href="${esc(srcUrl)}" target="_blank" rel="noopener">新窗口</a></span></div></div>`;
       };
       // 2d. Extract Markdown images ![alt](url) and video embeds ![alt](*.mp4)
       raw = raw.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) => {
@@ -8010,6 +8013,62 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     if (!TOUCH.matches && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       submitCommentPop();
+    }
+  });
+  $('#chatInner').addEventListener('click', async e => {
+    const dlBtn = e.target.closest('.video-dl-btn');
+    if (!dlBtn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const src = dlBtn.dataset.src || '';
+    if (!src || dlBtn.disabled) return;
+    let fname = (dlBtn.dataset.name || '').trim() || 'video.mp4';
+    if (!/\.(mp4|m4v|webm|mov|ogv|mkv)$/i.test(fname)) {
+      try {
+        const u = new URL(src, location.href);
+        const qPath = u.searchParams.get('path') || u.pathname;
+        const base = decodeURIComponent(qPath.split('/').pop() || '');
+        if (/\.(mp4|m4v|webm|mov|ogv|mkv)$/i.test(base)) fname = base;
+        else fname = fname.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 60) + '.mp4';
+      } catch {
+        fname += '.mp4';
+      }
+    }
+    const origText = dlBtn.textContent;
+    dlBtn.disabled = true;
+    dlBtn.textContent = '下载中…';
+    try {
+      const resp = await fetch(src, { credentials: 'include' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const mime = blob.type && blob.type !== 'application/octet-stream' ? blob.type : 'video/mp4';
+      // On mobile HTTPS (iOS Safari / PWA), Web Share API opens native sheet with "Save Video" directly
+      if (TOUCH.matches && typeof navigator.share === 'function' && typeof File === 'function') {
+        try {
+          const f = new File([blob], fname, { type: mime });
+          if (!navigator.canShare || navigator.canShare({ files: [f] })) {
+            await navigator.share({ files: [f], title: fname });
+            return;
+          }
+        } catch (shareErr) {
+          if (shareErr && shareErr.name === 'AbortError') return;
+        }
+      }
+      // Fallback (HTTP LAN / Desktop): Blob download never navigates away from PWA standalone window
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+      toast(`已开始下载 ${fname}`);
+    } catch (err) {
+      toast('下载失败: ' + (err?.message || '网络错误'), true);
+    } finally {
+      dlBtn.disabled = false;
+      dlBtn.textContent = origText || '下载';
     }
   });
   $('#chatInner').addEventListener('mouseup', () => scheduleSelCommentCheck(20));

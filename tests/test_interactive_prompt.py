@@ -175,6 +175,41 @@ class InteractivePromptTests(unittest.TestCase):
             ],
         )
 
+    def test_warning_emoji_in_assistant_reply_not_treated_as_cli_error(self):
+        """Assistant Markdown starting with ⚠️ (or stripped ⚠) during waiting_bg must not show red error box."""
+        for prefix in ("⚠️", "⚠"):
+            fake_pane = "\n".join([
+                f"{prefix} #6 LynX 叠加 fal/h3-realism-people LoRA (0.65) 拼图验收抓到关键避坑点：",
+                "• 虽然第 2-10 帧肤质很自然，但第 1 帧出现残影",
+                "• 已立刻排上 #8 纯净版兜底",
+                ">",
+            ])
+            with mock.patch.object(web, "_get_pane_current_command", return_value="agy"), \
+                 mock.patch.object(web.subprocess, "check_output", return_value=fake_pane):
+                pp, act = web._inspect_pane_state(
+                    "@1",
+                    turn_state={"phase": "waiting_bg", "last_event_ts": 0.0},
+                )
+            self.assertIsNone(pp)
+            self.assertNotIn("error", act, f"Unexpected error banner for prefix {prefix!r}: {act}")
+
+    def test_real_cli_error_with_warning_symbol_still_detected(self):
+        fake_pane = "\n".join([
+            "⚠ NOT_FOUND (code 404): model not found",
+            "Error ID: err-12345",
+            ">",
+        ])
+        with mock.patch.object(web, "_get_pane_current_command", return_value="agy"), \
+             mock.patch.object(web.subprocess, "check_output", return_value=fake_pane):
+            pp, act = web._inspect_pane_state(
+                "@1",
+                turn_state={"phase": "idle", "last_event_ts": 0.0},
+            )
+        self.assertIsNone(pp)
+        self.assertIn("error", act)
+        self.assertIn("NOT_FOUND", act["error"]["message"])
+        self.assertEqual(act["error"]["detail"], "Error ID: err-12345")
+
 
 if __name__ == "__main__":
     unittest.main()

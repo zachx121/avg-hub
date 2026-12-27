@@ -5045,7 +5045,7 @@ def _inspect_pane_state(
             re.I,
         )
         _strict_cli_err_re = re.compile(
-            r"^(?:■\s*(?:unexpected\s+status\s+[45]\d\d|Missing\s+environment\s+variable|stream\s+disconnected|error\b|failed\b|exceeded\b|rate\s+limit|unauthorized|forbidden)|⚠\s*(?:[A-Z][A-Z0-9_]{2,}\s*\(code\s+\d+\)|API\s+Error|Request\s+failed|Rate\s+limit|HTTP\s+[45]\d\d))",
+            r"^(?:■\s*(?:unexpected\s+status\s+[45]\d\d|Missing\s+environment\s+variable|stream\s+disconnected|error\b|failed\b|exceeded\b|rate\s+limit|unauthorized|forbidden)|⚠\s*(?:[A-Z][A-Z0-9_]{2,}\s*\(code\s+\d+\)|API\s+Error|Error\s*:|Request\s+failed|Rate\s+limit|HTTP\s+[45]\d\d|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|DEADLINE_EXCEEDED|INTERNAL|PERMISSION_DENIED|UNAUTHENTICATED|INVALID_ARGUMENT|Quota|Timeout|overloaded))",
             re.I,
         )
         has_error_id = any(re.match(r"^Error\s+ID\s*:", bl, re.I) for bl in err_block)
@@ -5056,12 +5056,16 @@ def _inspect_pane_state(
                 err_detail = bl.strip()
             elif _non_err_notice_re.match(bl):
                 continue
+            elif bl.startswith("⚠\ufe0f"):
+                # Emoji warning `⚠️` is used by assistant Markdown replies, never by CLI error banners.
+                continue
             elif (
                 _strict_cli_err_re.match(bl)
+                or (has_error_id and bl.startswith(("⚠", "■")))
                 or (
-                    (ts_phase != "idle" or has_error_id)
+                    ts_phase not in ("idle", "waiting_bg")
                     and (
-                        bl.startswith(("⚠", "■"))
+                        bl.startswith("■")
                         or re.match(
                             r"^(?:API\s+Error|Error\s*:|Request\s+failed|Rate\s+limit|RESOURCE_EXHAUSTED|NOT_FOUND|UNAVAILABLE|DEADLINE_EXCEEDED|HTTP\s+[45]\d\d|unexpected\s+status\s+[45]\d\d)\b",
                             bl,

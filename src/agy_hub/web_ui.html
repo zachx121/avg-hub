@@ -3827,7 +3827,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       window.scrollTo(0, 0);
     }
     if (document.activeElement === $('#msgInput')) {
-      scrollChatToBottom();
+      const sc = $('#chatScroll');
+      if (sc && isNearBottom(sc)) scrollChatToBottom();
     } else if (document.activeElement && document.activeElement.closest && document.activeElement.closest('.modal-bg.open .modal')) {
       requestAnimationFrame(() => scrollModalFieldIntoView(document.activeElement));
     }
@@ -6526,8 +6527,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const raw = String(m.from_agent ? (m.from_agent.body || '') : (m.text || '')).replace(/\s+/g, ' ').trim();
         return `${m.role || 'x'}:${raw.length}:${raw.slice(0, 24)}`;
       };
-      // Preserve live <video> DOM nodes across innerHTML re-renders so streaming updates don't interrupt playback
+      // Preserve live <video> DOM nodes, expanded <details class="trace">, and reading anchor across innerHTML re-renders
       const preservedVideos = new Map();
+      const openTraceFps = new Set();
       const chatInnerEl = $('#chatInner');
       chatInnerEl.querySelectorAll('video[data-raw-src]').forEach(v => {
         const key = v.getAttribute('data-raw-src') || '';
@@ -6535,6 +6537,25 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         if (!preservedVideos.has(key)) preservedVideos.set(key, []);
         preservedVideos.get(key).push(v);
       });
+      chatInnerEl.querySelectorAll('.msg[data-msg-fp] details.trace[open]').forEach(d => {
+        const fp = d.closest('.msg[data-msg-fp]')?.getAttribute('data-msg-fp');
+        if (fp) openTraceFps.add(fp);
+      });
+      let readAnchor = null;
+      if (!stick && !preserveAnchor) {
+        const scRect = sc.getBoundingClientRect();
+        const msgNodes = chatInnerEl.querySelectorAll('.msg[data-msg-fp]');
+        for (const el of msgNodes) {
+          const r = el.getBoundingClientRect();
+          if (r.bottom > scRect.top + 4) {
+            readAnchor = {
+              fp: el.getAttribute('data-msg-fp'),
+              offsetTop: r.top - scRect.top,
+            };
+            break;
+          }
+        }
+      }
       chatInnerEl.innerHTML = olderBarHtml + msgs.map(m => {
         const tStr = fmtMsgTime(m.ts);
         if (m.role === 'system') {
@@ -6542,7 +6563,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           const errCls = m.kind === 'error' ? ' is-err' : '';
           return `<div class="msg-sys-divider${errCls}"><span>${esc(lbl)}</span></div>`;
         }
-        const fpAttr = ` data-msg-fp="${esc(msgFpOf(m))}"`;
+        const fp = msgFpOf(m);
+        const fpAttr = ` data-msg-fp="${esc(fp)}"`;
         if (m.role === 'user') {
           if (m.from_agent) {
             const fa = m.from_agent;
@@ -6556,8 +6578,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const traceParts = [];
         if (m.thinking) traceParts.push('思考过程');
         if (m.tools && m.tools.length) traceParts.push(`${m.tools.length} 次工具调用`);
+        const traceOpenAttr = openTraceFps.has(fp) ? ' open' : '';
         const traceHtml = traceParts.length ? `
-          <details class="trace">
+          <details class="trace"${traceOpenAttr}>
             <summary><span class="trace-chev">▸</span><span>${traceParts.join(' · ')}</span></summary>
             <div class="trace-body">
               ${m.thinking ? `<div class="trace-thinking">${esc(m.thinking)}</div>` : ''}
@@ -6600,7 +6623,20 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           }, 90);
         }
       } else {
-        $('#jumpBtn').classList.add('show');
+        let restored = false;
+        if (readAnchor && readAnchor.fp) {
+          const anchorEl = chatInnerEl.querySelector(`.msg[data-msg-fp="${CSS.escape(readAnchor.fp)}"]`);
+          if (anchorEl) {
+            const scRect = sc.getBoundingClientRect();
+            const curOffset = anchorEl.getBoundingClientRect().top - scRect.top;
+            sc.scrollTop = Math.max(0, sc.scrollTop + (curOffset - readAnchor.offsetTop));
+            restored = true;
+          }
+        }
+        if (!restored) {
+          sc.scrollTop = Math.min(prevScrollTop, Math.max(0, sc.scrollHeight - sc.clientHeight));
+        }
+        $('#jumpBtn').classList.toggle('show', !isNearBottom(sc));
       }
 
       revealSwitchedChat();
@@ -6648,6 +6684,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   }, true);
 
+  let _lastChatScrollTop = 0;
   $('#chatScroll').addEventListener('wheel', e => {
     if (e.deltaY < 0) stickPinState.until = 0;
   }, { passive: true });
@@ -6659,6 +6696,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   $('#chatScroll').addEventListener('scroll', () => {
     hideSelCommentBtn();
     const sc = $('#chatScroll');
+    if (sc.scrollTop < _lastChatScrollTop - 2 && !isNearBottom(sc)) {
+      stickPinState.until = 0;
+    }
+    _lastChatScrollTop = sc.scrollTop;
     $('#jumpBtn').classList.toggle('show', !isNearBottom(sc));
     if (
       Date.now() > state.sessionReadyAt &&
@@ -8812,13 +8853,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           if (cached && cached.data && state.selectedId === convId && state.mode === 'chat') {
             cached.data = { ...cached.data, queued: qRes.queued };
             state.lastMsgSig = '';
-            applyMessagesData(convId, cached.data, true, false, false);
+            applyMessagesData(convId, cached.data, false, false, false);
             loadMessages(false);
             return;
           }
         }
         state.lastMsgSig = '';
-        await loadMessages(true);
+        await loadMessages(false);
         state.pendingSends[convId] = (state.pendingSends[convId] || []).filter(p => p !== item);
         return;
       }
@@ -9076,14 +9117,14 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             if (cached && cached.data && state.selectedId === targetConvId && state.mode === 'chat') {
               cached.data = { ...cached.data, queued: qRes.queued };
               state.lastMsgSig = '';
-              applyMessagesData(targetConvId, cached.data, true, false, false);
+              applyMessagesData(targetConvId, cached.data, false, false, false);
               loadMessages(false);
               return;
             }
           }
         }
         state.lastMsgSig = '';
-        await loadMessages(true);
+        await loadMessages(false);
         if (pendingItem && state.pendingSends[targetConvId]) {
           state.pendingSends[targetConvId] = state.pendingSends[targetConvId].filter(p => p !== pendingItem);
         }
@@ -9690,13 +9731,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           if (cached && cached.data && state.selectedId === convId && state.mode === 'chat') {
             cached.data = { ...cached.data, queued: qRes.queued };
             state.lastMsgSig = '';
-            applyMessagesData(convId, cached.data, true, false, false);
+            applyMessagesData(convId, cached.data, false, false, false);
             loadMessages(false);
             return;
           }
         }
         state.lastMsgSig = '';
-        await loadMessages(true);
+        await loadMessages(false);
         if (state.pendingSends[convId]) {
           state.pendingSends[convId] = state.pendingSends[convId].filter(p => p !== pendingItem);
         }
@@ -9849,11 +9890,14 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   });
   $('#msgInput').addEventListener('focus', () => {
-    // Keep the latest agent reply visible above the keyboard when focusing composer on mobile
+    // Keep the latest agent reply visible above the keyboard only if user was already near bottom
     if (MOBILE.matches || TOUCH.matches) {
-      scrollChatToBottom();
-      setTimeout(scrollChatToBottom, 120);
-      setTimeout(scrollChatToBottom, 320);
+      const sc = $('#chatScroll');
+      if (sc && isNearBottom(sc)) {
+        scrollChatToBottom();
+        setTimeout(() => { if (isNearBottom(sc)) scrollChatToBottom(); }, 120);
+        setTimeout(() => { if (isNearBottom(sc)) scrollChatToBottom(); }, 320);
+      }
     }
   });
   $('#msgInput').addEventListener('keydown', e => {

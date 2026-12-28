@@ -1503,6 +1503,9 @@ mark.comment-hl:hover {
 .msg-agent-card.msg-collapsible {
   --fade-bg: var(--surface);
 }
+.msg-ext-notify-card.msg-collapsible {
+  --fade-bg: color-mix(in srgb, #f59e0b 10%, var(--bg2));
+}
 .msg-expand-fade {
   display: flex;
   align-items: flex-end;
@@ -1612,6 +1615,51 @@ mark.comment-hl:hover {
   font-size: 10px; font-weight: 600;
 }
 .msg.agent-in .msg-meta { justify-content: flex-start; padding-left: 4px; }
+
+/* External / background script notification card */
+.msg.ext-notify { align-items: flex-start; }
+.msg-ext-notify-card {
+  max-width: min(92%, 720px);
+  padding: 10px 14px;
+  border-radius: 4px 14px 14px 14px;
+  background: color-mix(in srgb, #f59e0b 11%, var(--bg2));
+  border: 1px solid color-mix(in srgb, #f59e0b 36%, var(--line));
+  border-left: 3.5px solid #d97706;
+  font-size: 13.5px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg-ext-notify-hdr {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  font-size: 12px; font-weight: 600; color: #b45309;
+  margin-bottom: 5px;
+}
+:root[data-theme="dark"] .msg-ext-notify-hdr { color: #fbbf24; }
+.msg-ext-notify-pill {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 1px 7px; border-radius: 999px;
+  background: color-mix(in srgb, #f59e0b 22%, transparent);
+  border: 1px solid color-mix(in srgb, #f59e0b 45%, transparent);
+  color: #b45309;
+  font-size: 10.5px; font-weight: 650;
+}
+:root[data-theme="dark"] .msg-ext-notify-pill { color: #fcd34d; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .msg-ext-notify-hdr { color: #fbbf24; }
+  :root:not([data-theme="light"]) .msg-ext-notify-pill { color: #fcd34d; }
+}
+.msg-ext-notify-offline {
+  padding: 1px 6px; border-radius: 999px;
+  background: color-mix(in srgb, var(--ink3) 16%, transparent);
+  color: var(--ink2);
+  font-size: 10px; font-weight: 500;
+}
+.msg-ext-notify-body {
+  color: var(--ink);
+  line-height: 1.55;
+}
+.msg.ext-notify .msg-meta { justify-content: flex-start; padding-left: 4px; }
 
 /* Inline chat images & fullscreen lightbox */
 .md-img-card {
@@ -6566,6 +6614,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const fp = msgFpOf(m);
         const fpAttr = ` data-msg-fp="${esc(fp)}"`;
         if (m.role === 'user') {
+          if (m.ext_notify) {
+            const en = m.ext_notify;
+            const titleTxt = en.title && en.title !== '外部通知' ? `<span>${esc(en.title)}</span>` : '';
+            const offBadge = en.offline ? `<span class="msg-ext-notify-offline" title="发送时对话离线，未自动唤醒">对话离线 · 未唤醒</span>` : '';
+            const eMeta = tStr ? `<div class="msg-meta"><span>${esc(tStr)}</span></div>` : '';
+            return `<div class="msg ext-notify"${fpAttr}><div class="msg-ext-notify-card"><div class="msg-ext-notify-hdr"><span class="msg-ext-notify-pill">🔔 外部通知</span>${titleTxt}${offBadge}</div><div class="msg-ext-notify-body">${esc(stripPastedWrap(en.body || ''))}</div></div>${eMeta}</div>`;
+          }
           if (m.from_agent) {
             const fa = m.from_agent;
             const badge = fa.kind === 'messenger' ? '信使' : (fa.kind === 'parent' ? '主对话' : 'Agent');

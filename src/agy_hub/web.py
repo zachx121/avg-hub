@@ -1708,6 +1708,29 @@ def _classify_agent_message(text: str, spawned_by: str = "") -> Optional[Dict[st
     return None
 
 
+def _classify_external_notify(text: str) -> Optional[Dict[str, Any]]:
+    """Classify an external/background notification echoed into a conversation (`【外部通知 ...】`)."""
+    t = (text or "").strip()
+    if not t.startswith(_hub.EXT_NOTIFY_PREFIX):
+        return None
+    close_idx = t.find("】")
+    if close_idx == -1:
+        return None
+    header = t[1:close_idx].strip()  # e.g. "外部通知 · 标题" or "外部通知"
+    title = ""
+    if "·" in header:
+        title = header.split("·", 1)[1].strip()
+    body = t[close_idx + 1 :].strip()
+    hint = _hub.EXT_NOTIFY_AGENT_HINT
+    if hint and body.endswith(hint):
+        body = body[: -len(hint)].strip()
+    return {
+        "title": title or "外部通知",
+        "body": body or title or t,
+        "offline": False,
+    }
+
+
 def _apply_agent_message_filter(
     msgs: List[Dict[str, Any]],
     total: int,
@@ -1715,12 +1738,18 @@ def _apply_agent_message_filter(
     conv_id: str,
     include_agent: bool,
 ) -> Tuple[List[Dict[str, Any]], int, int]:
-    """Annotate cross-agent user messages and optionally filter hidden ones before truncating."""
+    """Annotate external-notify & cross-agent user messages, merge offline notices, and filter hidden ones."""
     spawned_by = _hub.get_spawned_by(conv_id)
     annotated: List[Dict[str, Any]] = []
     hidden_count = 0
     for m in msgs:
         if m.get("role") == "user":
+            ext_info = _classify_external_notify(str(m.get("text") or ""))
+            if ext_info:
+                m_copy = dict(m)
+                m_copy["ext_notify"] = ext_info
+                annotated.append(m_copy)
+                continue
             info = _classify_agent_message(str(m.get("text") or ""), spawned_by)
             if info:
                 if info["hidden"]:
@@ -1732,7 +1761,38 @@ def _apply_agent_message_filter(
                 annotated.append(m_copy)
                 continue
         annotated.append(m)
-    adj_total = max(len(annotated), total - (0 if include_agent else hidden_count))
+
+    offline_recs = _hub.load_offline_external_notifies(conv_id)
+    if offline_recs:
+        # Insert each persisted offline notification in chronological order without disturbing existing order.
+        for rec in offline_recs:
+            title = str(rec.get("title") or "外部通知").strip() or "外部通知"
+            body = str(rec.get("body") or "").strip()
+            ts_str = str(rec.get("ts") or "")
+            rec_epoch = float(rec.get("epoch") or _to_epoch(ts_str) or 0.0)
+            offline_msg: Dict[str, Any] = {
+                "role": "user",
+                "text": f"【外部通知 · {title}】\n{body}" if body else f"【外部通知 · {title}】",
+                "ts": ts_str,
+                "ext_notify": {
+                    "title": title,
+                    "body": body or title,
+                    "offline": True,
+                    "error": str(rec.get("error") or ""),
+                },
+            }
+            ins_at = len(annotated)
+            if rec_epoch > 0.0:
+                for idx in range(len(annotated) - 1, -1, -1):
+                    m_ep = _to_epoch(annotated[idx].get("ts"))
+                    if m_ep > 0.0 and m_ep <= rec_epoch:
+                        ins_at = idx + 1
+                        break
+                    if m_ep > rec_epoch:
+                        ins_at = idx
+            annotated.insert(ins_at, offline_msg)
+
+    adj_total = max(len(annotated), total - (0 if include_agent else hidden_count) + len(offline_recs))
     if limit > 0 and len(annotated) > limit:
         annotated = annotated[-limit:]
     return annotated, adj_total, hidden_count

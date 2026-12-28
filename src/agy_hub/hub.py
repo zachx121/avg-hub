@@ -36,7 +36,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 # In root devbox/container environments (non-interactive launch skips .bashrc),
 # Claude Code refuses --dangerously-skip-permissions unless IS_SANDBOX=1 is set.
@@ -5407,6 +5407,272 @@ def cmd_new(argv: List[str]) -> None:
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
+EXT_NOTIFY_PREFIX = "【外部通知"
+EXT_NOTIFY_AGENT_HINT = (
+    "（以上为后台脚本/外部进程以本对话名义向用户推送的通知，已同步给你知悉；"
+    "请先阅读并视情况排查或给出处理建议，无需重复向用户发通知。）"
+)
+_EXT_NOTIFY_DIR_NAME = "ext-notify"
+_EXT_NOTIFY_MAX_ITEMS = 50
+_AGENT_ANCESTOR_NAMES = ("agy", "antigravity", "codex", "claude")
+
+
+def format_external_notify_message(title: str, body: str) -> str:
+    """Format an external/background notification echoed into a target conversation."""
+    t = (title or "").strip()
+    b = (body or "").strip()
+    if t and b:
+        header = f"【外部通知 · {t}】"
+        content = b
+    else:
+        header = "【外部通知】"
+        content = b or t
+    return f"{header}\n{content}\n\n{EXT_NOTIFY_AGENT_HINT}"
+
+
+def _proc_comm_and_cmdline(pid: int) -> Tuple[str, str]:
+    """Return (comm, cmdline) for a PID (Linux /proc with macOS ps fallback)."""
+    comm = ""
+    cmdline = ""
+    try:
+        comm = pathlib.Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    try:
+        raw = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+        cmdline = raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    if not comm and not cmdline:
+        try:
+            out = subprocess.check_output(
+                ["ps", "-o", "comm=", "-o", "args=", "-p", str(pid)],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+            ).strip()
+            if out:
+                parts = out.split(None, 1)
+                comm = parts[0]
+                cmdline = parts[1] if len(parts) > 1 else parts[0]
+        except Exception:
+            pass
+    return comm, cmdline
+
+
+def _has_agent_ancestor(start_pid: Optional[int] = None, max_depth: int = 12) -> bool:
+    """Return True if an ancestor process is a live AGY / Codex / Claude agent CLI.
+
+    Detached daemons (e.g. `setsid -f`, cron, nohup orphans) are reparented to PID 1
+    and will return False even if they inherited ANTIGRAVITY_CONVERSATION_ID.
+    """
+    pid = start_pid if start_pid is not None else os.getpid()
+    seen: set = set()
+    for _ in range(max_depth):
+        ppid = _parent_pid(pid)
+        if ppid <= 1 or ppid in seen:
+            return False
+        seen.add(ppid)
+        comm, cmdline = _proc_comm_and_cmdline(ppid)
+        low_comm = os.path.basename(comm).lower()
+        low_cmd = cmdline.lower()
+        # Exclude agy-hub itself from matching "agy"
+        if "agy-hub" not in low_comm and "agy_hub" not in low_cmd:
+            for name in _AGENT_ANCESTOR_NAMES:
+                if low_comm == name or low_comm.startswith(f"{name}."):
+                    return True
+                if re.search(rf"(^|[\s/]){re.escape(name)}(\s|$)", low_cmd):
+                    return True
+        pid = ppid
+    return False
+
+
+def _latest_agy_step_index(conv_id: str) -> Optional[int]:
+    """Read the last step_index from an AGY transcript.jsonl (O(1) tail read)."""
+    if not conv_id:
+        return None
+    p = BRAIN_DIR / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    if not p.is_file():
+        return None
+    try:
+        size = p.stat().st_size
+        with p.open("rb") as f:
+            if size > 16384:
+                f.seek(size - 16384)
+            tail = f.read().decode("utf-8", errors="replace")
+        for line in reversed(tail.splitlines()):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+                if isinstance(d, dict) and isinstance(d.get("step_index"), int):
+                    return int(d["step_index"])
+            except Exception:
+                continue
+    except OSError:
+        return None
+    return None
+
+
+def _is_external_notify_caller(
+    target_conv_id: str,
+    target_conv: Optional[Conversation] = None,
+) -> Tuple[bool, str]:
+    """Determine whether `agy-hub notify` was triggered outside the target conversation's active turn.
+
+    Returns (is_external, reason). External notifications should be echoed into the target
+    conversation so it is aware of what was pushed to the user on its behalf.
+    """
+    if not target_conv_id:
+        return False, "no_target_conv"
+    caller_id = _detect_caller_conv_id()
+    if not caller_id or caller_id != target_conv_id:
+        return True, "caller_mismatch"
+    if not _has_agent_ancestor():
+        return True, "detached_process"
+    if target_conv is not None:
+        st = str(target_conv.status or "")
+        if st not in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING"):
+            return True, "target_not_running"
+    src_meta_raw = os.environ.get("ANTIGRAVITY_SOURCE_METADATA", "").strip()
+    if src_meta_raw:
+        try:
+            src_meta = json.loads(src_meta_raw)
+            src_step = ((src_meta.get("tool") or {}).get("stepIndex"))
+            if isinstance(src_step, int):
+                latest_step = _latest_agy_step_index(target_conv_id)
+                if latest_step is not None and latest_step > src_step + 2:
+                    return True, "stale_step"
+        except Exception:
+            pass
+    return False, "self_active_turn"
+
+
+def _ext_notify_log_path(conv_id: str) -> pathlib.Path:
+    safe_id = re.sub(r"[^A-Za-z0-9._\-]+", "_", conv_id or "unknown")[:120]
+    return HUB_DATA_DIR / _EXT_NOTIFY_DIR_NAME / f"{safe_id}.jsonl"
+
+
+def record_offline_external_notify(
+    conv_id: str,
+    title: str,
+    body: str,
+    tag: str = "",
+    error: str = "",
+) -> None:
+    """Persist an external notification that could not be delivered live (conversation offline)."""
+    if not conv_id:
+        return
+    p = _ext_notify_log_path(conv_id)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        rec = {
+            "ts": datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "epoch": now,
+            "title": (title or "").strip(),
+            "body": (body or "").strip(),
+            "tag": (tag or "").strip(),
+            "offline": True,
+            "error": (error or "").strip(),
+        }
+        lines: List[str] = []
+        if p.is_file():
+            try:
+                lines = [ln for ln in p.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+            except OSError:
+                lines = []
+        lines.append(json.dumps(rec, ensure_ascii=False))
+        if len(lines) > _EXT_NOTIFY_MAX_ITEMS:
+            lines = lines[-_EXT_NOTIFY_MAX_ITEMS:]
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_offline_external_notifies(conv_id: str) -> List[Dict[str, Any]]:
+    """Load persisted offline external notifications for a conversation."""
+    if not conv_id:
+        return []
+    p = _ext_notify_log_path(conv_id)
+    if not p.is_file():
+        return []
+    out: List[Dict[str, Any]] = []
+    try:
+        for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                d = json.loads(ln)
+                if isinstance(d, dict):
+                    out.append(d)
+            except Exception:
+                continue
+    except OSError:
+        return []
+    return out
+
+
+def _echo_external_notify_to_conv(
+    conv_id: str,
+    matched_conv: Optional[Conversation],
+    title: str,
+    body: str,
+    session_name: str,
+    tag: str = "",
+) -> Dict[str, Any]:
+    """Deliver an external notification into the target conversation so it reads & acts on it."""
+    echo_text = format_external_notify_message(title, body)
+    is_busy = bool(
+        matched_conv is not None
+        and str(matched_conv.status or "") in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING")
+    )
+    action = "queue" if is_busy else "send"
+    encoded_id = quote(conv_id, safe="")
+    status, resp = _hub_call(
+        "POST",
+        f"api/sessions/{encoded_id}/{action}",
+        {"message": echo_text},
+        timeout=15.0,
+    )
+    if status == 200 and resp.get("ok"):
+        return {"echo_sent": True, "echo_queued": action == "queue", "echo_via": f"hub_{action}"}
+    # If direct send failed because busy or transient, try queueing on local hub
+    if status != 503 and action == "send":
+        st_q, resp_q = _hub_call(
+            "POST",
+            f"api/sessions/{encoded_id}/queue",
+            {"message": echo_text},
+            timeout=10.0,
+        )
+        if st_q == 200 and resp_q.get("ok"):
+            return {"echo_sent": True, "echo_queued": True, "echo_via": "hub_queue_fallback"}
+
+    # Fallback: local hub web server unreachable -> direct tmux send if conversation is live
+    if status == 503 and matched_conv is not None and matched_conv.tmux_window_id:
+        try:
+            ok, err = send_to_conversation(
+                matched_conv,
+                echo_text,
+                from_title="",
+                from_id="",
+                dry_run=False,
+                session=session_name,
+            )
+            if ok:
+                return {"echo_sent": True, "echo_queued": False, "echo_via": "direct_tmux"}
+            err_msg = err or "direct_tmux_failed"
+        except Exception as e:
+            err_msg = str(e)
+    else:
+        err_msg = str(resp.get("detail") or resp.get("error") or f"http_{status}")
+
+    record_offline_external_notify(conv_id, title, body, tag=tag, error=err_msg)
+    return {"echo_sent": False, "echo_offline_recorded": True, "echo_error": err_msg}
+
+
 def cmd_notify(argv: List[str]) -> None:
     """Send a PWA Web Push notification to all subscribed user devices (with optional Lark fallback)."""
     p = argparse.ArgumentParser(
@@ -5418,11 +5684,13 @@ def cmd_notify(argv: List[str]) -> None:
     p.add_argument("--url", default="", help="Override click target URL")
     p.add_argument("--tag", default="", help="Notification tag for grouping/replacing")
     p.add_argument("--lark-fallback", action="store_true", help="Fallback to lark-cli bot DM if Web Push has no subscriptions or fails")
+    p.add_argument("--no-echo", action="store_true", help="Do not echo external notifications back into the target conversation")
     p.add_argument("--session", default=TMUX_SESSION_DEFAULT, help=f"tmux base session (default: {TMUX_SESSION_DEFAULT})")
     args = p.parse_args(argv)
 
     conv_id = (args.conv or "").strip() or (_detect_caller_conv_id() or "")
     conv_title = ""
+    matched_conv: Optional[Conversation] = None
     if conv_id:
         try:
             convs = load_conversations(args.session)
@@ -5430,6 +5698,7 @@ def cmd_notify(argv: List[str]) -> None:
                 if c.conv_id == conv_id or c.conv_id.startswith(conv_id):
                     conv_id = c.conv_id
                     conv_title = c.title or ""
+                    matched_conv = c
                     break
         except Exception:
             pass
@@ -5450,32 +5719,65 @@ def cmd_notify(argv: List[str]) -> None:
     cfg = store.get_config()
     target_url = args.url.strip() or (f"./#{conv_id}/chat" if conv_id else "./")
     notif_tag = args.tag.strip() or (f"agy-notify-{conv_id[:8]}" if conv_id else "agy-notify")
-
-    res = store.broadcast(
-        title=title,
-        body=body,
-        url=target_url,
-        tag=notif_tag,
-        conv_id=conv_id,
-    )
     use_lark_fb = bool(args.lark_fallback or cfg.get("lark_fallback"))
-    if not res.get("ok") and use_lark_fb:
-        try:
-            st = subprocess.check_output(["lark-cli", "auth", "status"], stderr=subprocess.DEVNULL, text=True, timeout=6)
-            oid = (json.loads(st).get("identities") or {}).get("user", {}).get("openId", "")
-            if oid:
-                text = f"🔔 {title}\n{body}" if body else f"🔔 {title}"
-                cp = subprocess.run(
-                    ["lark-cli", "im", "+messages-send", "--as", "bot", "--user-id", oid, "--text", text],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=10,
-                )
-                res["lark_fallback_sent"] = cp.returncode == 0
-                if cp.returncode == 0:
-                    res["ok"] = True
-        except Exception as e:
-            res["lark_fallback_error"] = str(e)
+
+    # Prefer local Hub /api/push/send so desktop browser polling (push_events) also receives CLI notifications.
+    hub_st, hub_res = _hub_call(
+        "POST",
+        "api/push/send",
+        {
+            "title": title,
+            "body": body,
+            "url": target_url,
+            "tag": notif_tag,
+            "conv_id": conv_id,
+            "lark_fallback": use_lark_fb,
+        },
+        timeout=12.0,
+    )
+    if hub_st != 503 and isinstance(hub_res, dict) and ("sent" in hub_res or "ok" in hub_res):
+        res = dict(hub_res)
+    else:
+        res = store.broadcast(
+            title=title,
+            body=body,
+            url=target_url,
+            tag=notif_tag,
+            conv_id=conv_id,
+        )
+        if not res.get("ok") and use_lark_fb:
+            try:
+                st = subprocess.check_output(["lark-cli", "auth", "status"], stderr=subprocess.DEVNULL, text=True, timeout=6)
+                oid = (json.loads(st).get("identities") or {}).get("user", {}).get("openId", "")
+                if oid:
+                    text = f"🔔 {title}\n{body}" if body else f"🔔 {title}"
+                    cp = subprocess.run(
+                        ["lark-cli", "im", "+messages-send", "--as", "bot", "--user-id", oid, "--text", text],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
+                    )
+                    res["lark_fallback_sent"] = cp.returncode == 0
+                    if cp.returncode == 0:
+                        res["ok"] = True
+            except Exception as e:
+                res["lark_fallback_error"] = str(e)
+
+    # Echo external/background notifications into the target conversation so it reads & shows them distinctly.
+    if conv_id and not args.no_echo:
+        is_ext, ext_reason = _is_external_notify_caller(conv_id, matched_conv)
+        res["external_caller"] = is_ext
+        res["external_reason"] = ext_reason
+        if is_ext:
+            echo_info = _echo_external_notify_to_conv(
+                conv_id,
+                matched_conv,
+                title,
+                body,
+                args.session,
+                tag=notif_tag,
+            )
+            res.update(echo_info)
 
     print(json.dumps(res, ensure_ascii=False, indent=2))
     if not res.get("ok"):

@@ -4007,7 +4007,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const fig8 = genFigure8();
       const star = genSuperellipse(0.65);
       _shapesCache = {
-        mix_3b_super: { thinking: fig8, working: star, waiting: circle },
+        mix_3b_super: { thinking: star, working: fig8, waiting: circle },
         rose:         { thinking: genRose(3), working: genRose(5), waiting: genRose(4) },
         knot:         { thinking: genKnot(2, 3), working: genKnot(3, 5), waiting: circle },
         circle:       { thinking: circle, working: circle, waiting: circle },
@@ -4052,7 +4052,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const shMap = getShapes()[kind];
       const initPts = shMap ? (shMap[st] || shMap.thinking) : null;
       inst = {
-        cv, ctx: cv.getContext('2d'), kind, state: st,
+        cv, ctx: cv.getContext('2d'), kind, state: st, prevState: st,
         phase: Math.random() * 40, rot: 0, t: 0,
         fromPts: initPts, toPts: initPts,
         curPts: initPts ? initPts.map(p => [p[0], p[1]]) : null,
@@ -4070,6 +4070,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (!cv) return;
       const inst = ensureInst(cv);
       if (!force && inst.state === newState) return;
+      inst.prevState = inst.state;
       inst.state = newState;
       cv.dataset.state = newState;
       if (newState === 'done' || newState === 'error') {
@@ -4167,11 +4168,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         } else if (kind === 'mix_3b_super') {
           const pts = inst.curPts;
           if (pts) {
-            const isWork = inst.state === 'working';
-            let workMix = isWork ? 1 : 0;
-            if (inst.morphStart >= 0) {
+            const toSuper = inst.state === 'thinking';
+            const fromSuper = inst.prevState === 'thinking';
+            let superMix = toSuper ? 1 : 0;
+            if (inst.morphStart >= 0 && fromSuper !== toSuper) {
               const e = easeOut((inst.t - inst.morphStart) / inst.morphDur);
-              workMix = isWork ? e : (1 - e);
+              superMix = toSuper ? e : (1 - e);
             }
             const totalLen = (inst.toPts && inst.toPts.totalLen) || 140;
             if (Math.abs(inst.rot) > 1e-4) { ctx.translate(CX, CY); ctx.rotate(inst.rot); ctx.translate(-CX, -CY); }
@@ -4181,13 +4183,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             ctx.closePath();
             ctx.strokeStyle = color;
             ctx.globalAlpha = 0.16 * curveAlpha;
-            ctx.lineWidth = (2.2 + 0.6 * workMix) * boost;
+            ctx.lineWidth = (2.2 + 0.6 * superMix) * boost;
             ctx.lineCap = 'round'; ctx.lineJoin = 'round';
             ctx.stroke();
 
-            if (workMix > 0.02) {
+            if (superMix > 0.02) {
               const headIdx = ((inst.phase / totalLen) % 1) * N;
-              const tailC = Math.floor(N * 0.44);
+              const tailC = Math.floor(N * 0.42);
               ctx.lineCap = 'round';
               for (let s = 0; s < tailC; s += 3) {
                 const frac = s / tailC;
@@ -4195,15 +4197,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
                 const i1 = (Math.floor(headIdx - tailC + s + 3) % N + N) % N;
                 ctx.beginPath(); ctx.moveTo(pts[i0][0], pts[i0][1]); ctx.lineTo(pts[i1][0], pts[i1][1]);
                 ctx.strokeStyle = color;
-                ctx.globalAlpha = Math.pow(frac, 1.8) * 0.95 * workMix * curveAlpha;
+                ctx.globalAlpha = Math.pow(frac, 1.8) * 0.95 * superMix * curveAlpha;
                 ctx.lineWidth = (2.2 + 1.5 * frac) * boost;
                 ctx.stroke();
               }
               const hI = (Math.floor(headIdx) % N + N) % N;
-              ctx.globalAlpha = workMix * curveAlpha; ctx.fillStyle = color;
+              ctx.globalAlpha = superMix * curveAlpha; ctx.fillStyle = color;
               ctx.beginPath(); ctx.arc(pts[hI][0], pts[hI][1], 2.6 * boost, 0, Math.PI * 2); ctx.fill();
             }
-            const bodyMix = 1 - workMix;
+            const bodyMix = 1 - superMix;
             if (bodyMix > 0.02) {
               const tailC = inst.state === 'waiting' ? 20 : 28;
               ctx.lineCap = 'round';
@@ -4325,7 +4327,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           inst.t += dt;
           const sp = PARAMS[inst.state] || PARAMS.thinking;
           inst.phase += sp.speed * dt;
-          if (sp.rot > 0) inst.rot += sp.rot * dt;
+          const rotSpeed = inst.kind === 'mix_3b_super'
+            ? (inst.state === 'thinking' ? 0.45 : 0)
+            : sp.rot;
+          if (rotSpeed > 0) inst.rot += rotSpeed * dt;
           else inst.rot *= Math.max(0, 1 - dt * 2.5);
           if (inst.fromPts && inst.toPts && inst.curPts && inst.morphStart >= 0) {
             const u = Math.min(1, (inst.t - inst.morphStart) / inst.morphDur);

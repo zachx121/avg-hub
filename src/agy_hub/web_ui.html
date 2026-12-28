@@ -586,13 +586,17 @@ body.sess-dragging-unpinned .pinned-drop-zone:not(.drop-target) {
 .st-dot {
   width: 6.5px; height: 6.5px; border-radius: 50%; flex-shrink: 0;
   background: var(--ink3); opacity: .55;
+  display: inline-flex; align-items: center; justify-content: center;
 }
+.st-dot .st-dot-cv { display: none; }
 .st-dot.working {
-  background: var(--acc); opacity: 1;
-  box-shadow: 0 0 0 0 rgba(59, 91, 219, .45);
-  animation: pulse 2s infinite;
+  width: 15px; height: 15px; background: transparent; opacity: 1;
+  box-shadow: none; animation: none;
 }
+.st-dot.working .st-dot-cv { display: block; }
 .st-dot.hidden { display: none; }
+.mc-anim { display: inline-block; flex-shrink: 0; vertical-align: middle; }
+.si-busy-cv { flex-shrink: 0; }
 .si-busy {
   width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
   background: var(--acc); opacity: .9;
@@ -1459,14 +1463,11 @@ mark.comment-hl:hover {
 .term-loading-veil.show { display: flex; }
 .img-lb-spinner {
   position: absolute; left: 50%; top: 50%;
-  width: 28px; height: 28px; margin: -14px 0 0 -14px;
-  border: 2.5px solid rgba(255,255,255,.22);
-  border-top-color: rgba(255,255,255,.92);
-  border-radius: 50%;
-  animation: spin360 .7s linear infinite;
-  display: none; pointer-events: none; z-index: 3;
+  width: 32px; height: 32px; margin: -16px 0 0 -16px;
+  display: none; align-items: center; justify-content: center;
+  pointer-events: none; z-index: 3;
 }
-.img-lb-spinner.show { display: block; }
+.img-lb-spinner.show { display: flex; }
 @keyframes spin360 { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .chat-inner.switching, .chat-inner.entering { opacity: 1; transform: none; transition: none; }
@@ -3199,7 +3200,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         </button>
         <div class="hdr-info">
           <div class="hdr-title-row">
-            <span class="st-dot" id="hdrDot"></span>
+            <span class="st-dot" id="hdrDot"><canvas class="mc-anim st-dot-cv" data-curve="ripple" data-state="thinking" width="15" height="15"></canvas></span>
             <span class="hdr-title" id="hdrTitle">选择一个对话</span>
             <button type="button" class="hdr-rename-btn" id="hdrRenameBtn" title="重命名对话" style="display:none"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
           </div>
@@ -3242,7 +3243,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       <div class="drop-overlay">松开以上传图片或文件</div>
       <div class="preparing-veil" id="preparingVeil">
         <div class="preparing-pill">
-          <span class="w-dots"><i></i><i></i><i></i></span>
+          <canvas class="mc-anim" data-curve="rose" data-state="working" width="32" height="32"></canvas>
           <span>正在启动新对话，准备就绪后自动进入…</span>
         </div>
       </div>
@@ -3251,7 +3252,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         <div class="chat-inner">
           <div class="steps-card" id="stepsCard"></div>
           <div class="working-pill" id="workingPill" style="margin-top:10px">
-            <span class="w-dots"><i></i><i></i><i></i></span>
+            <canvas class="mc-anim" id="workingCanvas" data-curve="mix_3b_super" data-state="thinking" width="20" height="20"></canvas>
             <span class="w-lbl" id="workingLabel">Working…</span>
           </div>
           <div class="pane-err-card" id="paneErrCard"></div>
@@ -3311,7 +3312,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     <section class="term-pane hidden" id="termPane">
       <div class="term-bar">
         <div class="term-status">
-          <span class="st-dot" id="termDot"></span>
+          <span class="st-dot" id="termDot"><canvas class="mc-anim st-dot-cv" data-curve="ripple" data-state="thinking" width="15" height="15"></canvas></span>
           <span id="termStatusText">未连接</span>
         </div>
         <div class="term-keys">
@@ -3330,7 +3331,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </div>
       <div class="term-host" id="termHost"></div>
       <div class="term-loading-veil" id="termLoadingVeil">
-        <span class="w-dots"><i></i><i></i><i></i></span>
+        <canvas class="mc-anim" data-curve="knot" data-state="working" data-color="#8ea6ff" width="36" height="36"></canvas>
         <span id="termLoadingText">正在加载终端…</span>
       </div>
     </section>
@@ -3382,7 +3383,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   <button type="button" class="img-lb-close" id="imgLbClose" title="关闭 (Esc)">×</button>
   <div class="img-lb-stage">
     <button type="button" class="img-lb-nav prev" id="imgLbPrev" title="上一张 (←)" aria-label="上一张">‹</button>
-    <div class="img-lb-spinner" id="imgLbSpinner" aria-hidden="true"></div>
+    <div class="img-lb-spinner" id="imgLbSpinner" aria-hidden="true"><canvas class="mc-anim" data-curve="circle" data-state="working" data-color="#ffffff" width="32" height="32"></canvas></div>
     <img id="imgLbImg" src="" alt="">
     <button type="button" class="img-lb-nav next" id="imgLbNext" title="下一张 (→)" aria-label="下一张">›</button>
   </div>
@@ -3906,6 +3907,469 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     setTimeout(() => { syncViewportHeight(); scrollModalFieldIntoView(t); }, 340);
   });
 
+  // --- Mathematical Curve Loading Engine (64x64 logical canvas, 240 arc-length pts) ---
+  const CurveLoader = (() => {
+    const N = 240, U = 64, CX = 32, CY = 32, RAD = 21.5;
+    const PARAMS = {
+      thinking: { speed: 60, rot: 0.0,  tail: 0.38 },
+      working:  { speed: 96, rot: 0.95, tail: 0.44 },
+      waiting:  { speed: 26, rot: 0.0,  tail: 0.28 },
+      done:     { speed: 20, rot: 0.0,  tail: 0.24 },
+      error:    { speed: 20, rot: 0.0,  tail: 0.24 },
+    };
+    const easeOut = t => 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 3);
+
+    function resample(raw, closed = true) {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const [x, y] of raw) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+      const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+      const sc = (RAD * 2) / Math.max(maxX - minX, maxY - minY, 1e-6);
+      const pts = raw.map(([x, y]) => [CX + (x - cx) * sc, CY + (y - cy) * sc]);
+      if (closed) pts.push(pts[0]);
+      const cum = [0];
+      for (let i = 1; i < pts.length; i++) {
+        cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+      }
+      const total = cum[cum.length - 1] || 1;
+      const out = [];
+      let seg = 0;
+      for (let k = 0; k < N; k++) {
+        const tgt = (k / N) * total;
+        while (seg < cum.length - 2 && cum[seg + 1] < tgt) seg++;
+        const f = (tgt - cum[seg]) / Math.max(cum[seg + 1] - cum[seg], 1e-9);
+        out.push([
+          pts[seg][0] + (pts[seg + 1][0] - pts[seg][0]) * f,
+          pts[seg][1] + (pts[seg + 1][1] - pts[seg][1]) * f,
+        ]);
+      }
+      let best = 0, bestS = Infinity;
+      for (let i = 0; i < out.length; i++) {
+        const s = out[i][1] + Math.abs(out[i][0] - CX) * 0.15;
+        if (s < bestS) { bestS = s; best = i; }
+      }
+      const aligned = out.slice(best).concat(out.slice(0, best));
+      aligned.totalLen = total;
+      return aligned;
+    }
+
+    function genCircle() {
+      const pts = [];
+      for (let i = 0; i < 360; i++) {
+        const t = (i / 360) * Math.PI * 2 - Math.PI / 2;
+        pts.push([Math.cos(t), Math.sin(t)]);
+      }
+      return resample(pts);
+    }
+    function genFigure8() {
+      const pts = [];
+      for (let i = 0; i < 480; i++) {
+        const t = (i / 480) * Math.PI * 2;
+        pts.push([Math.sin(t) * 1.15, Math.sin(2 * t) * 0.56 - Math.sin(4 * t) * 0.04]);
+      }
+      return resample(pts);
+    }
+    function genSuperellipse(n) {
+      const pts = [];
+      for (let i = 0; i < 480; i++) {
+        const t = (i / 480) * Math.PI * 2;
+        const ct = Math.cos(t), st = Math.sin(t);
+        pts.push([Math.sign(ct) * Math.pow(Math.abs(ct), 2 / n), Math.sign(st) * Math.pow(Math.abs(st), 2 / n)]);
+      }
+      return resample(pts);
+    }
+    function genRose(k) {
+      const maxT = (k % 2 === 1) ? Math.PI : Math.PI * 2;
+      const pts = [];
+      for (let i = 0; i < 720; i++) {
+        const t = (i / 720) * maxT;
+        const r = Math.cos(k * t);
+        pts.push([r * Math.cos(t), r * Math.sin(t)]);
+      }
+      return resample(pts);
+    }
+    function genKnot(p, q) {
+      const pts = [];
+      for (let i = 0; i < 800; i++) {
+        const t = (i / 800) * Math.PI * 2;
+        const r = Math.cos(q * t) + 2.0;
+        pts.push([r * Math.cos(p * t), r * Math.sin(p * t)]);
+      }
+      return resample(pts);
+    }
+
+    let _shapesCache = null;
+    function getShapes() {
+      if (_shapesCache) return _shapesCache;
+      const circle = genCircle();
+      const fig8 = genFigure8();
+      const star = genSuperellipse(0.65);
+      _shapesCache = {
+        mix_3b_super: { thinking: fig8, working: star, waiting: circle },
+        rose:         { thinking: genRose(3), working: genRose(5), waiting: genRose(4) },
+        knot:         { thinking: genKnot(2, 3), working: genKnot(3, 5), waiting: circle },
+        circle:       { thinking: circle, working: circle, waiting: circle },
+      };
+      return _shapesCache;
+    }
+
+    const instances = new Map(); // canvas -> inst
+    let rafId = 0, lastTs = 0, cachedColors = null, colorTs = 0;
+    const reducedMotion = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    function getThemeColors(now) {
+      if (cachedColors && now - colorTs < 400) return cachedColors;
+      const st = getComputedStyle(document.documentElement);
+      cachedColors = {
+        acc: st.getPropertyValue('--acc').trim() || '#3b5bdb',
+        ok: st.getPropertyValue('--ok').trim() || '#16a34a',
+        err: st.getPropertyValue('--err').trim() || '#dc2626',
+        warn: st.getPropertyValue('--warn').trim() || '#d97706',
+      };
+      colorTs = now;
+      return cachedColors;
+    }
+
+    function setupCanvas(cv, inst) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const cssW = parseFloat(cv.getAttribute('width')) || 20;
+      const cssH = parseFloat(cv.getAttribute('height')) || cssW;
+      inst.cssSize = cssW;
+      inst.dpr = dpr;
+      cv.style.width = cssW + 'px';
+      cv.style.height = cssH + 'px';
+      const pw = Math.round(cssW * dpr), ph = Math.round(cssH * dpr);
+      if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+    }
+
+    function ensureInst(cv) {
+      let inst = instances.get(cv);
+      if (inst) return inst;
+      const kind = cv.dataset.curve || 'circle';
+      const st = cv.dataset.state || 'thinking';
+      const shMap = getShapes()[kind];
+      const initPts = shMap ? (shMap[st] || shMap.thinking) : null;
+      inst = {
+        cv, ctx: cv.getContext('2d'), kind, state: st,
+        phase: Math.random() * 40, rot: 0, t: 0,
+        fromPts: initPts, toPts: initPts,
+        curPts: initPts ? initPts.map(p => [p[0], p[1]]) : null,
+        morphStart: -1, morphDur: 0.52,
+        endType: (st === 'done' || st === 'error') ? st : null,
+        endStart: (st === 'done' || st === 'error') ? 0 : -1,
+        cssSize: 20, dpr: 1,
+      };
+      setupCanvas(cv, inst);
+      instances.set(cv, inst);
+      return inst;
+    }
+
+    function setState(cv, newState, force = false) {
+      if (!cv) return;
+      const inst = ensureInst(cv);
+      if (!force && inst.state === newState) return;
+      inst.state = newState;
+      cv.dataset.state = newState;
+      if (newState === 'done' || newState === 'error') {
+        inst.endType = newState;
+        inst.endStart = inst.t;
+        wake();
+        return;
+      }
+      inst.endType = null;
+      inst.endStart = -1;
+      const shMap = getShapes()[inst.kind];
+      if (shMap) {
+        const target = shMap[newState] || shMap.waiting || shMap.thinking;
+        if (inst.curPts && target) {
+          inst.fromPts = inst.curPts.map(p => [p[0], p[1]]);
+          inst.toPts = target;
+          inst.morphStart = inst.t;
+        } else if (target) {
+          inst.fromPts = target;
+          inst.toPts = target;
+          inst.curPts = target.map(p => [p[0], p[1]]);
+        }
+      }
+      wake();
+    }
+
+    function drawOne(inst, colors) {
+      const { ctx, cssSize, dpr, kind } = inst;
+      const sc = (cssSize * dpr) / U;
+      ctx.save();
+      ctx.setTransform(sc, 0, 0, sc, 0, 0);
+      ctx.clearRect(0, 0, U, U);
+
+      const color = inst.cv.dataset.color || colors.acc;
+      const boost = cssSize <= 16 ? 1.55 : (cssSize <= 22 ? 1.38 : (cssSize <= 30 ? 1.18 : 1.0));
+      let curveAlpha = 1, endP = 0;
+
+      if (inst.endType && inst.endStart >= 0) {
+        const el = inst.t - inst.endStart;
+        curveAlpha = Math.max(0, 1 - el / 0.24);
+        endP = Math.min(1, Math.max(0, (el - 0.08) / 0.42));
+      }
+
+      if (curveAlpha > 0.005) {
+        ctx.save();
+        ctx.globalAlpha = curveAlpha;
+        if (kind === 'ripple') {
+          const count = inst.state === 'working' ? 3 : (inst.state === 'waiting' ? 1 : 2);
+          const rate = inst.state === 'working' ? 0.9 : (inst.state === 'waiting' ? 0.35 : 0.6);
+          const pulse = 1 + 0.16 * Math.sin(inst.t * 3.6);
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(CX, CY, 3.6 * pulse * boost, 0, Math.PI * 2);
+          ctx.fill();
+          for (let i = 0; i < count; i++) {
+            const p = ((inst.t * rate) + i / count) % 1;
+            const r = 5 + p * (RAD - 2);
+            ctx.beginPath();
+            ctx.arc(CX, CY, r, 0, Math.PI * 2);
+            ctx.strokeStyle = color;
+            ctx.globalAlpha = Math.max(0, Math.sin(p * Math.PI) * (1 - p * 0.55) * 0.92 * curveAlpha);
+            ctx.lineWidth = (2.8 * (1 - p * 0.3)) * boost;
+            ctx.stroke();
+          }
+        } else if (kind === 'circle') {
+          const r = RAD * 0.9;
+          ctx.beginPath();
+          ctx.arc(CX, CY, r, 0, Math.PI * 2);
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = 0.18 * curveAlpha;
+          ctx.lineWidth = 2.8 * boost;
+          ctx.stroke();
+          const headAng = (inst.phase / (2 * Math.PI * r)) * Math.PI * 2 - Math.PI / 2;
+          const arcs = inst.state === 'working' ? 2 : 1;
+          const span = inst.state === 'waiting' ? 1.1 : (inst.state === 'working' ? 1.55 : 2.1);
+          for (let a = 0; a < arcs; a++) {
+            const base = headAng + (a * Math.PI * 2) / arcs;
+            const segs = 20;
+            for (let i = 0; i < segs; i++) {
+              const f0 = i / segs, f1 = (i + 1) / segs;
+              ctx.beginPath();
+              ctx.arc(CX, CY, r, base - span * (1 - f0), base - span * (1 - f1));
+              ctx.strokeStyle = color;
+              ctx.globalAlpha = Math.pow(f1, 1.7) * curveAlpha;
+              ctx.lineWidth = (2.2 + 1.5 * f1) * boost;
+              ctx.lineCap = 'round';
+              ctx.stroke();
+            }
+            ctx.globalAlpha = curveAlpha;
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(CX + Math.cos(base) * r, CY + Math.sin(base) * r, 2.6 * boost, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (kind === 'mix_3b_super') {
+          const pts = inst.curPts;
+          if (pts) {
+            const isWork = inst.state === 'working';
+            let workMix = isWork ? 1 : 0;
+            if (inst.morphStart >= 0) {
+              const e = easeOut((inst.t - inst.morphStart) / inst.morphDur);
+              workMix = isWork ? e : (1 - e);
+            }
+            const totalLen = (inst.toPts && inst.toPts.totalLen) || 140;
+            if (Math.abs(inst.rot) > 1e-4) { ctx.translate(CX, CY); ctx.rotate(inst.rot); ctx.translate(-CX, -CY); }
+            ctx.beginPath();
+            ctx.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < N; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+            ctx.closePath();
+            ctx.strokeStyle = color;
+            ctx.globalAlpha = 0.16 * curveAlpha;
+            ctx.lineWidth = (2.2 + 0.6 * workMix) * boost;
+            ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+            ctx.stroke();
+
+            if (workMix > 0.02) {
+              const headIdx = ((inst.phase / totalLen) % 1) * N;
+              const tailC = Math.floor(N * 0.44);
+              ctx.lineCap = 'round';
+              for (let s = 0; s < tailC; s += 3) {
+                const frac = s / tailC;
+                const i0 = (Math.floor(headIdx - tailC + s) % N + N) % N;
+                const i1 = (Math.floor(headIdx - tailC + s + 3) % N + N) % N;
+                ctx.beginPath(); ctx.moveTo(pts[i0][0], pts[i0][1]); ctx.lineTo(pts[i1][0], pts[i1][1]);
+                ctx.strokeStyle = color;
+                ctx.globalAlpha = Math.pow(frac, 1.8) * 0.95 * workMix * curveAlpha;
+                ctx.lineWidth = (2.2 + 1.5 * frac) * boost;
+                ctx.stroke();
+              }
+              const hI = (Math.floor(headIdx) % N + N) % N;
+              ctx.globalAlpha = workMix * curveAlpha; ctx.fillStyle = color;
+              ctx.beginPath(); ctx.arc(pts[hI][0], pts[hI][1], 2.6 * boost, 0, Math.PI * 2); ctx.fill();
+            }
+            const bodyMix = 1 - workMix;
+            if (bodyMix > 0.02) {
+              const tailC = inst.state === 'waiting' ? 20 : 28;
+              ctx.lineCap = 'round';
+              for (let b = 0; b < 3; b++) {
+                const headIdx = (((inst.phase / totalLen) + b / 3) % 1) * N;
+                for (let s = 0; s < tailC; s += 3) {
+                  const frac = s / tailC;
+                  const i0 = (Math.floor(headIdx - tailC + s) % N + N) % N;
+                  const i1 = (Math.floor(headIdx - tailC + s + 3) % N + N) % N;
+                  ctx.beginPath(); ctx.moveTo(pts[i0][0], pts[i0][1]); ctx.lineTo(pts[i1][0], pts[i1][1]);
+                  ctx.strokeStyle = color;
+                  ctx.globalAlpha = Math.pow(frac, 1.8) * 0.85 * bodyMix * curveAlpha;
+                  ctx.lineWidth = (1.8 + 1.4 * frac) * boost;
+                  ctx.stroke();
+                }
+                const hI = (Math.floor(headIdx) % N + N) % N;
+                ctx.globalAlpha = bodyMix * curveAlpha; ctx.fillStyle = color;
+                ctx.beginPath(); ctx.arc(pts[hI][0], pts[hI][1], 2.9 * boost, 0, Math.PI * 2); ctx.fill();
+              }
+            }
+          }
+        } else {
+          // rose / knot path curve
+          const pts = inst.curPts;
+          if (pts) {
+            const totalLen = (inst.toPts && inst.toPts.totalLen) || 140;
+            const sp = PARAMS[inst.state] || PARAMS.working;
+            if (Math.abs(inst.rot) > 1e-4) { ctx.translate(CX, CY); ctx.rotate(inst.rot); ctx.translate(-CX, -CY); }
+            ctx.beginPath();
+            ctx.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < N; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+            ctx.closePath();
+            ctx.strokeStyle = color;
+            ctx.globalAlpha = 0.16 * curveAlpha;
+            ctx.lineWidth = 2.8 * boost;
+            ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+            ctx.stroke();
+
+            const headIdx = ((inst.phase / totalLen) % 1) * N;
+            const tailC = Math.max(12, Math.floor(N * sp.tail));
+            ctx.lineCap = 'round';
+            for (let s = 0; s < tailC; s += 3) {
+              const frac = s / tailC;
+              const i0 = (Math.floor(headIdx - tailC + s) % N + N) % N;
+              const i1 = (Math.floor(headIdx - tailC + s + 3) % N + N) % N;
+              ctx.beginPath(); ctx.moveTo(pts[i0][0], pts[i0][1]); ctx.lineTo(pts[i1][0], pts[i1][1]);
+              ctx.strokeStyle = color;
+              ctx.globalAlpha = Math.pow(frac, 1.8) * 0.95 * curveAlpha;
+              ctx.lineWidth = (2.2 + 1.5 * frac) * boost;
+              ctx.stroke();
+            }
+            const hI = (Math.floor(headIdx) % N + N) % N;
+            ctx.globalAlpha = curveAlpha; ctx.fillStyle = color;
+            ctx.beginPath(); ctx.arc(pts[hI][0], pts[hI][1], 2.6 * boost, 0, Math.PI * 2); ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+
+      if (inst.endType && endP > 0) {
+        const el = inst.t - inst.endStart;
+        const eb = cssSize <= 22 ? 1.35 : 1.0;
+        if (inst.endType === 'done') {
+          const e = easeOut(endP);
+          const p0 = [16, 33], p1 = [27, 44], p2 = [48, 21];
+          const l1 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+          const l2 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+          const dLen = (l1 + l2) * e;
+          ctx.strokeStyle = colors.ok;
+          ctx.lineWidth = 4.2 * eb; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+          ctx.beginPath(); ctx.moveTo(p0[0], p0[1]);
+          if (dLen <= l1) {
+            const f = dLen / l1;
+            ctx.lineTo(p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f);
+          } else {
+            ctx.lineTo(p1[0], p1[1]);
+            const f = (dLen - l1) / l2;
+            ctx.lineTo(p1[0] + (p2[0] - p1[0]) * f, p1[1] + (p2[1] - p1[1]) * f);
+          }
+          ctx.stroke();
+        } else {
+          let shakeX = 0;
+          if (el > 0.42 && el < 0.88) {
+            const s = (el - 0.42) / 0.46;
+            shakeX = Math.sin(s * Math.PI * 4) * (1 - s) * 4.2;
+          }
+          ctx.save(); ctx.translate(shakeX, 0);
+          ctx.strokeStyle = colors.err; ctx.lineWidth = 4.2 * eb; ctx.lineCap = 'round';
+          const p1 = easeOut(Math.min(1, endP * 2));
+          if (p1 > 0) { ctx.beginPath(); ctx.moveTo(19, 19); ctx.lineTo(19 + 26 * p1, 19 + 26 * p1); ctx.stroke(); }
+          const p2 = easeOut(Math.max(0, (endP - 0.45) / 0.55));
+          if (p2 > 0) { ctx.beginPath(); ctx.moveTo(45, 19); ctx.lineTo(45 - 26 * p2, 19 + 26 * p2); ctx.stroke(); }
+          ctx.restore();
+        }
+      }
+      ctx.restore();
+    }
+
+    function isVisible(cv) {
+      if (!cv.isConnected) return false;
+      const r = cv.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    }
+
+    function tick(now) {
+      rafId = 0;
+      if (document.hidden) return;
+      const dt = lastTs ? Math.min(0.05, (now - lastTs) / 1000) : 0.016;
+      lastTs = now;
+      const colors = getThemeColors(now);
+      const rm = reducedMotion();
+      let activeCount = 0;
+
+      for (const [cv, inst] of instances) {
+        if (!cv.isConnected) { instances.delete(cv); continue; }
+        if (!isVisible(cv)) continue;
+        activeCount++;
+        if (!rm) {
+          inst.t += dt;
+          const sp = PARAMS[inst.state] || PARAMS.thinking;
+          inst.phase += sp.speed * dt;
+          if (sp.rot > 0) inst.rot += sp.rot * dt;
+          else inst.rot *= Math.max(0, 1 - dt * 2.5);
+          if (inst.fromPts && inst.toPts && inst.curPts && inst.morphStart >= 0) {
+            const u = Math.min(1, (inst.t - inst.morphStart) / inst.morphDur);
+            const e = easeOut(u);
+            for (let i = 0; i < N; i++) {
+              inst.curPts[i][0] = inst.fromPts[i][0] + (inst.toPts[i][0] - inst.fromPts[i][0]) * e;
+              inst.curPts[i][1] = inst.fromPts[i][1] + (inst.toPts[i][1] - inst.fromPts[i][1]) * e;
+            }
+            if (u >= 1) inst.morphStart = -1;
+          }
+        }
+        drawOne(inst, colors);
+      }
+
+      if (activeCount > 0 && !rm) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        lastTs = 0;
+      }
+    }
+
+    function wake() {
+      if (document.hidden || rafId) return;
+      lastTs = 0;
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function scan(root = document) {
+      let found = false;
+      root.querySelectorAll('canvas.mc-anim').forEach(cv => {
+        ensureInst(cv);
+        found = true;
+      });
+      if (found) wake();
+    }
+
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) scan(); });
+    const mo = new MutationObserver(() => scan());
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+    setTimeout(() => scan(), 0);
+
+    return { scan, setState, wake };
+  })();
+
   const MSG_PAGE_SIZE = 10;
   const state = {
     meta: null,
@@ -4062,7 +4526,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       return `<span class="si-attn-dot err" title="${esc('异常/报错: ' + (summary || '需要处理'))}"></span>`;
     }
     if (st === 'running') {
-      return `<span class="si-busy" title="${esc(summary || '运行中')}"></span>`;
+      return `<canvas class="mc-anim si-busy-cv" data-curve="ripple" data-state="thinking" width="15" height="15" title="${esc(summary || '运行中')}"></canvas>`;
     }
     if (st === 'waiting_bg') {
       return `<span class="si-bg-dot" title="${esc(summary || '后台任务运行中')}"></span>`;
@@ -4854,7 +5318,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           <div class="sess-item preparing" aria-disabled="true">
             <div class="si-row1">
               <span class="si-title">${esc(s.title)}</span>
-              <span class="si-busy" title="准备中"></span>
+              <canvas class="mc-anim si-busy-cv" data-curve="ripple" data-state="working" width="15" height="15" title="准备中"></canvas>
               <span class="si-time">准备中</span>
             </div>
             <div class="si-row2">
@@ -6181,8 +6645,23 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   }
 
+  let _workingEndTimer = null;
+  let _workingLastCid = null;
+
+  function inferWorkingCurveState(label, curS, resPending) {
+    if (state.pendingPrompt || resPending) return 'waiting';
+    const s = String(label || '');
+    if (/等待|确认|审批|排队|approval|confirm|waiting|prompt|信使/i.test(s)) return 'waiting';
+    if (/思考|推理|分析|规划|正在启动|thinking|thought|planning|analyz/i.test(s)) return 'thinking';
+    return 'working';
+  }
+
   function renderWorkingPill(act) {
     const curS = currentSession();
+    const curCid = curS ? curS.conv_id : null;
+    const switchedConv = curCid !== _workingLastCid;
+    _workingLastCid = curCid;
+
     const resPending = Boolean(
       curS && curS.is_resident
       && (state.pendingSends[curS.conv_id] || []).some(p => !p.failed)
@@ -6196,9 +6675,33 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const prevErrMsg = state.activity.error?.message || '';
     state.activity = { busy, label, error: paneErr };
     const pill = $('#workingPill');
+    const wCanvas = $('#workingCanvas');
     if (pill) {
-      pill.classList.toggle('show', busy);
-      if (busy) $('#workingLabel').textContent = label;
+      if (busy) {
+        if (_workingEndTimer) { clearTimeout(_workingEndTimer); _workingEndTimer = null; }
+        pill.classList.add('show');
+        $('#workingLabel').textContent = label;
+        const cState = inferWorkingCurveState(label, curS, resPending);
+        if (wCanvas) CurveLoader.setState(wCanvas, cState);
+      } else if (!switchedConv && wasBusy) {
+        // Brief Done / Error morph transition before hiding pill
+        if (_workingEndTimer) { clearTimeout(_workingEndTimer); _workingEndTimer = null; }
+        pill.classList.add('show');
+        if (paneErr) {
+          $('#workingLabel').textContent = '执行遇到错误';
+          if (wCanvas) CurveLoader.setState(wCanvas, 'error', true);
+        } else {
+          $('#workingLabel').textContent = '已完成';
+          if (wCanvas) CurveLoader.setState(wCanvas, 'done', true);
+        }
+        _workingEndTimer = setTimeout(() => {
+          _workingEndTimer = null;
+          if (!state.activity.busy) pill.classList.remove('show');
+        }, paneErr ? 1100 : 1200);
+      } else {
+        if (_workingEndTimer) { clearTimeout(_workingEndTimer); _workingEndTimer = null; }
+        pill.classList.remove('show');
+      }
     }
     const errCard = $('#paneErrCard');
     if (errCard) {
@@ -6531,7 +7034,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
       const remOlder = Math.max(0, state.msgTotal - msgs.length);
       const olderBarHtml = remOlder > 0
-        ? `<div class="load-older-bar"><button type="button" class="load-older-btn" id="loadOlderBtn" ${state.loadingOlder ? 'disabled' : ''}>${state.loadingOlder ? '正在加载更早的消息…' : `↑ 下拉加载更早 ${Math.min(MSG_PAGE_SIZE, remOlder)} 条（还有 ${remOlder} 条）`}</button></div>`
+        ? `<div class="load-older-bar"><button type="button" class="load-older-btn" id="loadOlderBtn" ${state.loadingOlder ? 'disabled' : ''}>${state.loadingOlder ? '<canvas class="mc-anim" data-curve="circle" data-state="working" width="14" height="14" style="margin-right:6px"></canvas>正在加载更早的消息…' : `↑ 下拉加载更早 ${Math.min(MSG_PAGE_SIZE, remOlder)} 条（还有 ${remOlder} 条）`}</button></div>`
         : (state.msgTotal > MSG_PAGE_SIZE ? `<div class="msg-sys-divider"><span>已到对话最早消息</span></div>` : '');
 
       const sqIds = new Set(serverQueued.map(x => x.id));
@@ -6550,7 +7053,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             : (isCompact ? '正在压缩上下文…' : '已发送，等待处理'));
         const msgCls = isWaitingInQueue ? 'queued' : 'sent-wait';
         const tagCls = isWaitingInQueue ? '' : ' sent';
-        return `<div class="msg user ${msgCls}" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag${tagCls}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
+        const qIcon = isWaitingInQueue
+          ? '<canvas class="mc-anim" data-curve="circle" data-state="waiting" width="13" height="13"></canvas>'
+          : '<canvas class="mc-anim" data-curve="circle" data-state="thinking" width="13" height="13"></canvas>';
+        return `<div class="msg user ${msgCls}" data-qid="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag${tagCls}">${qIcon}${statusTxt}</span><span>· ${esc(tStr)}</span></div></div>`;
       }).join('');
       const serverQueuedHtml = serverQueued.map(p => {
         const tStr = fmtMsgTime(new Date(p.ts).toISOString());
@@ -6561,7 +7067,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         const retryBtn = hasErr
           ? `<button type="button" class="q-btn" data-q-retry="${esc(p.id)}" title="重新发送">↻ 重发</button>`
           : '';
-        return `<div class="msg user ${hasErr ? 'send-err' : 'queued'}" data-sq-id="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag ${hasErr ? 'err' : ''}"><i></i>${statusTxt}</span><span>· ${esc(tStr)}</span><span class="q-acts">${retryBtn}<button type="button" class="q-btn" data-q-edit="${esc(p.id)}" title="撤回并编辑重发">✎ 编辑</button><button type="button" class="q-btn danger" data-q-cancel="${esc(p.id)}" title="取消发送">✕ 取消</button></span></div></div>`;
+        const sqIcon = hasErr
+          ? '<i></i>'
+          : '<canvas class="mc-anim" data-curve="circle" data-state="waiting" width="13" height="13"></canvas>';
+        return `<div class="msg user ${hasErr ? 'send-err' : 'queued'}" data-sq-id="${esc(p.id)}"><div class="msg-user-bubble">${renderUserBubbleHtml(p.text)}</div><div class="msg-meta"><span class="queued-tag ${hasErr ? 'err' : ''}">${sqIcon}${statusTxt}</span><span>· ${esc(tStr)}</span><span class="q-acts">${retryBtn}<button type="button" class="q-btn" data-q-edit="${esc(p.id)}" title="撤回并编辑重发">✎ 编辑</button><button type="button" class="q-btn danger" data-q-cancel="${esc(p.id)}" title="取消发送">✕ 取消</button></span></div></div>`;
       }).join('');
       const launchReplyPhHtml = showLaunchReplyPh
         ? renderLaunchReplyPlaceholderHtml(

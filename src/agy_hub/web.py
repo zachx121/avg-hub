@@ -701,6 +701,8 @@ def _dispatch_push_event(
             return
         if kind == "turn_complete" and conv_id and _hub.get_spawned_by(conv_id):
             return
+        if conv_id and kind in ("attention", "turn_complete") and _is_conv_muted_for_push(conv_id):
+            return
         if _is_client_watching_conv(conv_id):
             return
         cool_key = f"{kind}:{conv_id or tag}"
@@ -876,8 +878,12 @@ def _save_read_state_unlocked(baseline_ts: float, sessions_map: Dict[str, Dict[s
         except (TypeError, ValueError):
             read_at = 0.0
         manual_unread = bool(v.get("manual_unread", False))
-        if read_at > 0 or manual_unread:
-            clean_sessions[ck] = {"read_at": read_at, "manual_unread": manual_unread}
+        has_muted = isinstance(v.get("muted"), bool)
+        if read_at > 0 or manual_unread or has_muted:
+            entry: Dict[str, Any] = {"read_at": read_at, "manual_unread": manual_unread}
+            if has_muted:
+                entry["muted"] = bool(v["muted"])
+            clean_sessions[ck] = entry
     data = {"baseline_ts": float(baseline_ts), "sessions": clean_sessions}
     try:
         _READ_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -910,10 +916,13 @@ def _load_read_state() -> Dict[str, Any]:
                                 read_at = float(v.get("read_at") or 0.0)
                             except (TypeError, ValueError):
                                 read_at = 0.0
-                            clean_sess[ck] = {
+                            entry: Dict[str, Any] = {
                                 "read_at": read_at,
                                 "manual_unread": bool(v.get("manual_unread", False)),
                             }
+                            if isinstance(v.get("muted"), bool):
+                                entry["muted"] = v["muted"]
+                            clean_sess[ck] = entry
                     if baseline <= 0:
                         baseline = time.time()
                         return _save_read_state_unlocked(baseline, clean_sess)
@@ -924,14 +933,40 @@ def _load_read_state() -> Dict[str, Any]:
         return _save_read_state_unlocked(time.time(), {})
 
 
+def _is_session_muted(item: Dict[str, Any], read_state: Dict[str, Any]) -> bool:
+    cid = str(item.get("conv_id") or "").strip()
+    sessions_map = read_state.get("sessions") or {}
+    rec = sessions_map.get(cid) if cid else None
+    if isinstance(rec, dict) and isinstance(rec.get("muted"), bool):
+        return bool(rec["muted"])
+    return bool(item.get("is_resident"))
+
+
+def _is_conv_muted_for_push(conv_id: str) -> bool:
+    cid = str(conv_id or "").strip()
+    if not cid:
+        return False
+    try:
+        rs = _load_read_state()
+        rec = (rs.get("sessions") or {}).get(cid)
+        if isinstance(rec, dict) and isinstance(rec.get("muted"), bool):
+            return bool(rec["muted"])
+    except Exception:
+        pass
+    return False
+
+
 def _set_session_read_state(
     conv_id: str,
-    unread: bool,
+    unread: Optional[bool] = None,
     read_at: Optional[float] = None,
+    muted: Optional[bool] = None,
+    *,
+    is_resident: bool = False,
 ) -> Dict[str, Any]:
     cid = str(conv_id or "").strip()
     if not cid:
-        return {"conv_id": "", "unread": False, "manual_unread": False, "read_at": 0.0}
+        return {"conv_id": "", "unread": False, "manual_unread": False, "read_at": 0.0, "muted": False}
     cur = _load_read_state()
     with _READ_STATE_LOCK:
         baseline = float(cur.get("baseline_ts") or time.time())
@@ -941,44 +976,72 @@ def _set_session_read_state(
             prev_read_at = float(prev.get("read_at") or 0.0)
         except (TypeError, ValueError):
             prev_read_at = 0.0
-        if unread:
-            new_rec = {"read_at": prev_read_at, "manual_unread": True}
-        else:
-            now_ts = time.time()
-            try:
-                req_ts = float(read_at) if read_at is not None else 0.0
-            except (TypeError, ValueError):
-                req_ts = 0.0
-            # Guard against absurd future timestamps from skewed clocks (allow at most +60s)
-            if req_ts > now_ts + 60.0:
-                req_ts = now_ts
-            new_rec = {"read_at": max(prev_read_at, req_ts, now_ts), "manual_unread": False}
+        now_ts = time.time()
+        try:
+            req_ts = float(read_at) if read_at is not None else 0.0
+        except (TypeError, ValueError):
+            req_ts = 0.0
+        # Guard against absurd future timestamps from skewed clocks (allow at most +60s)
+        if req_ts > now_ts + 60.0:
+            req_ts = now_ts
+
+        new_rec: Dict[str, Any] = {
+            "read_at": prev_read_at,
+            "manual_unread": bool(prev.get("manual_unread", False)),
+        }
+        if isinstance(prev.get("muted"), bool):
+            new_rec["muted"] = prev["muted"]
+
+        if isinstance(muted, bool):
+            new_rec["muted"] = muted
+            # Muting overrides/clears unread; unmuting advances watermark so old history does not immediately flash unread
+            new_rec["manual_unread"] = False
+            new_rec["read_at"] = max(prev_read_at, req_ts, now_ts)
+
+        effective_muted = new_rec["muted"] if isinstance(new_rec.get("muted"), bool) else bool(is_resident)
+
+        if unread is True:
+            # Mute has higher priority than manual unread
+            if effective_muted:
+                new_rec["manual_unread"] = False
+            else:
+                new_rec["manual_unread"] = True
+        elif unread is False:
+            new_rec["manual_unread"] = False
+            new_rec["read_at"] = max(prev_read_at, req_ts, now_ts)
+
         sessions_map[cid] = new_rec
         _save_read_state_unlocked(baseline, sessions_map)
+        final_manual = False if effective_muted else bool(new_rec["manual_unread"])
         return {
             "conv_id": cid,
-            "unread": bool(new_rec["manual_unread"]),
-            "manual_unread": bool(new_rec["manual_unread"]),
+            "unread": final_manual,
+            "manual_unread": final_manual,
             "read_at": float(new_rec["read_at"]),
+            "muted": effective_muted,
         }
 
 
-def _compute_session_unread(item: Dict[str, Any], read_state: Dict[str, Any]) -> Tuple[bool, bool, float]:
+def _compute_session_unread(item: Dict[str, Any], read_state: Dict[str, Any]) -> Tuple[bool, bool, float, bool]:
     cid = str(item.get("conv_id") or "").strip()
     if not cid or cid.startswith("pending-") or ":pending-" in cid:
-        return False, False, 0.0
+        return False, False, 0.0, False
     sessions_map = read_state.get("sessions") or {}
     rec = sessions_map.get(cid) or {}
-    manual_unread = bool(rec.get("manual_unread", False))
     try:
         read_at = float(rec.get("read_at") or 0.0)
     except (TypeError, ValueError):
         read_at = 0.0
+    # Mute has highest priority: suppresses both manual unread and automatic unread
+    is_muted = _is_session_muted(item, read_state)
+    if is_muted:
+        return False, False, read_at, True
+    manual_unread = bool(rec.get("manual_unread", False))
     if manual_unread:
-        return True, True, read_at
+        return True, True, read_at, False
     # Suppress automatic unread while agent is still actively working (no final reply yet)
     if str(item.get("ui_state") or "").strip().lower() == "running":
-        return False, False, read_at
+        return False, False, read_at, False
     try:
         baseline = float(read_state.get("baseline_ts") or 0.0)
     except (TypeError, ValueError):
@@ -995,7 +1058,7 @@ def _compute_session_unread(item: Dict[str, Any], read_state: Dict[str, Any]) ->
     watermark = max(read_at, baseline)
     # 0.5s tolerance avoids float rounding / same-second write jitter
     is_unread = activity_ts > (watermark + 0.5)
-    return is_unread, False, read_at
+    return is_unread, False, read_at, False
 
 
 def _set_session_project(conv_id: str, project: str, order: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -7871,13 +7934,14 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             read_state = _load_read_state()
             enriched_items = []
             for it in items:
-                is_unread, manual_unread, read_at = _compute_session_unread(it, read_state)
+                is_unread, manual_unread, read_at, is_muted = _compute_session_unread(it, read_state)
                 enriched_items.append({
                     **it,
                     "project": proj_assigns.get(it.get("conv_id", ""), ""),
                     "unread": is_unread,
                     "manual_unread": manual_unread,
                     "read_at": read_at,
+                    "muted": is_muted,
                 })
             items = enriched_items
             try:
@@ -8166,9 +8230,17 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
         if m_read:
             conv_id = urllib.parse.unquote(m_read.group(1))
             body = self._read_json_body()
-            want_unread = bool(body.get("unread", False))
+            want_unread = bool(body.get("unread")) if "unread" in body else None
+            want_muted = body.get("muted") if isinstance(body.get("muted"), bool) else None
             raw_read_at = body.get("read_at")
-            saved = _set_session_read_state(conv_id, unread=want_unread, read_at=raw_read_at)
+            is_res = bool(body.get("is_resident", False))
+            saved = _set_session_read_state(
+                conv_id,
+                unread=want_unread,
+                read_at=raw_read_at,
+                muted=want_muted,
+                is_resident=is_res,
+            )
             self._send_json({"ok": True, **saved})
             return
 

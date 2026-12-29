@@ -667,6 +667,14 @@ body.sess-dragging-unpinned .pinned-drop-zone:not(.drop-target) {
   font-size: 9.5px; font-weight: 650; line-height: 1;
   font-variant-numeric: tabular-nums; flex-shrink: 0;
 }
+.si-muted-ico {
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--ink3); opacity: .58; flex-shrink: 0;
+}
+.si-muted-ico svg {
+  width: 11px; height: 11px; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
 .si-time {
   font-size: 11px; color: var(--ink3); flex-shrink: 0;
   font-variant-numeric: tabular-nums;
@@ -5357,8 +5365,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const itemPickId = makeItemPickId(secKey, s.conv_id);
       const active = (s.conv_id === state.selectedId && secKey === activeSec) ? ' active' : '';
       const picked = itemPickId === state.pickId ? ' pick-focus' : '';
-      const unreadCls = s.unread ? ' is-unread' : '';
-      const unreadDotHtml = s.unread ? '<span class="si-unread-badge" title="未读">1</span>' : '';
+      const unreadCls = (!s.muted && s.unread) ? ' is-unread' : '';
+      const unreadDotHtml = s.muted
+        ? '<span class="si-muted-ico" title="已静音"><svg viewBox="0 0 24 24"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg></span>'
+        : (s.unread ? '<span class="si-unread-badge" title="未读">1</span>' : '');
       const statusBadgeHtml = renderSessionStatusDot(s);
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
@@ -6078,6 +6088,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   async function markSessionUnread(convId) {
     if (!convId || convId.startsWith('pending-') || convId.includes(':pending-')) return;
     const s = state.sessions.find(x => x.conv_id === convId);
+    if (s && s.muted) {
+      toast('该对话已静音，请先取消静音');
+      return;
+    }
     if (s) {
       s.unread = true;
       s.manual_unread = true;
@@ -6085,7 +6099,23 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
     await api(`api/sessions/${encodeURIComponent(convId)}/read-state`, {
       method: 'POST',
-      body: JSON.stringify({ unread: true }),
+      body: JSON.stringify({ unread: true, is_resident: Boolean(s && s.is_resident) }),
+    });
+  }
+  async function setSessionMuted(convId, muted) {
+    if (!convId || convId.startsWith('pending-') || convId.includes(':pending-')) return;
+    const s = state.sessions.find(x => x.conv_id === convId);
+    const readAt = Math.max(Date.now() / 1000, Number((s && s.updated_at) || 0));
+    if (s) {
+      s.muted = Boolean(muted);
+      s.unread = false;
+      s.manual_unread = false;
+      s.read_at = readAt;
+      renderSessions();
+    }
+    await api(`api/sessions/${encodeURIComponent(convId)}/read-state`, {
+      method: 'POST',
+      body: JSON.stringify({ muted: Boolean(muted), read_at: readAt, is_resident: Boolean(s && s.is_resident) }),
     });
   }
   function maybeAutoMarkSelectedRead() {
@@ -6390,10 +6420,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         <svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
         <span>${s.pinned ? '取消置顶' : '置顶对话'}</span>
       </button>
+      <button class="pop-item" data-mact="toggle_mute">
+        ${s.muted
+          ? '<svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span>取消静音</span>'
+          : '<svg viewBox="0 0 24 24"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><line x1="1" y1="1" x2="23" y2="23"/></svg><span>标记为静音</span>'}
+      </button>
+      ${s.muted ? '' : `
       <button class="pop-item" data-mact="mark_unread">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>
         <span>标记为未读</span>
-      </button>
+      </button>`}
       <button class="pop-item" data-mact="rename">
         <svg viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
         <span>重命名</span>
@@ -6434,9 +6470,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         await api(`api/sessions/${encodeURIComponent(s.conv_id)}/pin`, { method: 'POST', body: JSON.stringify({ pinned: !s.pinned }) });
         toast(s.pinned ? '已取消置顶' : '已置顶');
         loadSessions();
+      } else if (act === 'toggle_mute') {
+        const nextMuted = !s.muted;
+        await setSessionMuted(s.conv_id, nextMuted);
+        toast(nextMuted ? '已标记为静音' : '已取消静音');
       } else if (act === 'mark_unread') {
         await markSessionUnread(s.conv_id);
-        toast('已标记为未读');
+        if (!s.muted) toast('已标记为未读');
       } else if (act === 'rename') {
         promptRename(s);
       } else if (act === 'copyid') {

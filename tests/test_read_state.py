@@ -24,14 +24,15 @@ class TestSessionReadState(unittest.TestCase):
         self.assertTrue(self._path.is_file())
 
         # Historical sessions before baseline are NOT unread
-        unread_old, manual_old, _ = web._compute_session_unread(
+        unread_old, manual_old, _, muted_old = web._compute_session_unread(
             {"conv_id": "old-1", "updated_at": baseline - 60.0}, rs
         )
         self.assertFalse(unread_old)
         self.assertFalse(manual_old)
+        self.assertFalse(muted_old)
 
         # New activity after baseline becomes unread
-        unread_new, manual_new, _ = web._compute_session_unread(
+        unread_new, manual_new, _, _ = web._compute_session_unread(
             {"conv_id": "new-1", "updated_at": baseline + 5.0}, rs
         )
         self.assertTrue(unread_new)
@@ -40,13 +41,13 @@ class TestSessionReadState(unittest.TestCase):
         # Marking read clears unread and advances watermark
         web._set_session_read_state("new-1", unread=False, read_at=baseline + 10.0)
         rs2 = web._load_read_state()
-        unread_after, _, _ = web._compute_session_unread(
+        unread_after, _, _, _ = web._compute_session_unread(
             {"conv_id": "new-1", "updated_at": baseline + 5.0}, rs2
         )
         self.assertFalse(unread_after)
 
         # Further newer message makes it unread again
-        unread_again, _, _ = web._compute_session_unread(
+        unread_again, _, _, _ = web._compute_session_unread(
             {"conv_id": "new-1", "updated_at": time.time() + 15.0}, rs2
         )
         self.assertTrue(unread_again)
@@ -61,7 +62,7 @@ class TestSessionReadState(unittest.TestCase):
         self.assertTrue(res["manual_unread"])
 
         rs2 = web._load_read_state()
-        unread, manual, _ = web._compute_session_unread(
+        unread, manual, _, _ = web._compute_session_unread(
             {"conv_id": "mbp:abc123", "updated_at": baseline - 100.0}, rs2
         )
         self.assertTrue(unread)
@@ -73,7 +74,7 @@ class TestSessionReadState(unittest.TestCase):
         self.assertFalse(res2["manual_unread"])
 
         # Pending placeholder sessions are never marked unread
-        u_pend, _, _ = web._compute_session_unread(
+        u_pend, _, _, _ = web._compute_session_unread(
             {"conv_id": "pending-@9", "updated_at": time.time() + 99.0}, rs2
         )
         self.assertFalse(u_pend)
@@ -83,17 +84,17 @@ class TestSessionReadState(unittest.TestCase):
         baseline = rs["baseline_ts"]
 
         # While actively working, updated_at ticks must not trigger automatic unread
-        u_run, _, _ = web._compute_session_unread(
+        u_run, _, _, _ = web._compute_session_unread(
             {"conv_id": "work-1", "updated_at": baseline + 30.0, "ui_state": "running"}, rs
         )
         self.assertFalse(u_run)
 
         # Once finished (idle) or needing attention (prompt), unread appears
-        u_done, _, _ = web._compute_session_unread(
+        u_done, _, _, _ = web._compute_session_unread(
             {"conv_id": "work-1", "updated_at": baseline + 30.0, "ui_state": "idle"}, rs
         )
         self.assertTrue(u_done)
-        u_prompt, _, _ = web._compute_session_unread(
+        u_prompt, _, _, _ = web._compute_session_unread(
             {"conv_id": "work-1", "updated_at": baseline + 30.0, "ui_state": "prompt"}, rs
         )
         self.assertTrue(u_prompt)
@@ -101,11 +102,62 @@ class TestSessionReadState(unittest.TestCase):
         # Explicit manual unread still shows even if session is running
         web._set_session_read_state("work-1", unread=True)
         rs2 = web._load_read_state()
-        u_man, m_man, _ = web._compute_session_unread(
+        u_man, m_man, _, _ = web._compute_session_unread(
             {"conv_id": "work-1", "updated_at": baseline + 30.0, "ui_state": "running"}, rs2
         )
         self.assertTrue(u_man)
         self.assertTrue(m_man)
+
+    def test_resident_default_mute_and_mute_overrides_unread(self) -> None:
+        rs = web._load_read_state()
+        baseline = rs["baseline_ts"]
+
+        # Resident messenger bots are muted by default -> never show unread
+        u_bot, m_bot, _, muted_bot = web._compute_session_unread(
+            {"conv_id": "bot-1", "is_resident": True, "updated_at": baseline + 60.0, "ui_state": "idle"}, rs
+        )
+        self.assertFalse(u_bot)
+        self.assertFalse(m_bot)
+        self.assertTrue(muted_bot)
+
+        # Even attempting manual unread on a default-muted resident bot is suppressed by mute priority
+        res_bot = web._set_session_read_state("bot-1", unread=True, is_resident=True)
+        self.assertFalse(res_bot["unread"])
+        self.assertTrue(res_bot["muted"])
+
+        # Explicitly unmuting a resident bot allows unread on subsequent new messages
+        web._set_session_read_state("bot-1", muted=False, is_resident=True)
+        rs_un = web._load_read_state()
+        u_bot_after, _, _, muted_bot_after = web._compute_session_unread(
+            {"conv_id": "bot-1", "is_resident": True, "updated_at": time.time() + 30.0, "ui_state": "idle"}, rs_un
+        )
+        self.assertTrue(u_bot_after)
+        self.assertFalse(muted_bot_after)
+
+        # Normal session: manual unread -> mute overrides & clears unread
+        web._set_session_read_state("norm-1", unread=True)
+        rs_u = web._load_read_state()
+        u1, m1, _, mu1 = web._compute_session_unread(
+            {"conv_id": "norm-1", "updated_at": baseline + 50.0}, rs_u
+        )
+        self.assertTrue(u1)
+        self.assertTrue(m1)
+        self.assertFalse(mu1)
+
+        res_m = web._set_session_read_state("norm-1", muted=True)
+        self.assertTrue(res_m["muted"])
+        self.assertFalse(res_m["unread"])
+        rs_m = web._load_read_state()
+        u2, m2, _, mu2 = web._compute_session_unread(
+            {"conv_id": "norm-1", "updated_at": time.time() + 100.0}, rs_m
+        )
+        self.assertFalse(u2)
+        self.assertFalse(m2)
+        self.assertTrue(mu2)
+        # Trying to mark unread while muted stays suppressed
+        res_try = web._set_session_read_state("norm-1", unread=True)
+        self.assertFalse(res_try["unread"])
+        self.assertTrue(res_try["muted"])
 
     def test_compact_events_ignored_for_unread_across_engines(self) -> None:
         import json
@@ -115,7 +167,7 @@ class TestSessionReadState(unittest.TestCase):
         baseline = rs["baseline_ts"]
 
         # content_updated_at takes precedence over updated_at so compact mtime bumps do not create unread
-        u_compact, _, _ = web._compute_session_unread(
+        u_compact, _, _, _ = web._compute_session_unread(
             {
                 "conv_id": "cmp-1",
                 "updated_at": baseline + 120.0,
@@ -127,7 +179,7 @@ class TestSessionReadState(unittest.TestCase):
         self.assertFalse(u_compact)
 
         # Existing real unread is preserved even after a compact bump
-        u_real, _, _ = web._compute_session_unread(
+        u_real, _, _, _ = web._compute_session_unread(
             {
                 "conv_id": "cmp-2",
                 "updated_at": baseline + 120.0,

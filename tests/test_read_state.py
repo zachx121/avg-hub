@@ -78,6 +78,35 @@ class TestSessionReadState(unittest.TestCase):
         )
         self.assertFalse(u_pend)
 
+    def test_running_session_suppresses_auto_unread_but_keeps_manual(self) -> None:
+        rs = web._load_read_state()
+        baseline = rs["baseline_ts"]
+
+        # While actively working, updated_at ticks must not trigger automatic unread
+        u_run, _, _ = web._compute_session_unread(
+            {"conv_id": "work-1", "updated_at": baseline + 30.0, "ui_state": "running"}, rs
+        )
+        self.assertFalse(u_run)
+
+        # Once finished (idle) or needing attention (prompt), unread appears
+        u_done, _, _ = web._compute_session_unread(
+            {"conv_id": "work-1", "updated_at": baseline + 30.0, "ui_state": "idle"}, rs
+        )
+        self.assertTrue(u_done)
+        u_prompt, _, _ = web._compute_session_unread(
+            {"conv_id": "work-1", "updated_at": baseline + 30.0, "ui_state": "prompt"}, rs
+        )
+        self.assertTrue(u_prompt)
+
+        # Explicit manual unread still shows even if session is running
+        web._set_session_read_state("work-1", unread=True)
+        rs2 = web._load_read_state()
+        u_man, m_man, _ = web._compute_session_unread(
+            {"conv_id": "work-1", "updated_at": baseline + 30.0, "ui_state": "running"}, rs2
+        )
+        self.assertTrue(u_man)
+        self.assertTrue(m_man)
+
 
 if __name__ == "__main__":
     unittest.main()

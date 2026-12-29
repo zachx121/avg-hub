@@ -976,6 +976,9 @@ def _compute_session_unread(item: Dict[str, Any], read_state: Dict[str, Any]) ->
         read_at = 0.0
     if manual_unread:
         return True, True, read_at
+    # Suppress automatic unread while agent is still actively working (no final reply yet)
+    if str(item.get("ui_state") or "").strip().lower() == "running":
+        return False, False, read_at
     try:
         baseline = float(read_state.get("baseline_ts") or 0.0)
     except (TypeError, ValueError):

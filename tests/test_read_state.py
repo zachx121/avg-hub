@@ -107,6 +107,84 @@ class TestSessionReadState(unittest.TestCase):
         self.assertTrue(u_man)
         self.assertTrue(m_man)
 
+    def test_compact_events_ignored_for_unread_across_engines(self) -> None:
+        import json
+        from types import SimpleNamespace
+
+        rs = web._load_read_state()
+        baseline = rs["baseline_ts"]
+
+        # content_updated_at takes precedence over updated_at so compact mtime bumps do not create unread
+        u_compact, _, _ = web._compute_session_unread(
+            {
+                "conv_id": "cmp-1",
+                "updated_at": baseline + 120.0,
+                "content_updated_at": baseline - 60.0,
+                "ui_state": "idle",
+            },
+            rs,
+        )
+        self.assertFalse(u_compact)
+
+        # Existing real unread is preserved even after a compact bump
+        u_real, _, _ = web._compute_session_unread(
+            {
+                "conv_id": "cmp-2",
+                "updated_at": baseline + 120.0,
+                "content_updated_at": baseline + 10.0,
+                "ui_state": "idle",
+            },
+            rs,
+        )
+        self.assertTrue(u_real)
+
+        # 1. AGY transcript: USER_INPUT(/compact) + CHECKPOINT must not advance content_ts past PLANNER_RESPONSE
+        agy_path = Path(self._tmp.name) / "agy.jsonl"
+        agy_lines = [
+            json.dumps({"type": "USER_INPUT", "created_at": "2026-12-29T04:00:00Z", "content": "你好"}),
+            json.dumps({"type": "PLANNER_RESPONSE", "created_at": "2026-12-29T04:00:10Z", "model": "gemini", "input_tokens": 50000}),
+            json.dumps({"type": "USER_INPUT", "created_at": "2026-12-29T05:10:00Z", "content": "<USER_REQUEST> /compact </USER_REQUEST>"}),
+            json.dumps({"type": "CHECKPOINT", "created_at": "2026-12-29T05:10:05Z", "output_tokens": 3000}),
+        ]
+        agy_path.write_text("\n".join(agy_lines) + "\n", encoding="utf-8")
+        conv_agy = SimpleNamespace(conv_id="agy-cmp", engine="agy", resident_info=None)
+        with mock.patch.object(web, "_conv_transcript_path", return_value=agy_path):
+            snip, _, _, content_ts = web._tail_latest_snippet_and_mtime(conv_agy)
+        self.assertEqual(snip, "你好")
+        self.assertAlmostEqual(content_ts, web._statusline.parse_iso_timestamp("2026-12-29T04:00:10Z"), places=1)
+
+        # 2. Claude transcript: compact_boundary + attachments + isCompactSummary + /compact user cmd ignored
+        cc_path = Path(self._tmp.name) / "cc.jsonl"
+        cc_lines = [
+            json.dumps({"type": "user", "timestamp": "2026-12-29T04:00:00Z", "message": {"role": "user", "content": "修一下 bug"}}),
+            json.dumps({"type": "assistant", "timestamp": "2026-12-29T04:00:15Z", "message": {"role": "assistant", "model": "claude-sonnet", "usage": {"input_tokens": 40000}}}),
+            json.dumps({"type": "user", "timestamp": "2026-12-29T05:10:00Z", "message": {"role": "user", "content": "<command-name>/compact</command-name>"}}),
+            json.dumps({"type": "system", "subtype": "compact_boundary", "timestamp": "2026-12-29T05:10:05Z", "compactMetadata": {"postTokens": 12000}}),
+            json.dumps({"type": "user", "isCompactSummary": True, "timestamp": "2026-12-29T05:10:06Z", "message": {"role": "user", "content": "summary"}}),
+            json.dumps({"type": "attachment", "timestamp": "2026-12-29T05:10:07Z", "attachment": {"type": "session_context"}}),
+        ]
+        cc_path.write_text("\n".join(cc_lines) + "\n", encoding="utf-8")
+        _, eff_mtime, _, cc_content_ts = web._tail_claude_snippet_and_mtime(cc_path)
+        self.assertAlmostEqual(eff_mtime, web._statusline.parse_iso_timestamp("2026-12-29T05:10:07Z"), places=1)
+        self.assertAlmostEqual(cc_content_ts, web._statusline.parse_iso_timestamp("2026-12-29T04:00:15Z"), places=1)
+
+        # 3. Codex transcript: /compact + context_compacted + compacted + token_count ignored
+        cdx_path = Path(self._tmp.name) / "cdx.jsonl"
+        cdx_lines = [
+            json.dumps({"type": "response_item", "timestamp": "2026-12-29T04:00:00Z", "payload": {"type": "message", "role": "user", "content": [{"text": "跑一下单测"}]}}),
+            json.dumps({"type": "response_item", "timestamp": "2026-12-29T04:00:20Z", "payload": {"type": "message", "role": "assistant", "content": [{"text": "全部通过"}]}}),
+            json.dumps({"type": "response_item", "timestamp": "2026-12-29T05:10:00Z", "payload": {"type": "message", "role": "user", "content": [{"text": "/compact"}]}}),
+            json.dumps({"type": "compacted", "timestamp": "2026-12-29T05:10:03Z", "payload": {"message": "summary"}}),
+            json.dumps({"type": "event_msg", "timestamp": "2026-12-29T05:10:04Z", "payload": {"type": "context_compacted"}}),
+            json.dumps({"type": "event_msg", "timestamp": "2026-12-29T05:10:05Z", "payload": {"type": "token_count", "info": {"model_context_window": 200000, "last_token_usage": {"input_tokens": 18000}}}}),
+        ]
+        cdx_path.write_text("\n".join(cdx_lines) + "\n", encoding="utf-8")
+        conv_cdx = SimpleNamespace(conv_id="cdx-cmp", engine="codex", resident_info=None)
+        with mock.patch.object(web, "_conv_transcript_path", return_value=cdx_path):
+            cdx_snip, _, _, cdx_content_ts = web._tail_latest_snippet_and_mtime(conv_cdx)
+        self.assertEqual(cdx_snip, "跑一下单测")
+        self.assertAlmostEqual(cdx_content_ts, web._statusline.parse_iso_timestamp("2026-12-29T04:00:20Z"), places=1)
+
 
 if __name__ == "__main__":
     unittest.main()

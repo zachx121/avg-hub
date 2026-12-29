@@ -984,12 +984,17 @@ def _compute_session_unread(item: Dict[str, Any], read_state: Dict[str, Any]) ->
     except (TypeError, ValueError):
         baseline = 0.0
     try:
+        content_ts = float(item.get("content_updated_at") or 0.0)
+    except (TypeError, ValueError):
+        content_ts = 0.0
+    try:
         updated_at = float(item.get("updated_at") or 0.0)
     except (TypeError, ValueError):
         updated_at = 0.0
+    activity_ts = content_ts if content_ts > 0.0 else updated_at
     watermark = max(read_at, baseline)
     # 0.5s tolerance avoids float rounding / same-second write jitter
-    is_unread = updated_at > (watermark + 0.5)
+    is_unread = activity_ts > (watermark + 0.5)
     return is_unread, False, read_at
 
 
@@ -1202,7 +1207,7 @@ _AGY_DB_MAXSTEP_CACHE: Dict[str, Tuple[Tuple[int, int, int, int], Optional[int]]
 _AGY_DB_MAXSTEP_LOCK = threading.Lock()
 _CLAUDE_MSG_CACHE: Dict[str, Tuple[int, int, int, List[Dict[str, Any]], int, Optional[Dict[str, Any]], List[Dict[str, str]], float]] = {}
 _CLAUDE_MSG_CACHE_LOCK = threading.Lock()
-_SNIPPET_CACHE: Dict[str, Tuple[int, int, str, Optional[float], float]] = {}
+_SNIPPET_CACHE: Dict[str, Tuple[int, int, str, Optional[float], float, float]] = {}
 _SNIPPET_CACHE_LOCK = threading.Lock()
 
 # Server-managed outgoing queue for busy sessions (persisted to disk so restarts never drop queued messages)
@@ -1340,7 +1345,7 @@ def _idle_auto_compact_loop(tmux_session: str) -> None:
                     if _get_conv_queue(cid):
                         continue
                     try:
-                        _, mtime, ctx_pct = _tail_latest_snippet_and_mtime(conv)
+                        _, mtime, ctx_pct, _ = _tail_latest_snippet_and_mtime(conv)
                     except Exception:
                         continue
                     if ctx_pct is None or ctx_pct < min_ctx:
@@ -1928,11 +1933,18 @@ def _apply_agent_message_filter(
     return annotated, adj_total, hidden_count
 
 
-def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float, Optional[float]]:
-    """Fast O(1) tail read of transcript to get the latest user message snippet, live mtime, and context pct."""
+def _is_compact_command_text(text: str) -> bool:
+    s = (text or "").strip().lower()
+    if not s:
+        return False
+    return s == "/compact" or s.startswith("/compact ") or "<command-name>/compact</command-name>" in s
+
+
+def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float, Optional[float], float]:
+    """Fast O(1) tail read of transcript to get latest snippet, mtime, context pct, and non-compact content timestamp."""
     path = _conv_transcript_path(conv)
     if not path or not path.is_file():
-        return "", 0.0, None
+        return "", 0.0, None, 0.0
     try:
         st = path.stat()
         mtime = float(st.st_mtime)
@@ -1940,107 +1952,146 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
         with _SNIPPET_CACHE_LOCK:
             cached = _SNIPPET_CACHE.get(key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-                return ("" if conv.resident_info else cached[2]), mtime, cached[3]
-        read_size = min(st.st_size, 131072)
-        with open(path, "rb") as f:
-            if st.st_size > read_size:
-                f.seek(st.st_size - read_size)
-            chunk = f.read(read_size).decode("utf-8", errors="replace")
-    except OSError:
-        return "", 0.0, None
-
-    snippet = ""
-    fallback_snippet = ""
-    ctx_pct: Optional[float] = None
-    post_compact_tok: Optional[int] = None
-    want_snippet = not bool(conv.resident_info)
-    spawned_by = _hub.get_spawned_by(conv.conv_id) if want_snippet else ""
-    lines = chunk.splitlines()
-    # Drop potentially split first line if we seeked mid-file
-    if st.st_size > 131072 and lines:
-        lines = lines[1:]
-    for ln in reversed(lines):
-        ln = ln.strip()
-        if not ln:
-            continue
-        try:
-            obj = json.loads(ln)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        if conv.engine == "codex":
-            rtype = obj.get("type")
-            pl = obj.get("payload")
-            if ctx_pct is None and rtype == "event_msg" and isinstance(pl, dict) and pl.get("type") == "token_count":
-                info = pl.get("info")
-                if isinstance(info, dict):
-                    max_w = int(info.get("model_context_window") or 0)
-                    last_u = info.get("last_token_usage")
-                    if isinstance(last_u, dict) and max_w > 0:
-                        used = int(last_u.get("input_tokens") or 0) or int(last_u.get("total_tokens") or 0)
-                        if used > 0:
-                            ci = _build_context_info(used, max_w)
+                return ("" if conv.resident_info else cached[2]), mtime, cached[3], cached[5]
+        snippet = ""
+        fallback_snippet = ""
+        ctx_pct: Optional[float] = None
+        post_compact_tok: Optional[int] = None
+        content_ts: float = 0.0
+        want_snippet = not bool(conv.resident_info)
+        spawned_by = _hub.get_spawned_by(conv.conv_id) if want_snippet else ""
+        for chunk_size in (131072, 524288):
+            read_size = min(st.st_size, chunk_size)
+            with open(path, "rb") as f:
+                if st.st_size > read_size:
+                    f.seek(st.st_size - read_size)
+                chunk = f.read(read_size).decode("utf-8", errors="replace")
+            lines = chunk.splitlines()
+            # Drop potentially split first line if we seeked mid-file
+            if st.st_size > read_size and lines:
+                lines = lines[1:]
+            for ln in reversed(lines):
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    obj = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                if conv.engine == "codex":
+                    rtype = obj.get("type")
+                    pl = obj.get("payload")
+                    if ctx_pct is None and rtype == "event_msg" and isinstance(pl, dict) and pl.get("type") == "token_count":
+                        info = pl.get("info")
+                        if isinstance(info, dict):
+                            max_w = int(info.get("model_context_window") or 0)
+                            last_u = info.get("last_token_usage")
+                            if isinstance(last_u, dict) and max_w > 0:
+                                used = int(last_u.get("input_tokens") or 0) or int(last_u.get("total_tokens") or 0)
+                                if used > 0:
+                                    ci = _build_context_info(used, max_w)
+                                    if ci:
+                                        ctx_pct = float(ci["used_pct"])
+                    elif rtype == "response_item" and isinstance(pl, dict):
+                        ptype = pl.get("type")
+                        is_content_item = False
+                        if ptype == "message":
+                            role = pl.get("role")
+                            if role == "user":
+                                items = pl.get("content")
+                                parts = [it.get("text", "") for it in items if isinstance(it, dict)] if isinstance(items, list) else ([items] if isinstance(items, str) else [])
+                                txt = " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
+                                is_boilerplate = txt.startswith(("# AGENTS.md", "<environment_context>", "<permissions instructions>", "<collaboration_mode>", "<turn_aborted>"))
+                                is_compact_cmd = _is_compact_command_text(txt)
+                                if txt and not is_boilerplate and not is_compact_cmd:
+                                    is_content_item = True
+                                    if want_snippet and not snippet:
+                                        ag_info = _classify_agent_message(txt, spawned_by)
+                                        if ag_info and ag_info["hidden"]:
+                                            if not fallback_snippet:
+                                                fallback_snippet = _hub.sanitize_one_line(txt)[:120]
+                                        else:
+                                            snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
+                            elif role == "assistant":
+                                is_content_item = True
+                        elif ptype in ("reasoning", "function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"):
+                            is_content_item = True
+                        if is_content_item and content_ts == 0.0:
+                            ts_val = _statusline.parse_iso_timestamp(str(obj.get("timestamp") or ""))
+                            if ts_val:
+                                content_ts = float(ts_val)
+                    elif content_ts == 0.0 and rtype == "event_msg" and isinstance(pl, dict):
+                        ev_t = pl.get("type")
+                        if ev_t in ("agent_message", "task_complete", "turn_aborted") or (
+                            ev_t == "user_message" and not _is_compact_command_text(str(pl.get("message") or ""))
+                        ):
+                            ts_val = _statusline.parse_iso_timestamp(str(obj.get("timestamp") or ""))
+                            if ts_val:
+                                content_ts = float(ts_val)
+                else:
+                    stype = str(obj.get("type") or "").upper()
+                    is_compact_event = False
+                    if stype == "CHECKPOINT":
+                        is_compact_event = True
+                        if ctx_pct is None and post_compact_tok is None:
+                            # Immediately after /compact, estimate post-compact context from checkpoint summary + base prompt overhead
+                            out_tok = max(int(obj.get("output_tokens") or 0), 0)
+                            post_compact_tok = out_tok + 15000
+                    elif ctx_pct is None and stype == "PLANNER_RESPONSE":
+                        max_w = _infer_agy_context_window(str(obj.get("model") or ""))
+                        if post_compact_tok is not None:
+                            ci = _build_context_info(post_compact_tok, max_w)
                             if ci:
                                 ctx_pct = float(ci["used_pct"])
-            elif want_snippet and not snippet and rtype == "response_item" and isinstance(pl, dict):
-                if pl.get("type") == "message" and pl.get("role") == "user":
-                    items = pl.get("content")
-                    parts = [it.get("text", "") for it in items if isinstance(it, dict)] if isinstance(items, list) else ([items] if isinstance(items, str) else [])
-                    txt = " ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
-                    if txt and not txt.startswith(("# AGENTS.md", "<environment_context>", "<permissions instructions>", "<collaboration_mode>", "<turn_aborted>")):
-                        ag_info = _classify_agent_message(txt, spawned_by)
-                        if ag_info and ag_info["hidden"]:
-                            if not fallback_snippet:
-                                fallback_snippet = _hub.sanitize_one_line(txt)[:120]
                         else:
-                            snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
-        else:
-            stype = str(obj.get("type") or "").upper()
-            if ctx_pct is None and stype == "CHECKPOINT" and post_compact_tok is None:
-                # Immediately after /compact, estimate post-compact context from checkpoint summary + base prompt overhead
-                out_tok = max(int(obj.get("output_tokens") or 0), 0)
-                post_compact_tok = out_tok + 15000
-            elif ctx_pct is None and stype == "PLANNER_RESPONSE":
-                max_w = _infer_agy_context_window(str(obj.get("model") or ""))
-                if post_compact_tok is not None:
-                    ci = _build_context_info(post_compact_tok, max_w)
-                    if ci:
-                        ctx_pct = float(ci["used_pct"])
-                else:
-                    in_tok = int(obj.get("input_tokens") or 0)
-                    cache_tok = int(obj.get("cache_read_tokens") or 0)
-                    if in_tok + cache_tok > 0:
-                        ci = _build_context_info(in_tok + cache_tok, max_w)
-                        if ci:
-                            ctx_pct = float(ci["used_pct"])
-            elif want_snippet and not snippet and stype in ("USER_INPUT", "USER_MESSAGE", "USER"):
-                txt = _extract_agy_user_text(obj)
-                if txt:
-                    ag_info = _classify_agent_message(txt, spawned_by)
-                    if ag_info and ag_info["hidden"]:
-                        if not fallback_snippet:
-                            fallback_snippet = _hub.sanitize_one_line(txt)[:120]
-                    else:
-                        snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
-            elif want_snippet and not snippet and stype == "GENERIC":
-                src = str(obj.get("source") or "").upper()
-                content = obj.get("content")
-                if (
-                    isinstance(content, str)
-                    and src in ("USER", "USER_EXPLICIT")
-                    and not content.startswith("Created At:")
-                ):
-                    txt = _strip_system_tags(content)
-                    if txt and not txt.startswith("[Message] timestamp="):
-                        ag_info = _classify_agent_message(txt, spawned_by)
-                        if ag_info and ag_info["hidden"]:
-                            if not fallback_snippet:
-                                fallback_snippet = _hub.sanitize_one_line(txt)[:120]
-                        else:
-                            snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
-        if (snippet or not want_snippet) and ctx_pct is not None:
-            break
+                            in_tok = int(obj.get("input_tokens") or 0)
+                            cache_tok = int(obj.get("cache_read_tokens") or 0)
+                            if in_tok + cache_tok > 0:
+                                ci = _build_context_info(in_tok + cache_tok, max_w)
+                                if ci:
+                                    ctx_pct = float(ci["used_pct"])
+                    elif stype in ("USER_INPUT", "USER_MESSAGE", "USER"):
+                        txt = _extract_agy_user_text(obj)
+                        if _is_compact_command_text(txt):
+                            is_compact_event = True
+                        elif want_snippet and not snippet and txt:
+                            ag_info = _classify_agent_message(txt, spawned_by)
+                            if ag_info and ag_info["hidden"]:
+                                if not fallback_snippet:
+                                    fallback_snippet = _hub.sanitize_one_line(txt)[:120]
+                            else:
+                                snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
+                    elif stype == "GENERIC":
+                        src = str(obj.get("source") or "").upper()
+                        content = obj.get("content")
+                        if (
+                            isinstance(content, str)
+                            and src in ("USER", "USER_EXPLICIT")
+                            and not content.startswith("Created At:")
+                        ):
+                            txt = _strip_system_tags(content)
+                            if _is_compact_command_text(txt):
+                                is_compact_event = True
+                            elif want_snippet and not snippet and txt and not txt.startswith("[Message] timestamp="):
+                                ag_info = _classify_agent_message(txt, spawned_by)
+                                if ag_info and ag_info["hidden"]:
+                                    if not fallback_snippet:
+                                        fallback_snippet = _hub.sanitize_one_line(txt)[:120]
+                                else:
+                                    snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
+                    if not is_compact_event and content_ts == 0.0:
+                        ts_val = _statusline.parse_iso_timestamp(str(obj.get("created_at") or obj.get("timestamp") or ""))
+                        if ts_val:
+                            content_ts = float(ts_val)
+                if (snippet or not want_snippet) and ctx_pct is not None and content_ts > 0.0:
+                    break
+            if ((snippet or not want_snippet) and ctx_pct is not None and content_ts > 0.0) or read_size >= st.st_size:
+                break
+    except OSError:
+        return "", 0.0, None, 0.0
+
     if not snippet and fallback_snippet:
         snippet = fallback_snippet
     if ctx_pct is None and post_compact_tok is not None:
@@ -2051,8 +2102,8 @@ def _tail_latest_snippet_and_mtime(conv: _hub.Conversation) -> Tuple[str, float,
     with _SNIPPET_CACHE_LOCK:
         if len(_SNIPPET_CACHE) > 256:
             _SNIPPET_CACHE.clear()
-        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet, ctx_pct, mtime)
-    return ("" if conv.resident_info else snippet), mtime, ctx_pct
+        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet, ctx_pct, mtime, content_ts)
+    return ("" if conv.resident_info else snippet), mtime, ctx_pct, content_ts
 
 
 def _infer_agy_context_window(model: str) -> int:
@@ -2948,9 +2999,9 @@ def _extract_claude_user_text(obj: Dict[str, Any]) -> str:
     return ""
 
 
-def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, float, Optional[float]]:
+def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, float, Optional[float], float]:
     if not path or not path.is_file():
-        return "", 0.0, None
+        return "", 0.0, None, 0.0
     try:
         st = path.stat()
         mtime = float(st.st_mtime)
@@ -2958,12 +3009,13 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
         with _SNIPPET_CACHE_LOCK:
             cached = _SNIPPET_CACHE.get(key)
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-                return cached[2], cached[4], cached[3]
+                return cached[2], cached[4], cached[3], cached[5]
         snippet = ""
         fallback_snippet = ""
         ctx_pct: Optional[float] = None
         post_compact_tok: Optional[int] = None
         last_event_ts: float = 0.0
+        content_ts: float = 0.0
         spawned_by = _hub.get_spawned_by(path.stem)
         for chunk_size in (262144, 1048576, 4194304):
             read_size = min(st.st_size, chunk_size)
@@ -2975,13 +3027,33 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
             if st.st_size > read_size and lines:
                 lines = lines[1:]
             for ln in reversed(lines):
-                if last_event_ts == 0.0 and '"timestamp"' in ln:
+                if (last_event_ts == 0.0 or content_ts == 0.0) and '"timestamp"' in ln:
                     try:
                         obj = json.loads(ln)
-                        if isinstance(obj, dict) and obj.get("type") in ("user", "assistant", "system", "attachment"):
+                        if isinstance(obj, dict):
+                            etype = obj.get("type")
                             ts_val = _statusline.parse_iso_timestamp(str(obj.get("timestamp") or ""))
                             if ts_val:
-                                last_event_ts = float(ts_val)
+                                if last_event_ts == 0.0 and etype in ("user", "assistant", "system", "attachment"):
+                                    last_event_ts = float(ts_val)
+                                if content_ts == 0.0:
+                                    is_real_content = False
+                                    if etype == "assistant" and not obj.get("isSidechain"):
+                                        is_real_content = True
+                                    elif etype == "user" and not obj.get("isCompactSummary") and not obj.get("isMeta"):
+                                        raw_msg = obj.get("message")
+                                        raw_content = raw_msg.get("content") if isinstance(raw_msg, dict) else ""
+                                        raw_str = raw_content if isinstance(raw_content, str) else ""
+                                        if not _is_compact_command_text(raw_str) and not _is_compact_command_text(_extract_claude_user_text(obj)):
+                                            is_real_content = True
+                                    elif etype == "attachment":
+                                        att = obj.get("attachment")
+                                        if isinstance(att, dict) and att.get("type") == "queued_command":
+                                            q_txt = _extract_claude_user_text(_claude_queued_prompt_as_user(obj))
+                                            if q_txt and not _is_compact_command_text(q_txt):
+                                                is_real_content = True
+                                    if is_real_content:
+                                        content_ts = float(ts_val)
                     except json.JSONDecodeError:
                         pass
                 if ctx_pct is None and post_compact_tok is None and '"compact_boundary"' in ln:
@@ -3044,9 +3116,9 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
                                     fallback_snippet = _hub.sanitize_one_line(txt)[:120]
                             else:
                                 snippet = _hub.sanitize_one_line(ag_info["body"] if ag_info else txt)[:120]
-                if snippet and ctx_pct is not None and last_event_ts > 0.0:
+                if snippet and ctx_pct is not None and last_event_ts > 0.0 and content_ts > 0.0:
                     break
-            if (snippet and ctx_pct is not None and last_event_ts > 0.0) or read_size >= st.st_size:
+            if (snippet and ctx_pct is not None and last_event_ts > 0.0 and content_ts > 0.0) or read_size >= st.st_size:
                 break
         if not snippet and fallback_snippet:
             snippet = fallback_snippet
@@ -3055,13 +3127,13 @@ def _tail_claude_snippet_and_mtime(path: Optional[pathlib.Path]) -> Tuple[str, f
             if ci:
                 ctx_pct = float(ci["used_pct"])
     except OSError:
-        return "", 0.0, None
+        return "", 0.0, None, 0.0
     effective_mtime = last_event_ts if last_event_ts > 0.0 else mtime
     with _SNIPPET_CACHE_LOCK:
         if len(_SNIPPET_CACHE) > 256:
             _SNIPPET_CACHE.clear()
-        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet, ctx_pct, effective_mtime)
-    return snippet, effective_mtime, ctx_pct
+        _SNIPPET_CACHE[key] = (st.st_mtime_ns, st.st_size, snippet, ctx_pct, effective_mtime, content_ts)
+    return snippet, effective_mtime, ctx_pct, content_ts
 
 
 _CLAUDE_SETTINGS_CTX_CACHE: Tuple[int, Dict[str, int], int] = (0, {}, 0)
@@ -3866,9 +3938,10 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
             archived = bool(ov.get("archived", False))
 
             tpath = _find_claude_transcript(conv_id, cwd)
-            snip, live_mtime, ctx_pct = _tail_claude_snippet_and_mtime(tpath)
+            snip, live_mtime, ctx_pct, content_ts = _tail_claude_snippet_and_mtime(tpath)
             started_s = float(it.get("startedAt") or 0) / 1000.0
             updated_at = max(started_s, live_mtime)
+            content_updated_at = content_ts if content_ts > 0.0 else updated_at
 
             fallback_label = {
                 "blocked": "waiting input...",
@@ -3896,6 +3969,7 @@ def _load_claude_sessions(force: bool = False) -> List[Dict[str, Any]]:
                 "archived": archived,
                 "workspace": cwd,
                 "updated_at": updated_at,
+                "content_updated_at": content_updated_at,
                 "model_label": "",
                 "step_count": 1,
                 "tmux_window_id": "",
@@ -4654,9 +4728,10 @@ def _resolve_ui_state(c: _hub.Conversation, attention: Optional[Dict[str, Any]])
 
 def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
     is_resident = bool(c.resident_info)
-    live_snip, live_mtime, ctx_pct = _tail_latest_snippet_and_mtime(c)
+    live_snip, live_mtime, ctx_pct, content_ts = _tail_latest_snippet_and_mtime(c)
     summary = live_snip or (_hub.sanitize_one_line(c.summary)[:140] if c.summary else "")
     updated_at = max(_to_epoch(c.last_modified), live_mtime)
+    content_updated_at = content_ts if content_ts > 0.0 else updated_at
     att = _get_session_attention(c.conv_id)
     ui_state, ui_summary = _resolve_ui_state(c, att)
     return {
@@ -4670,6 +4745,7 @@ def _serialize_conv(c: _hub.Conversation) -> Dict[str, Any]:
         "archived": bool(c.archived),
         "workspace": c.workspace or "",
         "updated_at": updated_at,
+        "content_updated_at": content_updated_at,
         "model_label": c.model_label or "",
         "step_count": int(c.step_count or 0),
         "tmux_window_id": c.tmux_window_id or "",

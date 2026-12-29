@@ -2277,7 +2277,7 @@ mark.comment-hl:hover {
 /* Quick actions ("...") button & upward popover next to Send */
 .quick-wrap { position: relative; flex-shrink: 0; }
 .quick-btn {
-  width: 32px; height: 32px; border-radius: var(--r-md);
+  width: 28px; height: 32px; border-radius: var(--r-md);
   border: 1px solid transparent; background: transparent; color: var(--ink2);
   display: inline-flex; align-items: center; justify-content: center;
   transition: background .15s, border-color .15s, color .15s;
@@ -3148,11 +3148,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     font-size: 16px; line-height: 22px; padding: 6px 0;
     height: 34px; min-height: 34px; max-height: 120px;
   }
+  .composer textarea::placeholder { color: transparent; }
   .attach-btn { width: 34px; height: 34px; border-radius: var(--r-md); }
   .composer-foot { display: none; }
   .send-btn { height: 34px; padding: 0 14px; border-radius: var(--r-md); font-size: 13px; }
   .stop-btn { width: 34px; height: 34px; border-radius: var(--r-md); }
-  .quick-btn { width: 34px; height: 34px; border-radius: var(--r-md); }
+  .quick-btn { width: 26px; height: 34px; border-radius: var(--r-md); }
 
   .search-box input { height: 36px; font-size: 16px; }
   .field input, .field textarea { font-size: 16px; padding: 10px 12px; }
@@ -3301,14 +3302,14 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
               <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
             </button>
             <input type="file" id="filePicker" multiple style="display:none">
-            <textarea id="msgInput" rows="1" placeholder="输入消息、/指令 或 !命令…"></textarea>
+            <textarea id="msgInput" rows="1" placeholder="输入消息…"></textarea>
             <button type="button" class="stop-btn" id="stopBtn" title="停止 / 打断当前执行 (Esc)">
               <svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>
             </button>
             <button class="send-btn" id="sendBtn">发送</button>
             <div class="quick-wrap" id="quickWrap">
               <button type="button" class="quick-btn" id="quickActBtn" title="常用快捷指令" aria-haspopup="true" aria-expanded="false">
-                <svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="18.5" cy="12" r="1.75"/></svg>
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="18.5" r="1.75"/></svg>
               </button>
               <div class="quick-menu" id="quickActMenu" role="menu">
                 <div class="quick-menu-hdr">

@@ -775,6 +775,8 @@ _PIN_ORDER_LOCK = threading.Lock()
 _PIN_ORDER_PATH = _hub.PIN_ORDER_PATH
 _PROJECTS_LOCK = threading.Lock()
 _PROJECTS_PATH = _hub.HUB_DATA_DIR / "session-projects.json"
+_READ_STATE_LOCK = threading.Lock()
+_READ_STATE_PATH = _hub.HUB_DATA_DIR / "session-read-state.json"
 _QUICK_ACTIONS_LOCK = threading.Lock()
 _QUICK_ACTIONS_PATH = _hub.QUICK_ACTIONS_PATH
 
@@ -861,6 +863,131 @@ def _save_session_projects_unlocked(
     except OSError:
         pass
     return {"projects": clean_projs, "assignments": clean_assigns, "item_orders": clean_orders}
+
+
+def _save_read_state_unlocked(baseline_ts: float, sessions_map: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    clean_sessions: Dict[str, Dict[str, Any]] = {}
+    for k, v in sessions_map.items():
+        ck = str(k).strip()
+        if not ck or not isinstance(v, dict):
+            continue
+        try:
+            read_at = float(v.get("read_at") or 0.0)
+        except (TypeError, ValueError):
+            read_at = 0.0
+        manual_unread = bool(v.get("manual_unread", False))
+        if read_at > 0 or manual_unread:
+            clean_sessions[ck] = {"read_at": read_at, "manual_unread": manual_unread}
+    data = {"baseline_ts": float(baseline_ts), "sessions": clean_sessions}
+    try:
+        _READ_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _READ_STATE_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(_READ_STATE_PATH)
+    except OSError:
+        pass
+    return data
+
+
+def _load_read_state() -> Dict[str, Any]:
+    with _READ_STATE_LOCK:
+        try:
+            if _READ_STATE_PATH.is_file():
+                raw = json.loads(_READ_STATE_PATH.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    try:
+                        baseline = float(raw.get("baseline_ts") or 0.0)
+                    except (TypeError, ValueError):
+                        baseline = 0.0
+                    raw_sess = raw.get("sessions")
+                    clean_sess: Dict[str, Dict[str, Any]] = {}
+                    if isinstance(raw_sess, dict):
+                        for k, v in raw_sess.items():
+                            ck = str(k).strip()
+                            if not ck or not isinstance(v, dict):
+                                continue
+                            try:
+                                read_at = float(v.get("read_at") or 0.0)
+                            except (TypeError, ValueError):
+                                read_at = 0.0
+                            clean_sess[ck] = {
+                                "read_at": read_at,
+                                "manual_unread": bool(v.get("manual_unread", False)),
+                            }
+                    if baseline <= 0:
+                        baseline = time.time()
+                        return _save_read_state_unlocked(baseline, clean_sess)
+                    return {"baseline_ts": baseline, "sessions": clean_sess}
+        except Exception:
+            pass
+        # First-time cold start: establish baseline_ts at current time so historical sessions are not marked unread
+        return _save_read_state_unlocked(time.time(), {})
+
+
+def _set_session_read_state(
+    conv_id: str,
+    unread: bool,
+    read_at: Optional[float] = None,
+) -> Dict[str, Any]:
+    cid = str(conv_id or "").strip()
+    if not cid:
+        return {"conv_id": "", "unread": False, "manual_unread": False, "read_at": 0.0}
+    cur = _load_read_state()
+    with _READ_STATE_LOCK:
+        baseline = float(cur.get("baseline_ts") or time.time())
+        sessions_map = dict(cur.get("sessions") or {})
+        prev = dict(sessions_map.get(cid) or {})
+        try:
+            prev_read_at = float(prev.get("read_at") or 0.0)
+        except (TypeError, ValueError):
+            prev_read_at = 0.0
+        if unread:
+            new_rec = {"read_at": prev_read_at, "manual_unread": True}
+        else:
+            now_ts = time.time()
+            try:
+                req_ts = float(read_at) if read_at is not None else 0.0
+            except (TypeError, ValueError):
+                req_ts = 0.0
+            # Guard against absurd future timestamps from skewed clocks (allow at most +60s)
+            if req_ts > now_ts + 60.0:
+                req_ts = now_ts
+            new_rec = {"read_at": max(prev_read_at, req_ts, now_ts), "manual_unread": False}
+        sessions_map[cid] = new_rec
+        _save_read_state_unlocked(baseline, sessions_map)
+        return {
+            "conv_id": cid,
+            "unread": bool(new_rec["manual_unread"]),
+            "manual_unread": bool(new_rec["manual_unread"]),
+            "read_at": float(new_rec["read_at"]),
+        }
+
+
+def _compute_session_unread(item: Dict[str, Any], read_state: Dict[str, Any]) -> Tuple[bool, bool, float]:
+    cid = str(item.get("conv_id") or "").strip()
+    if not cid or cid.startswith("pending-") or ":pending-" in cid:
+        return False, False, 0.0
+    sessions_map = read_state.get("sessions") or {}
+    rec = sessions_map.get(cid) or {}
+    manual_unread = bool(rec.get("manual_unread", False))
+    try:
+        read_at = float(rec.get("read_at") or 0.0)
+    except (TypeError, ValueError):
+        read_at = 0.0
+    if manual_unread:
+        return True, True, read_at
+    try:
+        baseline = float(read_state.get("baseline_ts") or 0.0)
+    except (TypeError, ValueError):
+        baseline = 0.0
+    try:
+        updated_at = float(item.get("updated_at") or 0.0)
+    except (TypeError, ValueError):
+        updated_at = 0.0
+    watermark = max(read_at, baseline)
+    # 0.5s tolerance avoids float rounding / same-second write jitter
+    is_unread = updated_at > (watermark + 0.5)
+    return is_unread, False, read_at
 
 
 def _set_session_project(conv_id: str, project: str, order: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -7662,7 +7789,18 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
             items = items + _RELAY.merged_sessions()
             proj_data = _load_session_projects()
             proj_assigns = proj_data["assignments"]
-            items = [{**it, "project": proj_assigns.get(it.get("conv_id", ""), "")} for it in items]
+            read_state = _load_read_state()
+            enriched_items = []
+            for it in items:
+                is_unread, manual_unread, read_at = _compute_session_unread(it, read_state)
+                enriched_items.append({
+                    **it,
+                    "project": proj_assigns.get(it.get("conv_id", ""), ""),
+                    "unread": is_unread,
+                    "manual_unread": manual_unread,
+                    "read_at": read_at,
+                })
+            items = enriched_items
             try:
                 push_since = int((qs.get("push_since") or ["0"])[0] or "0")
             except ValueError:
@@ -7943,6 +8081,16 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 "projects": saved["projects"],
                 "project_item_orders": saved["item_orders"],
             })
+            return
+
+        m_read = re.fullmatch(r"/api/sessions/([^/]+)/read-state", path)
+        if m_read:
+            conv_id = urllib.parse.unquote(m_read.group(1))
+            body = self._read_json_body()
+            want_unread = bool(body.get("unread", False))
+            raw_read_at = body.get("read_at")
+            saved = _set_session_read_state(conv_id, unread=want_unread, read_at=raw_read_at)
+            self._send_json({"ok": True, **saved})
             return
 
         if self._handle_node_routes("POST", parsed):
@@ -8576,6 +8724,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                         f"send:{csess['conv_id']}:{cmsg_id}" if cmsg_id else "",
                         lambda: (lambda r: (200 if r[0] else 400, r[1]))(_send_to_claude(csess, str(body.get("message") or ""))),
                     )
+                    if st_code == 200 and isinstance(res, dict) and res.get("ok"):
+                        _set_session_read_state(csess["conv_id"], unread=False)
                     self._send_json(res, status=st_code)
                     return
                 if action == "queue":
@@ -8753,6 +8903,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     f"send:{conv.conv_id}:{cmsg_id}" if cmsg_id else "",
                     lambda: (lambda r: (200 if r[0] else 400, r[1]))(_send_to_conv(conv, str(body.get("message") or ""), server.tmux_session)),
                 )
+                if st_code == 200 and isinstance(res, dict) and res.get("ok"):
+                    _set_session_read_state(conv.conv_id, unread=False)
                 self._send_json(res, status=st_code)
                 return
 

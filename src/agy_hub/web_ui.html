@@ -316,6 +316,13 @@ button:disabled { opacity: .42; cursor: not-allowed; }
   border-radius: 99px; background: var(--surface2); color: var(--ink2);
   font-variant-numeric: tabular-nums;
 }
+.sec-unread-cnt {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 16px; height: 16px; padding: 0 5px;
+  border-radius: 99px; background: var(--acc); color: #fff;
+  font-size: 10px; font-weight: 700; line-height: 1;
+  font-variant-numeric: tabular-nums; flex-shrink: 0;
+}
 .sec-chev { display: inline-block; transition: transform .15s; font-size: 10px; color: var(--ink3); }
 .sec-hdr.open .sec-chev { transform: rotate(90deg); }
 .sec-add-btn {
@@ -637,6 +644,15 @@ body.sess-dragging-unpinned .pinned-drop-zone:not(.drop-target) {
   flex: 1 1 auto; min-width: 0;
   font-size: 13px; font-weight: 520;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sess-item.is-unread .si-title {
+  font-weight: 680;
+  color: var(--ink);
+}
+.si-unread-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--acc); flex-shrink: 0;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--acc) 18%, transparent);
 }
 .si-time {
   font-size: 11px; color: var(--ink3); flex-shrink: 0;
@@ -5093,8 +5109,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
           }
           cur = cur.nextElementSibling;
         }
-        const cntEl = secHdr.querySelector('.sec-cnt');
-        if (cntEl) cntEl.textContent = String(remaining);
       }
 
       const isWorkingKeep = Boolean(secHdr && secHdr.dataset.secToggle === 'working' && !state.search.trim());
@@ -5335,6 +5349,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const itemPickId = makeItemPickId(secKey, s.conv_id);
       const active = (s.conv_id === state.selectedId && secKey === activeSec) ? ' active' : '';
       const picked = itemPickId === state.pickId ? ' pick-focus' : '';
+      const unreadCls = s.unread ? ' is-unread' : '';
+      const unreadDotHtml = s.unread ? '<span class="si-unread-dot" title="未读"></span>' : '';
       const statusBadgeHtml = renderSessionStatusDot(s);
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'
@@ -5356,10 +5372,11 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const subInfo = getSessionSubInfo(s);
       const isPinnedItem = !s.is_resident && s.pinned && secKey === 'pinned';
       return `
-        <div class="sess-item${active}${picked}" data-id="${esc(s.conv_id)}" data-sec="${esc(secKey)}" data-pick-id="${esc(itemPickId)}"${isPinnedItem ? ' data-pinned="1"' : ''}>
+        <div class="sess-item${active}${picked}${unreadCls}" data-id="${esc(s.conv_id)}" data-sec="${esc(secKey)}" data-pick-id="${esc(itemPickId)}"${isPinnedItem ? ' data-pinned="1"' : ''}>
           <div class="si-row1">
             <span class="si-title">${esc(s.title)}</span>
             ${statusBadgeHtml}
+            ${unreadDotHtml}
             <span class="pick-hint">→ 进入</span>
             <span class="si-time">${esc(relTime(s.updated_at))}</span>
           </div>
@@ -5380,17 +5397,27 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         </div>`;
     }).join('');
 
+    const countUniqueUnread = arr => {
+      const ids = new Set();
+      for (const x of arr) {
+        if (x && !x._preparing && x.unread && x.conv_id) ids.add(x.conv_id);
+      }
+      return ids.size;
+    };
+
     const renderGroup = (label, arr, toggleKey = '', isOpen = true, alwaysShow = false, emptyHint = '') => {
       if (!arr.length && !alwaysShow) return '';
       const body = arr.length
         ? renderItems(arr, toggleKey || label.toLowerCase())
         : (emptyHint ? `<div style="padding:6px 10px 8px;font-size:11.5px;color:var(--ink3)">${emptyHint}</div>` : '');
       if (!toggleKey) {
-        return `<div class="sec-hdr"><span>${label}</span><span class="sec-cnt">${arr.length}</span></div>` + body;
+        return `<div class="sec-hdr"><span>${label}</span></div>` + body;
       }
       const pickCls = state.pickId === `sec:${toggleKey}` ? ' pick-focus' : '';
+      const unreadCnt = !isOpen ? countUniqueUnread(arr) : 0;
+      const unreadBadge = unreadCnt > 0 ? `<span class="sec-unread-cnt" title="${unreadCnt} 个未读对话">${unreadCnt}</span>` : '';
       return `<div class="sec-hdr collapsible${isOpen ? ' open' : ''}${pickCls}" data-sec-toggle="${toggleKey}" data-pick-id="sec:${toggleKey}">` +
-        `<span>${label}</span><span class="sec-hdr-r"><span class="sec-cnt">${arr.length}</span><span class="sec-chev">▸</span></span></div>` +
+        `<span>${label}</span><span class="sec-hdr-r">${unreadBadge}<span class="sec-chev">▸</span></span></div>` +
         (isOpen ? body : '');
     };
 
@@ -5400,6 +5427,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (q && totalProjSessions === 0) return '';
       const isOpen = state.projectsOpen || Boolean(q);
       const pickCls = state.pickId === 'sec:projects' ? ' pick-focus' : '';
+      const projUnreadTotal = !isOpen ? countUniqueUnread(entries.flatMap(([_, arr]) => arr)) : 0;
+      const projUnreadBadge = projUnreadTotal > 0 ? `<span class="sec-unread-cnt" title="${projUnreadTotal} 个未读对话">${projUnreadTotal}</span>` : '';
       let body = '';
       if (isOpen) {
         if (!entries.length) {
@@ -5419,6 +5448,8 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             else if (arr.some(x => x.ui_state === 'running')) dotCls = 'st-dot working';
             else if (arr.some(x => x.ui_state === 'waiting_bg')) dotCls = 'st-dot waiting-bg';
             const dotHtml = (!subOpen && dotCls) ? `<span class="${dotCls}" style="margin-right:1px"></span>` : '';
+            const subUnreadCnt = !subOpen ? countUniqueUnread(arr) : 0;
+            const subUnreadBadge = subUnreadCnt > 0 ? `<span class="sec-unread-cnt" title="${subUnreadCnt} 个未读对话">${subUnreadCnt}</span>` : '';
             const actsHtml = isBuiltinMsg ? '' : (
               `<span class="proj-sub-acts">` +
                 `<button type="button" class="proj-sub-act" data-proj-act="rename" data-proj-name="${esc(pName)}" title="重命名项目"><svg viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></button>` +
@@ -5433,7 +5464,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
                 `<span class="proj-sub-l">${isBuiltinMsg ? msgSvg : folderSvg}<span class="proj-sub-name" title="${esc(displayName)}">${esc(displayName)}</span></span>` +
                 `<span class="proj-sub-r">` +
                   `${actsHtml}` +
-                  `${dotHtml}<span class="sec-cnt">${arr.length}</span><span class="proj-sub-chev">▸</span>` +
+                  `${dotHtml}${subUnreadBadge}<span class="proj-sub-chev">▸</span>` +
                 `</span>` +
               `</div>` + itemsHtml + `</div>`;
           }).join('');
@@ -5442,7 +5473,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       return `<div class="sec-hdr collapsible${isOpen ? ' open' : ''}${pickCls}" data-sec-toggle="projects" data-pick-id="sec:projects">` +
         `<span>Projects</span><span class="sec-hdr-r">` +
           `<button type="button" class="sec-add-btn" id="addProjectBtn" data-proj-act="create" title="新建项目">+</button>` +
-          `<span class="sec-cnt">${totalProjSessions}</span><span class="sec-chev">▸</span>` +
+          `${projUnreadBadge}<span class="sec-chev">▸</span>` +
         `</span></div>` + body;
     };
 
@@ -6005,7 +6036,57 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       renderSessions();
       updateHeader();
+      maybeAutoMarkSelectedRead();
     } catch {}
+  }
+
+  // --- Multi-device synced unread state ---
+  const _readSyncAt = {};
+  function _isChatVisibleOnScreen() {
+    if (document.hidden) return false;
+    if (NARROW.matches && $('#rail')?.classList.contains('open')) return false;
+    return true;
+  }
+  async function markSessionRead(convId, opts = {}) {
+    if (!convId || convId.startsWith('pending-') || convId.includes(':pending-')) return;
+    const nowMs = Date.now();
+    if (!opts.force && _readSyncAt[convId] && (nowMs - _readSyncAt[convId]) < 1200) return;
+    _readSyncAt[convId] = nowMs;
+    const s = state.sessions.find(x => x.conv_id === convId);
+    const readAt = Math.max(Number(s?.updated_at || 0), nowMs / 1000);
+    if (s && (s.unread || s.manual_unread)) {
+      s.unread = false;
+      s.manual_unread = false;
+      s.read_at = readAt;
+      renderSessions();
+    }
+    try {
+      await api(`api/sessions/${encodeURIComponent(convId)}/read-state`, {
+        method: 'POST',
+        body: JSON.stringify({ unread: false, read_at: readAt }),
+      });
+    } catch {}
+  }
+  async function markSessionUnread(convId) {
+    if (!convId || convId.startsWith('pending-') || convId.includes(':pending-')) return;
+    const s = state.sessions.find(x => x.conv_id === convId);
+    if (s) {
+      s.unread = true;
+      s.manual_unread = true;
+      renderSessions();
+    }
+    await api(`api/sessions/${encodeURIComponent(convId)}/read-state`, {
+      method: 'POST',
+      body: JSON.stringify({ unread: true }),
+    });
+  }
+  function maybeAutoMarkSelectedRead() {
+    if (!state.selectedId || !_isChatVisibleOnScreen()) return;
+    const s = state.sessions.find(x => x.conv_id === state.selectedId);
+    // Only auto-clear organic new-message unread; never overwrite explicit manual_unread until user switches back or sends
+    if (s && s.unread && !s.manual_unread) {
+      markSessionRead(s.conv_id);
+    }
   }
 
   function currentSession() {
@@ -6301,6 +6382,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         <svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
         <span>${s.pinned ? '取消置顶' : '置顶对话'}</span>
       </button>
+      <button class="pop-item" data-mact="mark_unread">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>
+        <span>标记为未读</span>
+      </button>
       <button class="pop-item" data-mact="rename">
         <svg viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
         <span>重命名</span>
@@ -6341,6 +6426,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         await api(`api/sessions/${encodeURIComponent(s.conv_id)}/pin`, { method: 'POST', body: JSON.stringify({ pinned: !s.pinned }) });
         toast(s.pinned ? '已取消置顶' : '已置顶');
         loadSessions();
+      } else if (act === 'mark_unread') {
+        await markSessionUnread(s.conv_id);
+        toast('已标记为未读');
       } else if (act === 'rename') {
         promptRename(s);
       } else if (act === 'copyid') {
@@ -6590,6 +6678,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       if (typeof closeQuickMenu === 'function') closeQuickMenu();
     }
     if (NARROW.matches) closeDrawer();
+    if ((changed || opts.fromUserClick) && pickedSess && pickedSess.unread && !document.hidden) {
+      markSessionRead(convId, { force: true });
+    }
     renderSessions();
     updateHeader();
     renderAttachments();
@@ -9544,6 +9635,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
     const readyAtts = curAtts.filter(a => a.path);
     const draftComments = (state.draftComments[convId] || []).slice();
+    if (s.unread || s.manual_unread) {
+      markSessionRead(convId, { force: true });
+    }
     if (!rawMsg && !readyAtts.length && !draftComments.length) return;
 
     let msg = '';
@@ -10915,7 +11009,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       return;
     }
     state.selectedSection = item.dataset.sec || '';
-    selectSession(id);
+    selectSession(id, undefined, { fromUserClick: true });
   });
 
   // --- Unified Sidebar Drag Engine (Pinned reorder, Project reorder, Project item reorder, cross-group move) ---
@@ -13348,7 +13442,10 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
     }
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) _recoverOnWake();
+      if (!document.hidden) {
+        _recoverOnWake();
+        maybeAutoMarkSelectedRead();
+      }
     });
     window.addEventListener('online', _recoverOnWake);
   }

@@ -1046,7 +1046,6 @@ body.pin-reordering, body.pin-reordering * {
 }
 .mode-seg button svg { width: 13.5px; height: 13.5px; stroke: currentColor; fill: none; stroke-width: 1.9; }
 
-.mob-new-btn { display: none; }
 
 /* Action popover menu (for header "more" button) */
 .pop-menu {
@@ -3102,7 +3101,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   .rail.open { transform: translate3d(0, 0, 0); }
   .rail.dragging, .drawer-scrim.dragging { transition: none !important; }
   .menu-btn { display: inline-flex; width: 36px; height: 36px; }
-  .mob-new-btn { display: inline-flex; width: 34px; height: 34px; }
   .sess-item { padding: 11px 12px; }
   .si-title { font-size: 13.5px; }
 }
@@ -3240,9 +3238,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         </button>
         <button class="icon-btn" id="moreBtn" style="display:none" title="会话操作">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
-        </button>
-        <button class="icon-btn mob-new-btn" id="mobNewBtn" title="新建对话">
-          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
         </button>
       </div>
     </header>
@@ -13142,7 +13137,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   }
   function closeNewModal() { $('#newModal').classList.remove('open'); }
   $('#newBtn').onclick = () => openNewModal(true);
-  $('#mobNewBtn').onclick = () => openNewModal(true);
   $('#emptyNewBtn').onclick = () => openNewModal(true);
   $('#closeNewModal').onclick = closeNewModal;
   $('#cancelNewBtn').onclick = closeNewModal;

@@ -4772,6 +4772,14 @@ def _resolve_ui_state(c: _hub.Conversation, attention: Optional[Dict[str, Any]])
         return "idle", ""
     if attention and attention.get("kind") == "prompt":
         return "prompt", str(attention.get("summary") or "需要人工输入")
+    if c.status == "STARTING" and c.conv_id.startswith("pending-") and c.tmux_window_id:
+        try:
+            ready, _ = _hub._check_pane_ready_for_input(c.tmux_window_id)
+            if ready:
+                return "idle", ""
+        except Exception:
+            pass
+        return "running", "正在启动…"
     if c.status in ("CASCADE_RUN_STATUS_RUNNING", "working", "STARTING"):
         return "running", "运行中"
     if c.tmux_window_id or getattr(c, "is_running", False):
@@ -8104,6 +8112,18 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 elif isinstance(activity.get("error"), dict) and activity["error"].get("message"):
                     sess_out["ui_state"] = "error"
                     sess_out["ui_summary"] = str(activity["error"].get("message") or "异常/报错")
+                elif conv.conv_id.startswith("pending-") and conv.tmux_window_id:
+                    try:
+                        pane_ready, _ = _hub._check_pane_ready_for_input(conv.tmux_window_id)
+                    except Exception:
+                        pane_ready = False
+                    sess_out["pane_ready"] = bool(pane_ready)
+                    if pane_ready:
+                        sess_out["ui_state"] = "idle"
+                        sess_out["ui_summary"] = ""
+                    else:
+                        sess_out["ui_state"] = "running"
+                        sess_out["ui_summary"] = "正在启动…"
             self._send_json({
                 "ok": True,
                 "session": sess_out,

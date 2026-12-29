@@ -3942,6 +3942,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   // --- Mathematical Curve Loading Engine (64x64 logical canvas, 240 arc-length pts) ---
   const CurveLoader = (() => {
     const N = 240, U = 64, CX = 32, CY = 32, RAD = 21.5;
+    const SPEED_SCALE = 0.75;
     const PARAMS = {
       thinking: { speed: 60, rot: 0.0,  tail: 0.38 },
       working:  { speed: 96, rot: 0.95, tail: 0.44 },
@@ -4356,14 +4357,15 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
         if (!isVisible(cv)) continue;
         activeCount++;
         if (!rm) {
-          inst.t += dt;
+          const sdt = dt * SPEED_SCALE;
+          inst.t += sdt;
           const sp = PARAMS[inst.state] || PARAMS.thinking;
-          inst.phase += sp.speed * dt;
+          inst.phase += sp.speed * sdt;
           const rotSpeed = inst.kind === 'mix_3b_super'
             ? (inst.state === 'thinking' ? 0.45 : 0)
             : sp.rot;
-          if (rotSpeed > 0) inst.rot += rotSpeed * dt;
-          else inst.rot *= Math.max(0, 1 - dt * 2.5);
+          if (rotSpeed > 0) inst.rot += rotSpeed * sdt;
+          else inst.rot *= Math.max(0, 1 - sdt * 2.5);
           if (inst.fromPts && inst.toPts && inst.curPts && inst.morphStart >= 0) {
             const u = Math.min(1, (inst.t - inst.morphStart) / inst.morphDur);
             const e = easeOut(u);
@@ -7149,8 +7151,12 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const lqSig = activeQueued.map(x => `${x.id}:${x.failed ? 1 : 0}:${x.error || ''}`).join(',');
       const revPart = data.rev || lastPart;
       const isPendingSess = /(?:^|:)pending-/.test(id || '');
+      const paneReadyFlag = (data.session && typeof data.session.pane_ready === 'boolean') ? data.session.pane_ready : null;
+      const stillLaunching = isPendingSess
+        ? (paneReadyFlag !== null ? !paneReadyFlag : Boolean(freshLaunch && (Date.now() - freshLaunch.ts < 15000)))
+        : Boolean(freshLaunch && (Date.now() - freshLaunch.ts < 15000));
       const showLaunchReplyPh = Boolean(!hasAsstReply && ((freshLaunch && freshLaunch.hasPrompt) || activeQueued.some(p => p.fromLaunch && !p.failed)));
-      const sig = `${state.msgTotal}:${msgs.length}:${lqSig}:${sqSig}:${firstId}:${revPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}:${showLaunchReplyPh ? 1 : 0}:${(freshLaunch || isPendingSess) ? 1 : 0}`;
+      const sig = `${state.msgTotal}:${msgs.length}:${lqSig}:${sqSig}:${firstId}:${revPart}:${state.loadingOlder ? 1 : 0}:${state.showAgentMsgs ? 1 : 0}:${showLaunchReplyPh ? 1 : 0}:${stillLaunching ? 1 : 0}`;
       if (sig === state.lastMsgSig && !forceScroll && !preserveAnchor) {
         renderPromptCard(data.pending_prompt || null);
         return;
@@ -7165,10 +7171,13 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 
       if (!msgs.length && !activeQueued.length && !serverQueued.length) {
         const curS = currentSession();
-        if (isPendingSess || (freshLaunch && (Date.now() - freshLaunch.ts < 15000))) {
+        if (stillLaunching) {
           const eng = (freshLaunch && freshLaunch.engine) || (curS && curS.engine) || 'agy';
           const ml = (freshLaunch && freshLaunch.modelLabel) || '';
           $('#chatInner').innerHTML = renderLaunchStageHtml(eng, ml);
+        } else if (isPendingSess) {
+          const engName = engineDisplayName((curS && curS.engine) || 'agy');
+          $('#chatInner').innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">${esc(engName)} 对话已就绪，直接在下方输入消息即可开始。</div>`;
         } else {
           $('#chatInner').innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--ink3);font-size:13px">暂无可展示的对话记录。你可以直接在下方发消息，或切到「终端」查看实时输出。</div>`;
         }

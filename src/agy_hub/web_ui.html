@@ -319,7 +319,7 @@ button:disabled { opacity: .42; cursor: not-allowed; }
 .sec-unread-cnt {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 16px; height: 16px; padding: 0 5px;
-  border-radius: 99px; background: var(--acc); color: #fff;
+  border-radius: 99px; background: #ef4444; color: #fff;
   font-size: 10px; font-weight: 700; line-height: 1;
   font-variant-numeric: tabular-nums; flex-shrink: 0;
 }
@@ -649,10 +649,12 @@ body.sess-dragging-unpinned .pinned-drop-zone:not(.drop-target) {
   font-weight: 680;
   color: var(--ink);
 }
-.si-unread-dot {
-  width: 7px; height: 7px; border-radius: 50%;
-  background: var(--acc); flex-shrink: 0;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--acc) 18%, transparent);
+.si-unread-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 16px; height: 16px; padding: 0 4.5px;
+  border-radius: 99px; background: #ef4444; color: #fff;
+  font-size: 10px; font-weight: 700; line-height: 1;
+  font-variant-numeric: tabular-nums; flex-shrink: 0;
 }
 .si-time {
   font-size: 11px; color: var(--ink3); flex-shrink: 0;
@@ -5350,7 +5352,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       const active = (s.conv_id === state.selectedId && secKey === activeSec) ? ' active' : '';
       const picked = itemPickId === state.pickId ? ' pick-focus' : '';
       const unreadCls = s.unread ? ' is-unread' : '';
-      const unreadDotHtml = s.unread ? '<span class="si-unread-dot" title="未读"></span>' : '';
+      const unreadDotHtml = s.unread ? '<span class="si-unread-badge" title="未读">1</span>' : '';
       const statusBadgeHtml = renderSessionStatusDot(s);
       const badge = s.is_resident ? '<span class="badge bot">BOT</span>'
         : (s.engine === 'codex' ? '<span class="badge cdx">CDX</span>'

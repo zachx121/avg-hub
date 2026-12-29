@@ -2222,8 +2222,7 @@ mark.comment-hl:hover {
 .composer-wrap {
   position: relative;
   flex-shrink: 0;
-  padding: 10px 20px calc(12px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--line);
+  padding: 8px 16px calc(12px + env(safe-area-inset-bottom));
   background: var(--bg);
 }
 .composer {
@@ -2231,7 +2230,7 @@ mark.comment-hl:hover {
   border: 1px solid var(--line2);
   border-radius: var(--r-xl);
   background: var(--surface);
-  padding: 8px 8px 8px 12px;
+  padding: 8px;
   display: flex; flex-direction: column; gap: 8px;
   box-shadow: var(--shadow-sm);
   transition: border-color .15s, box-shadow .15s;
@@ -2242,8 +2241,8 @@ mark.comment-hl:hover {
 }
 .composer textarea {
   flex: 1 1 auto; width: 100%; border: none; outline: none; resize: none;
-  background: transparent; font-size: 14px; line-height: 1.5;
-  min-height: 24px; max-height: 160px; overflow-y: hidden;
+  background: transparent; font-size: 14px; line-height: 22px;
+  padding: 5px 0; height: 32px; min-height: 32px; max-height: 160px; overflow-y: hidden;
   scrollbar-width: thin; scrollbar-color: var(--line2) transparent;
   -webkit-overflow-scrolling: touch;
 }
@@ -3137,18 +3136,23 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   .md { font-size: 14.5px; line-height: 1.65; }
   .md pre code { font-size: 12px; padding: 10px 11px; }
 
-  /* 16px input font prevents iOS Safari auto-zoom on focus; tight bottom padding sits flush above home indicator */
-  .composer-wrap { padding: 6px 10px 6px; }
+  /* 16px input font prevents iOS Safari auto-zoom on focus; symmetrical 8px box padding */
+  .composer-wrap { padding: 8px 12px 12px; }
+  :root.kb-open .composer-wrap { padding-bottom: 8px; }
   .pc-custom input { font-size: 16px; height: 38px; }
   .composer {
-    flex-direction: column; align-items: stretch; gap: 6px;
-    padding: 7px 8px 7px 10px; border-radius: 16px;
+    flex-direction: column; align-items: stretch; gap: 8px;
+    padding: 8px; border-radius: var(--r-xl);
   }
-  .composer textarea { font-size: 16px; line-height: 1.4; max-height: 120px; padding: 4px 0; }
-  .attach-btn { width: 34px; height: 34px; }
+  .composer textarea {
+    font-size: 16px; line-height: 22px; padding: 6px 0;
+    height: 34px; min-height: 34px; max-height: 120px;
+  }
+  .attach-btn { width: 34px; height: 34px; border-radius: var(--r-md); }
   .composer-foot { display: none; }
-  .send-btn { height: 34px; padding: 0 13px; border-radius: 10px; font-size: 13px; }
-  .stop-btn { width: 34px; height: 34px; border-radius: 10px; }
+  .send-btn { height: 34px; padding: 0 14px; border-radius: var(--r-md); font-size: 13px; }
+  .stop-btn { width: 34px; height: 34px; border-radius: var(--r-md); }
+  .quick-btn { width: 34px; height: 34px; border-radius: var(--r-md); }
 
   .search-box input { height: 36px; font-size: 16px; }
   .field input, .field textarea { font-size: 16px; padding: 10px 12px; }

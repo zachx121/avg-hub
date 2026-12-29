@@ -1377,21 +1377,8 @@ mark.comment-hl:hover {
 }
 .new-launch-orb {
   position: relative;
-  width: 28px; height: 28px;
+  width: 40px; height: 40px;
   display: inline-flex; align-items: center; justify-content: center;
-}
-.new-launch-orb::before {
-  content: "";
-  position: absolute; inset: 0;
-  border-radius: 50%;
-  border: 2px solid var(--accent);
-  animation: launchPulseRing 1.5s cubic-bezier(.22, 1, .36, 1) infinite;
-}
-.new-launch-orb::after {
-  content: "";
-  width: 10px; height: 10px;
-  border-radius: 50%;
-  background: var(--accent);
 }
 .new-launch-title {
   font-size: 14px; font-weight: 600; color: var(--ink);
@@ -1410,7 +1397,7 @@ mark.comment-hl:hover {
 }
 .new-launch-dot {
   width: 7px; height: 7px; border-radius: 50%;
-  background: var(--accent);
+  background: var(--acc);
   animation: pulse 1.2s ease-in-out infinite;
 }
 .new-launch-lines {
@@ -6157,7 +6144,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const engName = engineDisplayName(engine);
     const sub = modelLabel ? `${engName} · ${modelLabel} 正在初始化，已可直接输入消息` : `${engName} 会话正在后台初始化，已可直接输入消息`;
     return `<div class="new-launch-stage new-prep-hint">
-      <div class="new-launch-orb" aria-hidden="true"></div>
+      <div class="new-launch-orb" aria-hidden="true"><canvas class="mc-anim" data-curve="rose" data-state="working" width="40" height="40"></canvas></div>
       <div class="new-launch-title">正在启动 ${esc(engName)} 对话…</div>
       <div class="new-launch-sub">${esc(sub)}</div>
     </div>`;

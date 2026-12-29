@@ -4301,6 +4301,24 @@ def _inspect_structured_turn_state(conv: _hub.Conversation) -> Dict[str, Any]:
     now_ts = time.time()
     eng = conv.engine or "agy"
     status_str = str(conv.status or "")
+    # Fresh blank sessions (`pending-@XX`, status="STARTING") have no transcript yet.
+    # Never report phase="running" just because status=="STARTING", otherwise _inspect_pane_state
+    # fabricates `busy: True, label: "Working..."` even after the CLI prompt is already idle/ready.
+    if conv.conv_id.startswith("pending-") and status_str == "STARTING":
+        phase = "unknown"
+        if conv.tmux_window_id:
+            try:
+                ready, _ = _hub._check_pane_ready_for_input(conv.tmux_window_id)
+                if ready:
+                    phase = "idle"
+            except Exception:
+                pass
+        return {
+            "phase": phase,
+            "last_event_ts": 0.0,
+            "turn_done_sig": "",
+            "last_reply_text": "",
+        }
     is_running_meta = bool(getattr(conv, "is_running", False))
     step_cap = int(getattr(conv, "step_count", 0) or 0) if eng not in ("codex", "claude") else 0
 
@@ -8103,6 +8121,14 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                     sess_out["ui_state"] = "running"
                     sess_out["ui_summary"] = str(activity.get("label") or "信使处理中…")
             else:
+                pending_pane_ready: Optional[bool] = None
+                if conv.conv_id.startswith("pending-") and conv.tmux_window_id:
+                    try:
+                        pane_ready_val, _ = _hub._check_pane_ready_for_input(conv.tmux_window_id)
+                    except Exception:
+                        pane_ready_val = False
+                    pending_pane_ready = bool(pane_ready_val)
+                    sess_out["pane_ready"] = pending_pane_ready
                 if pending_prompt:
                     sess_out["ui_state"] = "prompt"
                     sess_out["ui_summary"] = str(pending_prompt.get("title") or "等待输入")
@@ -8112,13 +8138,8 @@ class AgyHubWebHandler(BaseHTTPRequestHandler):
                 elif isinstance(activity.get("error"), dict) and activity["error"].get("message"):
                     sess_out["ui_state"] = "error"
                     sess_out["ui_summary"] = str(activity["error"].get("message") or "异常/报错")
-                elif conv.conv_id.startswith("pending-") and conv.tmux_window_id:
-                    try:
-                        pane_ready, _ = _hub._check_pane_ready_for_input(conv.tmux_window_id)
-                    except Exception:
-                        pane_ready = False
-                    sess_out["pane_ready"] = bool(pane_ready)
-                    if pane_ready:
+                elif pending_pane_ready is not None:
+                    if pending_pane_ready:
                         sess_out["ui_state"] = "idle"
                         sess_out["ui_summary"] = ""
                     else:

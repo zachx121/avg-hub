@@ -7113,6 +7113,112 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   }
 
+  function latestRenderedMsgTs() {
+    let maxTs = 0;
+    for (const m of (state.messages || [])) {
+      const t = m && m.ts ? Date.parse(m.ts) : NaN;
+      if (!Number.isNaN(t) && t > maxTs) maxTs = t;
+    }
+    return maxTs;
+  }
+
+  function normForSendMatch(s) {
+    return stripPastedWrap(s)
+      .replace(/[\u200B-\u200D\uFEFF\u2060\u00AD]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function reconcilePendingSends(qList, msgs, serverQueued, opts = {}) {
+    const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : Date.now();
+    const isBusy = Boolean(opts.isBusy);
+    const sqIds = new Set((Array.isArray(serverQueued) ? serverQueued : []).map(x => x && x.id).filter(Boolean));
+    const recentMsgs = (Array.isArray(msgs) ? msgs : []).slice(-16);
+    const recentUsers = recentMsgs
+      .filter(m => m && m.role === 'user')
+      .map(m => {
+        const txt = normForSendMatch(m.text || '');
+        return { text: txt, rem: txt, tsMs: m.ts ? Date.parse(m.ts) : NaN };
+      });
+    const recentSysTs = recentMsgs
+      .filter(m => m && m.role === 'system' && m.ts)
+      .map(m => Date.parse(m.ts))
+      .filter(t => !Number.isNaN(t));
+
+    let droppedSlash = false;
+    let failedChanged = false;
+    const kept = (Array.isArray(qList) ? qList : []).filter(p => {
+      if (!p) return false;
+      if (p.id && sqIds.has(p.id)) {
+        if (p.failed) failedChanged = true;
+        return false;
+      }
+      const trimmed = normForSendMatch(p.text || '');
+      const needle = trimmed.slice(0, 60);
+
+      if (!p.failed) {
+        if (isBusy) p.sawBusy = true;
+        const isCompact = /^\/compact(\s|$)/i.test(trimmed);
+        const isSlash = /^\/[a-z0-9_-]+(\s|$)/i.test(trimmed);
+        if (isCompact) {
+          if (recentSysTs.some(t => t >= p.ts - 5000)) return false;
+          if (p.sawBusy && !isBusy && nowMs - p.ts > 2000) return false;
+        } else if (isSlash && !isBusy) {
+          if (p.sawBusy || nowMs - p.ts > 3000) {
+            droppedSlash = true;
+            return false;
+          }
+        }
+      }
+
+      const sentAfter = Number(p.sentAfterMsgTs || 0);
+      // Require time-anchored match and consume only the matched segment from u.rem:
+      // - duplicate identical sends still need distinct occurrences
+      // - merged multi-queued batches in a single user message can confirm all constituent items
+      // - failed items (e.g. mobile network drop after server received the request) also reconcile
+      //   once the persisted user message appears strictly after sentAfterMsgTs (or within 15s fallback)
+      const matchObj = recentUsers.find(u => {
+        if (!u.rem) return false;
+        if (p.failed) {
+          if (!Number.isNaN(u.tsMs)) {
+            if (sentAfter > 0) {
+              if (u.tsMs <= sentAfter) return false;
+            } else if (u.tsMs < (p.ts - 15000)) {
+              return false;
+            }
+          } else if (trimmed.length < 4) {
+            return false;
+          }
+        } else {
+          if (!Number.isNaN(u.tsMs) && u.tsMs < (p.ts - 30000)) return false;
+        }
+        return u.rem === trimmed || (trimmed && u.rem.includes(trimmed)) || (needle.length >= 4 && u.rem.includes(needle));
+      });
+      if (matchObj) {
+        const cut = (trimmed && matchObj.rem.includes(trimmed)) ? trimmed : needle;
+        const idxHit = cut ? matchObj.rem.indexOf(cut) : -1;
+        matchObj.rem = idxHit >= 0
+          ? (matchObj.rem.slice(0, idxHit) + ' ' + matchObj.rem.slice(idxHit + cut.length)).trim()
+          : '';
+        if (p.failed) failedChanged = true;
+        return false;
+      }
+
+      if (p.failed) return true;
+
+      // Never silently drop unconfirmed sends after 120s: convert to failed state with Retry / Edit / Cancel
+      if (nowMs - p.ts > 120000) {
+        p.failed = true;
+        p.error = '超过 2 分钟未确认送达（可能被终端吞掉），请核对或重试';
+        failedChanged = true;
+        return true;
+      }
+      return true;
+    });
+
+    return { kept, droppedSlash, failedChanged };
+  }
+
   function applyMessagesData(id, data, forceScroll = false, preserveAnchor = false, isFromCache = false) {
       state.hiddenAgentCount = Number(data.hidden_agent_count || 0);
       const msgs = data.messages || [];
@@ -7149,10 +7255,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       state.renderedMsgCount = msgs.length;
       const serverQueued = Array.isArray(data.queued) ? data.queued : [];
 
-      const normForMatch = s => stripPastedWrap(s)
-        .replace(/[\u200B-\u200D\uFEFF\u2060\u00AD]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const normForMatch = normForSendMatch;
 
       if (!isFromCache) {
       // Bridge the dispatch gap: when the server dispatcher pops a queued message and injects it,
@@ -7184,67 +7287,16 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       state.lastServerQueued[id] = serverQueued.map(x => ({ id: x.id, text: x.text }));
 
-      // Reconcile optimistic pending/queued sends against server-persisted user messages
+      // Reconcile optimistic pending/queued/failed sends against server-persisted user messages & queue
       const qList = state.pendingSends[id] || [];
       if (qList.length) {
-        const recentMsgs = msgs.slice(-16);
-        const recentUsers = recentMsgs
-          .filter(m => m.role === 'user')
-          .map(m => {
-            const txt = normForMatch(m.text || '');
-            return { text: txt, rem: txt, tsMs: m.ts ? Date.parse(m.ts) : NaN };
-          });
-        const recentSysTs = recentMsgs
-          .filter(m => m.role === 'system' && m.ts)
-          .map(m => Date.parse(m.ts))
-          .filter(t => !Number.isNaN(t));
-        const nowMs = Date.now();
-        const isBusy = !!state.activity.busy;
-        let droppedSlash = false;
-        let newlyTimedOut = false;
-        state.pendingSends[id] = qList.filter(p => {
-          if (p.failed) return true;
-          if (isBusy) p.sawBusy = true;
-          const trimmed = normForMatch(p.text || '');
-          const isCompact = /^\/compact(\s|$)/i.test(trimmed);
-          const isSlash = /^\/[a-z0-9_-]+(\s|$)/i.test(trimmed);
-          if (isCompact) {
-            if (recentSysTs.some(t => t >= p.ts - 5000)) return false;
-            if (p.sawBusy && !isBusy && nowMs - p.ts > 2000) return false;
-          } else if (isSlash && !isBusy) {
-            if (p.sawBusy || nowMs - p.ts > 3000) {
-              droppedSlash = true;
-              return false;
-            }
-          }
-          const needle = trimmed.slice(0, 60);
-          // Require time-anchored match and consume only the matched segment from u.rem:
-          // - duplicate identical sends still need distinct occurrences
-          // - merged multi-queued batches in a single user message can confirm all constituent items
-          const matchObj = recentUsers.find(u => {
-            if (!u.rem) return false;
-            if (!Number.isNaN(u.tsMs) && u.tsMs < (p.ts - 30000)) return false;
-            return u.rem === trimmed || (trimmed && u.rem.includes(trimmed)) || (needle.length >= 4 && u.rem.includes(needle));
-          });
-          if (matchObj) {
-            const cut = (trimmed && matchObj.rem.includes(trimmed)) ? trimmed : needle;
-            const idxHit = cut ? matchObj.rem.indexOf(cut) : -1;
-            matchObj.rem = idxHit >= 0
-              ? (matchObj.rem.slice(0, idxHit) + ' ' + matchObj.rem.slice(idxHit + cut.length)).trim()
-              : '';
-            return false;
-          }
-          // Never silently drop unconfirmed sends after 120s: convert to failed state with Retry / Edit / Cancel
-          if (nowMs - p.ts > 120000) {
-            p.failed = true;
-            p.error = '超过 2 分钟未确认送达（可能被终端吞掉），请核对或重试';
-            newlyTimedOut = true;
-            return true;
-          }
-          return true;
+        const res = reconcilePendingSends(qList, msgs, serverQueued, {
+          nowMs: Date.now(),
+          isBusy: !!state.activity.busy,
         });
-        if (newlyTimedOut) persistFailedSends();
-        if (droppedSlash) setTimeout(loadSessions, 400);
+        state.pendingSends[id] = res.kept;
+        if (res.failedChanged) persistFailedSends();
+        if (res.droppedSlash) setTimeout(loadSessions, 400);
       }
       }
       const activeQueued = state.pendingSends[id] || [];
@@ -9615,6 +9667,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
             text: p.text,
             rawMsg: p.rawMsg || '',
             ts: p.ts || now,
+            sentAfterMsgTs: Number(p.sentAfterMsgTs || 0),
             failed: true,
             error: p.error || '',
           }));
@@ -9649,6 +9702,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     item.failed = false;
     item.error = '';
     item.ts = Date.now();
+    item.sentAfterMsgTs = latestRenderedMsgTs();
     item.busyWhenSent = state.activity.busy || shouldQueue;
     item.sawBusy = state.activity.busy;
     refreshPendingView(convId);
@@ -9850,6 +9904,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       savedAtts,
       savedComments,
       ts: Date.now(),
+      sentAfterMsgTs: latestRenderedMsgTs(),
       busyWhenSent: state.activity.busy || shouldServerQueue,
       sawBusy: state.activity.busy,
       isServerQueueDraft: shouldServerQueue,
@@ -10511,6 +10566,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       savedAtts: [],
       savedComments: [],
       ts: Date.now(),
+      sentAfterMsgTs: latestRenderedMsgTs(),
       busyWhenSent: state.activity.busy || shouldServerQueue,
       sawBusy: state.activity.busy,
       isServerQueueDraft: shouldServerQueue,

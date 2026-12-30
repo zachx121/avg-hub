@@ -3673,20 +3673,9 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       </div>
     </div>
 
-    <div class="field-row">
-      <div class="field">
-        <label>对话标题（可选）</label>
-        <input id="newTitle" type="text" placeholder="例如：sft_v5.2 误差分析">
-      </div>
-      <div class="field">
-        <label>工作目录</label>
-        <input id="newCwd" type="text" value="/root/workspace">
-      </div>
-    </div>
-
     <div class="field">
-      <label>首条消息（可选）</label>
-      <textarea id="newPrompt" rows="2" placeholder="输入任务说明，留空则打开空白会话…"></textarea>
+      <label>工作目录</label>
+      <input id="newCwd" type="text" value="/root/workspace">
     </div>
 
     <div class="modal-foot">
@@ -13285,7 +13274,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     renderNewNodeSeg(knownNodes());
     refreshNodes().then(renderNewNodeSeg);
     $('#newModal').classList.add('open');
-    if (!TOUCH.matches) setTimeout(() => $('#newPrompt').focus(), 40);
+    if (!TOUCH.matches) setTimeout(() => $('#createSessBtn')?.focus(), 40);
   }
   function closeNewModal() { $('#newModal').classList.remove('open'); }
   $('#newBtn').onclick = () => openNewModal(true);
@@ -13298,19 +13287,17 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     const engine = state.newEngine;
     const model = state.newModel;
     const effort = state.newEffort;
-    const title = $('#newTitle').value.trim();
+    const title = '';
     const cwd = $('#newCwd').value.trim();
-    const prompt = $('#newPrompt').value.trim();
+    const prompt = '';
 
     const tempId = 'launching-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
     const modelObj = ((state.meta?.models?.[engine]) || []).find(m => m.id === model);
     const modelLabel = modelObj?.label || '';
-    const placeholderTitle = title || (prompt ? prompt.slice(0, 24) : (modelLabel || (engine === 'codex' ? '新 Codex 对话' : (engine === 'claude' ? '新 Claude 对话' : '新 AGY 对话'))));
+    const placeholderTitle = modelLabel || (engine === 'codex' ? '新 Codex 对话' : (engine === 'claude' ? '新 Claude 对话' : '新 AGY 对话'));
 
     // Immediately close modal, add preparing card under Working, and jump straight into live composer (0ms)
     closeNewModal();
-    $('#newTitle').value = '';
-    $('#newPrompt').value = '';
     clearChatSkelTimer();
     state.chatShowingSkel = false;
     state.pendingSwitchAnim = false;

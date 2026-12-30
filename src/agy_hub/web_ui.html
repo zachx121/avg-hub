@@ -3168,16 +3168,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
 .td-card + .td-card { margin-top: 7px; }
 .td-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
 .td-card-r { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
-.td-sub-btn {
-  height: 21px; padding: 0 7px; border-radius: 6px;
-  border: 1px solid var(--line); background: var(--rail);
-  font-size: 10.5px; font-weight: 500; color: var(--ink2);
-  display: inline-flex; align-items: center; gap: 3px;
-  transition: border-color .15s, color .15s, background .15s;
-}
-.td-sub-btn:hover, .td-sub-btn:active {
-  border-color: var(--acc); color: var(--acc); background: var(--acc-soft);
-}
 .td-card-name {
   font-size: 12.5px; font-weight: 600; color: var(--ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -12224,7 +12214,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
               <div class="td-card-top">
                 <span class="td-card-name">${esc(s.role || s.short_id)}</span>
                 <div class="td-card-r">
-                  <button type="button" class="td-sub-btn" data-sub-comment="${esc(s.role || s.short_id)}" title="针对该子代理添加批示">💬 批示</button>
                   ${pill()}
                 </div>
               </div>
@@ -12475,16 +12464,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
       }
       return;
     }
-    const btn = e.target.closest('[data-sub-comment]');
-    if (!btn) return;
-    e.stopPropagation();
-    const role = btn.dataset.subComment || '';
-    if (!role) return;
-    openCommentPop({
-      kind: 'subagent',
-      quote: '子代理: ' + role,
-      anchorRect: btn.getBoundingClientRect(),
-    });
   });
   $('#menuBtn').onclick = openDrawer;
   $('#scrim').onclick = () => { closeDrawer(); closeTasksDrawer(); closeCommentsDrawer(); };

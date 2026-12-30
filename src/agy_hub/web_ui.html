@@ -3581,7 +3581,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
   <div class="cp-quote" id="commentPopQuote"></div>
   <textarea id="commentPopInput" rows="2" placeholder="输入针对这段内容的追问或批注…"></textarea>
   <div class="cp-foot">
-    <span class="cp-hint">Enter 添加 · Shift+Enter 换行 · Esc 取消</span>
+    <span class="cp-hint">Enter 添加 · Shift+Enter 换行</span>
     <div class="cp-acts">
       <button type="button" class="btn-ghost" id="commentPopCancel">取消</button>
       <button type="button" class="btn-primary" id="commentPopAdd">添加</button>
@@ -8887,12 +8887,6 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
   });
   $('#commentPopInput').addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeCommentPop();
-      return;
-    }
     if (!TOUCH.matches && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       submitCommentPop();
@@ -12842,13 +12836,7 @@ mark.comment-hl.flash { animation: cmFlash 1.2s ease-out; }
     }
 
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if ($('#commentPop').classList.contains('open')) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeCommentPop();
-      }
-      return;
-    }
+    if ($('#commentPop').classList.contains('open')) return;
     if (
       $('.modal-bg.open') ||
       $('#moreMenu').classList.contains('open') ||
